@@ -45,7 +45,7 @@ The module does not render. Every document goes through a drone.
 |---|---|
 | `i3cm/module.ts` | Module name, required modules, room, profiles, carrier, operations, filters |
 | `i3cm/types/templates.ts` | The types |
-| `i3cm/aspects/templates.ts` | The aspects `templates` and `jobs` |
+| `i3cm/aspects/templates.ts` | The aspects `templates`, `runs` and `jobs` |
 | `i3cm/i18n/de.ftl`, `i3cm/i18n/en.ftl` | Names and labels |
 | `ops/logic/` | Crate `tpl-logic`: the operations, written against a small `Host` trait |
 | `ops/component/` | Crate `tpl-ops`: the WebAssembly component that connects `tpl-logic` to the kernel |
@@ -141,7 +141,7 @@ The profile `tpl:renderer` may create `tpl:Attempt`. This does two things:
 
 Caveat: nothing in the module stops a renderer from really attaching a `tpl:Attempt` to a
 job. A drone must not do that. A job with an attached `tpl:Attempt` can no longer be
-locked, and only an administrator can detach it.
+locked, and the module cannot detach it.
 
 ### `tpl:Run`
 
@@ -262,8 +262,9 @@ these objects is read like the main object: merged attributes plus `id`.
 - `"end"` gives the first object at the end, or `null` if there is none.
 - `"end[]"` gives a list of all objects at the end.
 
-Objects the caller cannot read are left out. An end with more than 100 objects is refused
-with `tpl.too_many_objects`; use an operation for long lists.
+Objects the caller cannot read are left out. A reference end the object does not have is
+not an error: it gives `null`, or `[]` with `end[]`. An end with more than 100 objects is
+refused with `tpl.too_many_objects`; use an operation for long lists.
 
 Example from the tests. The invoice `I` has the parts `sales:Invoice` (`number` `R-1`,
 `total` `1447.04`) and `base:Thing` (`number` `ignored`, `note` `x`). It references one
@@ -303,8 +304,8 @@ In the parameters, at any depth:
 For the job about `I`, the call above is `sales:invoiceData` with
 `{"invoice": "I", "all": ["I"]}`. The answer must be a JSON object; it becomes the data.
 
-A rule with `op` does not use `follow`. A rule without `op` accepts no key other than
-`follow`.
+A rule with `op` takes only `op` and `params`. A rule without `op` takes only `follow`.
+Any other key is refused with `tpl.bad_data_rule`.
 
 ### Several objects
 
@@ -335,9 +336,13 @@ document holds only what belongs in the room it goes to.
 A job is made from the template as it was at the request. The job records that state as
 `templateHash`: `sha256:` followed by the hex SHA-256 of a JSON text built from
 
-- the description of the template's content, as the kernel gives it in the object view;
+- the description of the template's content, as the kernel gives it in the object view.
+  It includes the file's `sha256`;
 - the attributes of the template's `tpl:Template` part;
-- for each asset, sorted by name: its `name` and the description of its content.
+- for each asset, sorted by name: its `name` and the description of its content. An asset
+  without a name counts with the name `""`.
+
+Object keys in this text are sorted, so the same state always gives the same hash.
 
 `jobInput` and `store` compute the hash again and compare. If it differs, they answer 409
 `tpl.template_changed`. A new template file, a changed attribute, and an added, removed,
@@ -349,8 +354,9 @@ also when a job is linked to the template, so every request would look like a ch
 
 ### The title pattern
 
-`titlePattern` gives the title of the job and of the document. `{name}` is replaced by the
-top-level field `name` of the data:
+`titlePattern` gives the title of the job and of the document. `{field}` is replaced by
+the top-level field of the data with that name. Any top-level field can be used; white
+space around the name inside the braces is ignored:
 
 - a string or a number is inserted;
 - a missing field or any other value gives nothing;
@@ -358,6 +364,10 @@ top-level field `name` of the data:
 
 Runs of white space become one space, and the title is cut to 200 characters. A template
 without `titlePattern` uses its `name`.
+
+A `titlePattern` that is blank, or whose result is empty, gives no title. Then `request`
+answers `"title": null`, `jobInput` sends `"name": "document"` and `store` titles the
+document `Document`.
 
 | Pattern | Data | Title |
 |---|---|---|
@@ -375,16 +385,17 @@ caller's identity before anything is written:
    someone who may write it. Otherwise `tpl.template_inactive`.
 3. The template has content. Otherwise `tpl.no_content`.
 4. The `dataRule` is valid. Otherwise `tpl.bad_data_rule`.
-5. Every asset of the template can be read and has a name that is set, unique among the
+5. The template has at most 100 assets. Otherwise `tpl.too_many_assets`.
+6. Every asset of the template can be read and has a name that is set, unique among the
    assets and not `template`. Otherwise `tpl.bad_asset`. This is checked here so that a
    drone never takes a job it cannot run.
-6. Every object can be read. Otherwise `tpl.not_found`.
-7. If the template has a `forType`, every object carries that type. Otherwise
+7. Every object can be read. Otherwise `tpl.not_found`.
+8. If the template has a `forType`, every object carries that type. Otherwise
    `tpl.wrong_type`. An empty or blank `forType` means any type.
-8. The caller may create a `dms:Document` in the room of the first object. Otherwise
+9. The caller may create a `dms:Document` in the room of the first object. Otherwise
    `tpl.no_target_rights`.
 
-Check 8 exists because of where the document goes. The document is filed in the room of
+Check 9 exists because of where the document goes. The document is filed in the room of
 the first object. It holds data read with the caller's rights, and everyone who reads that
 room can see it. So only someone who could file a document there may ask for one. A
 request without objects targets the module room `tpl`, with the same check.
@@ -398,7 +409,7 @@ Opens one job for one document.
 | `template` | string, required | Id of the template |
 | `object` | string, optional | Id of the object the document is about |
 | `objects` | list of strings, optional | Ids of several objects; duplicates are dropped |
-| `title` | string, optional | Title instead of the one from `titlePattern`, cut to 200 characters |
+| `title` | string, optional | Title instead of the one from `titlePattern`; trimmed and cut to 200 characters. A blank one is ignored |
 
 `object`, if given and not already in `objects`, is put first. The first object decides
 the target room. `object` and `objects` together may name at most 50 objects; more give
@@ -421,8 +432,9 @@ The job is created in the room `tpl` with `state` `open`, `attempts` `0`, the
 caller (`requestedBy`) and the objects (`subjects`).
 
 Errors: `tpl.bad_params`, `tpl.not_found`, `tpl.template_inactive`, `tpl.no_content`,
-`tpl.bad_data_rule`, `tpl.bad_asset`, `tpl.too_many_objects`, `tpl.wrong_type`,
-`tpl.no_target_rights`, `tpl.data_too_large`, `tpl.no_module_room`. An error of the data operation is passed on.
+`tpl.bad_data_rule`, `tpl.too_many_assets`, `tpl.bad_asset`, `tpl.too_many_objects`,
+`tpl.wrong_type`, `tpl.no_target_rights`, `tpl.data_too_large`, `tpl.no_module_room`,
+`tpl.order_result`. Errors of the kernel and of the data operation are passed on.
 
 ### `startRun`
 
@@ -432,7 +444,7 @@ Opens one job per object of a query, grouped in a run. Each job concerns one obj
 |---|---|---|
 | `template` | string, required | Id of the template |
 | `type` | string, required | Type of the objects, for example `sales:Invoice` |
-| `filter` | string | Name of a filter, `ns:name` with or without a leading `@` |
+| `filter` | string | Name of a filter, `ns:name`. Leading `@` are stripped and one is added, so `sales:overdue` and `@sales:overdue` are the same condition |
 | `where` | string | A filter expression |
 | `limit` | integer 1 to 50, optional | Objects per call; default 50 |
 | `after` | string, optional | Continue after this object id |
@@ -442,8 +454,11 @@ Exactly one of `filter` and `where` must be given.
 
 The query runs in the caller's identity, so the run covers only objects the caller may
 read. For each object of the page, the operation checks the type (`forType`) and the
-target room, reads the data and prepares a job. An object for which this fails is not an error of the call. It is
-listed in `skipped` with the error id, and no job is opened for it.
+target room, reads the data and prepares a job. An object for which this fails is not an
+error of the call. It is listed in `skipped` with the error id, and no job is opened for
+it. Any error for one object ends there: `tpl.not_found`, `tpl.wrong_type`,
+`tpl.no_target_rights`, `tpl.bad_data_rule`, `tpl.data_too_large`,
+`tpl.too_many_objects`, and also an error of the kernel or of the data operation.
 
 Request and answer (from the tests: the caller may not file documents in the room of
 `I2`):
@@ -467,7 +482,9 @@ condition, with `after` set to `next` and `run` set to the run's id. Without `ru
 call creates a new run.
 
 A run can be continued only by the caller who started it, with the same template and the
-same condition. Any other call with `run` answers `tpl.not_found`. The order of a
+same condition. The condition must be exactly the text stored in the run's `filter`: a
+`where` expression is compared literally, character by character. Any other call with
+`run` answers `tpl.not_found`. The order of a
 continuation is valid only if the run still has the version the operation read
 (`expectVersions`), so two continuations at the same time cannot lose a `total`.
 
@@ -482,10 +499,14 @@ and an empty `jobs`, with `skipped` and `next` as usual:
 { "run": null, "jobs": [], "skipped": [], "next": null }
 ```
 
+A call with `run` whose page yields no job writes nothing. It answers that run's id and
+an empty `jobs`.
+
 Errors: `tpl.bad_params` (missing `template` or `type`, both or neither of `filter` and
 `where`, `limit` out of range), `tpl.not_found` (template or run), `tpl.template_inactive`,
-`tpl.no_content`, `tpl.bad_data_rule` (the rule itself), `tpl.bad_asset`. An error of the
-query is passed on.
+`tpl.no_content`, `tpl.bad_data_rule` (the rule itself), `tpl.too_many_assets`,
+`tpl.bad_asset`, `tpl.order_result`. Errors of the kernel, for example of the query, are
+passed on.
 
 ## The drone job contract
 
@@ -573,7 +594,8 @@ Answer:
 
 - `inputs`: a list of `{name, object}`. `object` is the id of an object whose content the
   drone reads. The first entry is always `template`: the template itself. The assets
-  follow, sorted by name, each under its asset `name`.
+  follow, sorted by name, each under its asset `name`. An asset without a name is left
+  out; `jobInput` relies on the checks made at the request, which refuse such a template.
 
 The operation runs in the drone's identity, without the carrier. It reads the template as
 it is now and compares its hash with the job's `templateHash`. A template changed since
@@ -589,8 +611,11 @@ Errors:
 | `tpl.job_closed` | 409 | The job is not `open` |
 | `tpl.template_changed` | 409 | The template's hash differs from the job's `templateHash` |
 | `tpl.broken_job` | 400 | The job has no template or no `documentDate`, or its data are not JSON |
-| `tpl.too_many_assets` | 400 | The template has more than 100 assets |
+| `tpl.too_many_assets` | 422 | The template has more than 100 assets |
 | `tpl.bad_asset` | 422 | An asset is called `template` |
+
+Errors of the kernel are passed on, for example when the drone cannot read the template
+or an asset.
 
 ### `store`
 
@@ -644,16 +669,17 @@ Request and answer:
 { "job": "J", "document": "D", "metrics": { "pages": 1 } }
 ```
 
-What the operation writes, as the carrier `tpl:system`, in one order:
+What the operation writes, as the carrier `tpl:system`. It is one order: all of it is
+written, or none of it.
 
 - a `dms:Document` in the job's `targetRoom` (the module room if the job has none), with
   the job's `title` (default `Document`) and `documentDate`;
 - the file as the document's content. In the example the file name is `Rechnung R-1.pdf`;
 - `tpl:Generated` attached to the document, with the `templateHash`, the job's `dataHash`
   and `engine` (in the example `typst (templates@0.1.0)`), and linked to the template;
-- a link `dms:Document.concerns` from the document to each subject of the job;
 - on the job: `state` `done`, `toolVersion`, `errorId` cleared (an earlier `retry` may
-  have set it), and the link `result` to the document.
+  have set it), and the link `result` to the document;
+- a link `dms:Document.concerns` from the document to each subject of the job.
 
 The order is valid only if the job still has the version the operation read
 (`expectVersions`). Two reports of the same job at the same time cannot both be written.
@@ -674,6 +700,8 @@ that case, and the answer has no `metrics`:
 { "job": "J", "document": "D0" }
 ```
 
+A done job without a `result` link answers `"document": null`.
+
 Errors:
 
 | Error id | Status | When |
@@ -684,8 +712,11 @@ Errors:
 | `tpl.job_closed` | 409 | The job is `failed` |
 | `tpl.template_changed` | 409 | The template's hash differs from the job's `templateHash` |
 | `tpl.broken_job` | 400 | The job has no template |
+| `tpl.no_module_room` | 404 | The job has no `targetRoom` and the room `tpl` is missing |
+| `tpl.order_result` | 400 | The kernel did not report the created document |
 
-An error of the kernel, for example an unknown upload handle, is passed on.
+Errors of the kernel are passed on, for example an unknown upload handle or a job whose
+version changed.
 
 ### `fail`
 
@@ -699,9 +730,11 @@ Records a failure.
 | `description` | string, required | The worker's description |
 | `hint` | string, optional | The worker's hint |
 
+Every call adds one to `attempts`, whatever the `status`.
+
 - `failed` closes the job: `state` becomes `failed`.
-- `retry` keeps the job `open`, so that it stays in `@tpl:openJobs`. Each call adds one to
-  `attempts`. The third attempt closes the job as `failed`.
+- `retry` closes the job as `failed` if `attempts` has now reached 3. Otherwise the job
+  stays `open` and remains in `@tpl:openJobs`.
 
 Use `retry` for errors that may pass, such as an exceeded time budget. Use `failed` for
 errors that will come again, such as a template that does not compile.
@@ -751,6 +784,8 @@ Errors:
 | `tpl.not_a_renderer` | 400 | The caller may not create `tpl:Attempt` on the job |
 | `tpl.job_closed` | 409 | The job is `done` or `failed` |
 
+Errors of the kernel are passed on, for example a job whose version changed.
+
 ## Errors
 
 An error of the module is a JSON object:
@@ -767,6 +802,9 @@ An error of the module is a JSON object:
 
 `hint` names the next step. `status` is the HTTP status.
 
+Errors of the kernel are passed on unchanged by every operation. They keep their own ids
+and statuses and are not in this table.
+
 | Error id | Status | Meaning |
 |---|---|---|
 | `tpl.bad_params` | 400 | A parameter is missing or has the wrong type or value; `params.param` names it |
@@ -782,8 +820,8 @@ An error of the module is a JSON object:
 | `tpl.no_target_rights` | 422 | The caller may not create a `dms:Document` where the document would go |
 | `tpl.wrong_type` | 422 | An object does not carry the template's `forType` |
 | `tpl.bad_asset` | 422 | An asset cannot be read, has no name, shares its name with another asset or is called `template` |
+| `tpl.too_many_assets` | 422 | The template has more than 100 assets |
 | `tpl.not_a_renderer` | 400 | `store` or `fail` was called by someone who may not create `tpl:Attempt` on the job |
-| `tpl.too_many_assets` | 400 | The template has more than 100 assets |
 | `tpl.broken_job` | 400 | The job lacks its template or its document date, or its data are not JSON |
 | `tpl.order_result` | 400 | The kernel did not report an object the operation created |
 | `tpl.unknown_operation` | 400 | The component was called with an operation it does not have |
@@ -795,7 +833,7 @@ An error of the module is a JSON object:
 | Objects of one `request` (`object` plus `objects`) | 50 | `MAX_OBJECTS` |
 | Jobs opened by one `startRun` call | 50 | `MAX_OBJECTS`; `limit` may lower it |
 | Data of one job, as JSON text | 4 MiB | `MAX_DATA_BYTES` |
-| Assets of one template | 100 | `jobInput` |
+| Assets of one template | 100 | `request`, `startRun`, `jobInput` |
 | Objects at one followed reference end | 100 | data rule `follow` |
 | Title | 200 characters | `titlePattern` and the parameter `title` |
 | File name before the extension | 120 characters | `store` |
@@ -811,13 +849,13 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 # result: target/wasm32-wasip2/release/tpl_ops.wasm
 ```
 
-The kernel's `pack.mjs` packs the module: the catalog part built from `i3cm/`, the
-component, the files in `i3cm/i18n/` and the sources. The module requires `dms`, so the
+The script `pack.mjs` of the i3cm base repository packs the module: the catalog part built
+from `i3cm/`, the component, the files in `i3cm/i18n/` and the sources. The module requires `dms`, so the
 packer needs the `dms` module repository to resolve `dms:Document`. Pass it with
 `--module`:
 
 ```sh
-node <kernel>/pack.mjs <kernel types dir> . \
+node <i3cm base repository>/…/pack.mjs <types dir> . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
   --module <dms repo>
@@ -831,7 +869,7 @@ cd ops
 cargo test -p tpl-logic
 ```
 
-Beyond these tests, the module was tested end to end against a running kernel 0.11 with a
+Beyond these tests, the module was tested end to end against a running kernel with a
 drone in job mode, for a Typst template to PDF and for a DOCX template.
 
 ## Known limitations
@@ -845,5 +883,5 @@ drone in job mode, for a Typst template to PDF and for a DOCX template.
 - `texts` sent to `store` are ignored. `metrics` are returned to the drone but not stored.
 - The data operation of a data rule is held to a naming convention only. The module does
   not verify that it only reads.
-- A renderer that attaches a `tpl:Attempt` to a job makes the job unlockable until an
-  administrator detaches it.
+- A renderer that attaches a `tpl:Attempt` to a job makes the job unlockable. The module
+  cannot detach it.
