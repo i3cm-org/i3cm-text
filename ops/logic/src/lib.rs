@@ -44,6 +44,8 @@ pub const TEXT_ERROR: &str = "tpl:error";
 
 /// The worker that renders, as the drone is configured for it.
 pub const WORKER: &str = "templates";
+/// The worker that converts DOCX to PDF with LibreOffice (a tool, so only in a drone).
+pub const WORKER_OFFICE: &str = "templates-office";
 /// Most objects one job concerns, and most jobs one `startRun` call opens.
 pub const MAX_OBJECTS: usize = 50;
 /// Largest data of one job, as JSON.

@@ -27,6 +27,7 @@ use crate::{
 /// A template as the caller sees it, checked for use.
 pub(crate) struct TemplateInfo {
     pub id: String,
+    pub worker: &'static str,
     pub for_type: Option<String>,
     pub rule: Rule,
     pub hash: String,
@@ -84,8 +85,17 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
         }
         names.push(n);
     }
+    let engine = attr(&view, TEMPLATE, "engine").unwrap_or("typst");
+    let output = attr(&view, TEMPLATE, "output").unwrap_or("pdf");
+    let route = attr(&view, TEMPLATE, "pdfRoute").unwrap_or("office");
+    let worker = if engine == "docx" && output == "pdf" && route != "worker" {
+        crate::WORKER_OFFICE
+    } else {
+        crate::WORKER
+    };
     Ok(TemplateInfo {
         id: id.to_string(),
+        worker,
         for_type: attr(&view, TEMPLATE, "forType")
             .map(str::trim)
             .filter(|t| !t.is_empty())
@@ -179,6 +189,7 @@ pub(crate) fn job_ops(
     let title = data::title(&template.title_pattern, data);
     let mut values = json!({
         "state": "open",
+        "worker": template.worker,
         "requestedAt": now,
         "documentDate": &now[..10.min(now.len())],
         "templateHash": template.hash,

@@ -181,7 +181,8 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         inputs.push(json!({ "name": name, "object": aid }));
     }
-    Ok(json!({ "worker": WORKER, "task": task, "inputs": inputs }))
+    let worker = attr(&job, JOB, "worker").unwrap_or(WORKER);
+    Ok(json!({ "worker": worker, "task": task, "inputs": inputs }))
 }
 
 fn extension(media_type: &str) -> &'static str {

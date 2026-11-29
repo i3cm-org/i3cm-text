@@ -640,3 +640,42 @@ fn review_round_three() {
     assert_eq!(r["run"], "RUN");
     assert!(s.ops().is_empty());
 }
+
+#[test]
+fn the_worker_is_chosen_at_request() {
+    let worker_of = |attrs: Value| {
+        let mut t = template("active", None);
+        for (k, v) in attrs.as_object().unwrap() {
+            t["parts"][0]["attributes"][k] = v.clone();
+        }
+        let s = system();
+        request(
+            &caller().with("T", t),
+            &s,
+            &json!({ "template": "T", "object": "I" }),
+            NOW,
+        )
+        .unwrap();
+        s.ops()[0]["types"]["tpl:Job"]["worker"].clone()
+    };
+    assert_eq!(worker_of(json!({})), "templates");
+    assert_eq!(
+        worker_of(json!({ "engine": "docx", "output": "docx" })),
+        "templates"
+    );
+    assert_eq!(
+        worker_of(json!({ "engine": "docx", "output": "pdf" })),
+        "templates-office"
+    );
+    assert_eq!(
+        worker_of(json!({ "engine": "docx", "output": "pdf", "pdfRoute": "worker" })),
+        "templates"
+    );
+    // jobInput names the job's worker
+    let mut d = drone();
+    d.views.get_mut("J").unwrap()["parts"][0]["attributes"]["worker"] = json!("templates-office");
+    assert_eq!(
+        job_input(&d, &json!({ "id": "J" })).unwrap()["worker"],
+        "templates-office"
+    );
+}

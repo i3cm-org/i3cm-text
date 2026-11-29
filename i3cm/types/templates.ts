@@ -19,6 +19,11 @@ export class Template {
   @indexed kind!: Enum<"letter" | "invoice" | "dunning" | "minutes" | "report" | "other">;
   engine!: Enum<"typst" | "docx">;
   output!: Enum<"pdf" | "docx">;
+  /**
+   * DOCX to PDF: `office` (default) converts with LibreOffice in a drone (worker
+   * `templates-office`), `worker` with the built-in converter of the worker `templates`.
+   */
+  pdfRoute?: Enum<"office" | "worker">;
   pdfStandard?: string;
   locale?: string;
   dataRule?: string;
@@ -47,6 +52,8 @@ export class Job {
   subjects!: Ref<AnyObject, "templateJobs">[];
   requestedBy!: Ref<Carrier, "requestedTemplateJobs">;
   @indexed state!: Enum<"open" | "done" | "failed">;
+  /** the worker that renders it, chosen at request: `templates` or `templates-office` */
+  @indexed worker!: string;
   requestedAt!: DateTime;
   documentDate!: LocalDate;
   /** sha256 over the template's file, attributes and assets when the job was requested */

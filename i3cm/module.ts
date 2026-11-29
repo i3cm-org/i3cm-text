@@ -59,8 +59,10 @@ export const operations: OperationDef[] = [
 ];
 
 export const filters: Record<string, FilterDef> = {
-  /** The drone's work list. */
-  openJobs: { type: "tpl:Job", where: "state = 'open'" },
+  /** The work list of drones running the worker `templates` (Typst; DOCX without PDF). */
+  openJobs: { type: "tpl:Job", where: "state = 'open' and worker = 'templates'" },
+  /** The work list of drones running `templates-office` (DOCX to PDF with LibreOffice). */
+  openOfficeJobs: { type: "tpl:Job", where: "state = 'open' and worker = 'templates-office'" },
   failedJobs: { type: "tpl:Job", where: "state = 'failed'" },
   activeTemplates: { type: "tpl:Template", where: "status = 'active'" },
 };
