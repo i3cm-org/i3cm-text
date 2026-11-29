@@ -508,7 +508,7 @@ fn marker_texts_in_the_data_do_not_disturb_the_pdf() {
 }
 
 #[test]
-fn second_review() {
+fn payment_seller_id_code_lists_bounds_and_identifiers() {
     let case = |f: &dyn Fn(&mut Value)| {
         let mut d = data();
         f(&mut d);

@@ -250,12 +250,8 @@ impl<'a> Reader<'a> {
                 // JSON numbers arrive as binary floating point; beyond 15 significant digits
                 // the decimal the sender meant may already be lost
                 let t = n.to_string();
-                if t.bytes()
-                    .filter(u8::is_ascii_digit)
-                    .skip_while(|b| *b == b'0')
-                    .count()
-                    > 15
-                {
+                let digits: String = t.chars().filter(char::is_ascii_digit).collect();
+                if digits.trim_start_matches('0').trim_end_matches('0').len() > 15 {
                     return Err(bad(
                         &self.field(key),
                         format!("{t}: more than 15 digits; send the number as a text"),
