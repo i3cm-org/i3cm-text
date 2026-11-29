@@ -36,7 +36,7 @@ Enforced in `src/typst_engine.rs`. Tests are in `tests/typst.rs`.
 |---|---|---|
 | No host files. The compiler gets files only from in-memory maps holding the template, the data, the helper module and the assets. Any other path is "not found". | `SandboxWorld::source`, `SandboxWorld::file` | `no_host_files` |
 | No packages. A file id rooted in a package is refused, so `#import "@preview/…"` fails. Nothing is downloaded. | `SandboxWorld::check_access` | `no_packages` |
-| No plugins. `plugin` is replaced in the standard library, also behind `std.plugin`, so a template cannot call it at all, not even with WebAssembly bytes it builds itself. | `SandboxWorld::new` (library setup) | `no_plugins_from_bytes` |
+| No plugins. `plugin` is replaced by `none` in the standard library, also behind `std.plugin`, so a template cannot call it at all, not even with WebAssembly bytes it builds itself. A call fails at compile time (`template.compile_failed`). | `SandboxWorld::new` (library setup) | `no_plugins_from_bytes` |
 | No WebAssembly assets (second layer). An asset that starts with `\0asm` is rejected with `template.bad_asset`, whatever it is called. In addition, reading a file ending in `.wasm` (any case) is denied. | `SandboxWorld::new`, `SandboxWorld::check_access` | `no_plugins` |
 | Data are values, not source. Data reach the template as `/data.json` and are read with `json()`. A string that looks like Typst code stays text. | `SandboxWorld::new`, `src/i3cm.typ` | `data_is_never_markup` |
 | No clock. `datetime.today()` returns `Options::today`. The PDF timestamp is that date and the document identifier is fixed. | `SandboxWorld::today`, `render` | `output_is_deterministic` |
@@ -95,10 +95,10 @@ anything. `body_text` always uses `Limits::default()`.
 | Image sizes are bounded. `width_mm` and `height_mm` must be finite, above 0 and at most 2000; computed sizes are scaled down to that bound. | `make_env` (`MAX_IMAGE_MM`) | `image_sizes_are_checked` |
 | Relationships and content types are edited as XML, not as text. Both parts are parsed with the same strict parser; an image relationship id that is already taken is refused with `docx.bad_xml`. | `add_relationships`, `add_content_types` | `image_into_part_with_empty_self_closing_relationships`, `media_names_do_not_collide_with_existing_ones`, `taken_relationship_id_is_refused` |
 | Bounded number formatting. The filter `number` refuses more than 10 decimals. | `make_env`, `format::MAX_DECIMALS` | `number_decimals_are_bounded` |
-| No file access from templates. `image(name)` checks the name with `check_asset_name` and looks it up in the asset map; an invalid or unknown name is an error. There is no other way to name a file. | `make_env` | `unknown_image_is_an_error` (name check: none) |
+| No file access from templates. `image(name)` checks the name with `check_asset_name` and looks it up in the asset map; an invalid or unknown name is an error. There is no other way to name a file. | `make_env` | `unknown_image_is_an_error`, `image_names_are_checked` |
 | No includes, imports or inheritance. The engine has no template loader; `{% include %}`, `{% import %}` and `{% extends %}` fail. | `make_env` (no loader), MiniJinja feature set in `Cargo.toml` | `no_includes_or_imports` |
 | Fuel. Each part is rendered with a budget of `Limits::jinja_fuel` engine instructions. A runaway loop ends with `docx.render_failed` ("out of fuel"). | `make_env` (`set_fuel`) | `fuel_stops_runaway_templates` |
-| Output size. The engine writes each part into a buffer capped at `Limits::max_part_bytes`; beyond it the render stops with `docx.too_large`. The filled parts together are capped at `Limits::max_total_bytes`. | `CappedWriter`, `fill` | `output_size_is_limited` (per-part cap; total: none) |
+| Output size. The engine writes each part into a buffer capped at `Limits::max_part_bytes`; beyond it the render stops with `docx.too_large`. The filled parts together are capped at `Limits::max_total_bytes`. | `CappedWriter`, `fill` | `output_size_is_limited` (per part), `total_output_is_limited` (total) |
 | Structure-safe lifting. The only paragraph of a table cell is never lifted, and a cell left without a paragraph after lifting gets an empty one, so a cell always keeps a paragraph. Row lifting ignores text in nested tables. | `lift`, `block_tag`, `all_text` | `only_paragraph_of_a_cell_is_not_lifted`, `cell_never_left_without_paragraph`, `tr_lifting_ignores_nested_tables`, `trimmed_block_tags` |
 | `check` reports only parts with tags in their text. Braces in attributes or comments do not make a part a template. | `has_tags`, `check` | `check_ignores_literal_braces_outside_text` |
 | Strict dates. The filter `date` accepts only exactly `YYYY-MM-DD` in digits and real calendar dates. | `format::parse_date` | `dates_need_digits` |
@@ -136,7 +136,9 @@ conversion has no limits of its own beyond those applied by `fill` before it.
   both engines. The worker never falls back to a default date. Tests: `task_needs_today`,
   `today_must_be_a_date`.
 - Engine and output must fit; an unknown engine or a combination that does not fit is
-  `worker.bad_task`. Test: `engine_and_output_must_fit` (a combination that does not fit). Both engines run end to end in `typst_and_docx_jobs_run`.
+  `worker.bad_task`. Test: `engine_and_output_must_fit` (a combination that does not fit;
+  an unknown engine is untested). Both engines run end to end in
+  `typst_and_docx_jobs_run`.
 - For DOCX to PDF the task may only ask for the standard `a-2b` or none; anything else is
   `worker.bad_task` instead of a silently different standard.
 - Fonts for DOCX to PDF are selected with the same rule as in the Typst engine
@@ -197,8 +199,7 @@ long-lived native process without them.
   separately) but have no test.
 - **Untested rules.** The `a-2b` rule for DOCX to PDF needs the `docx-pdf` build and has no
   test. The check for a missing `template` input lives in code that is compiled only for
-  WebAssembly and has no test. The cap on the total filled output and the asset name check
-  in `image()` have no test of their own.
+  WebAssembly and has no test.
 - **Dependencies.** The component embeds Typst, MiniJinja, `quick-xml`, `zip` and
   optionally `office2pdf`. Track their advisories; versions are pinned in `Cargo.lock`.
 

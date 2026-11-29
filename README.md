@@ -147,8 +147,9 @@ or code. `datetime.today()` returns `Options::today`.
 ### What is refused
 
 - Packages: `#import "@preview/…"` fails with a compile error. This is by design.
-- Plugins: `plugin` is removed from the standard library, also as `std.plugin`. A template
-  cannot call it at all, not even with bytes it builds itself. As a second layer, an asset
+- Plugins: `plugin` is replaced by `none` in the standard library, also as `std.plugin`. A
+  template cannot call it at all, not even with bytes it builds itself; a call fails at
+  compile time (`template.compile_failed`). As a second layer, an asset
   whose content starts with the WebAssembly signature (`\0asm`) is refused before
   compilation, whatever it is called, and reading a file ending in `.wasm` (any case) is
   denied.
@@ -538,7 +539,9 @@ Without bundled fonts, every Typst job must bring its fonts as assets.
 ## Performance
 
 Measured on 2026-11-29 at commit f57687d, on x86_64. WebAssembly figures are with wasmtime
-51, a fresh store per run and a precompiled component.
+51, a fresh store per run and a precompiled component. Later review fixes changed the code
+slightly; a spot check at commit 5334bcf on the same machine gave 17–22 ms for the Typst
+invoice and 1.6 ms for the DOCX fill in WebAssembly.
 
 | Job | Native | WebAssembly |
 |---|---|---|
