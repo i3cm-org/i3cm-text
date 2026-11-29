@@ -546,7 +546,7 @@ measurements below (review fixes).
 
 - Typst invoice to PDF/A-3b: first run 23 ms, warm 17.5–17.8 ms.
 - DOCX fill: first run 5.6 ms, warm 1.5–1.6 ms.
-- Peak memory: 20–21 MiB. Most of it is the component's own linear memory, so it is
+- Peak memory: 20–21 MiB, probably mostly the component's own linear memory, so it is
   similar for both engines.
 - Component size: 37.4 MB.
 
@@ -568,7 +568,7 @@ Loading the component:
 
 | Step | Time |
 |---|---|
-| First compilation of the component | 3–12 s depending on machine load (3.1 s at 425aeda, 6–12 s at f57687d) |
+| First compilation of the component | 3–12 s; it varied between measurements (3.1 s at 425aeda, 6–12 s at f57687d), the cause was not measured |
 | Loading the precompiled component | 23–28 ms |
 
 Compile once and cache the precompiled component.
