@@ -146,10 +146,12 @@ or code. `datetime.today()` returns `Options::today`.
 
 ### What is refused
 
-- Packages: `#import "@preview/…"` fails with a compile error.
-- Plugins: an asset whose content starts with the WebAssembly signature (`\0asm`) is
-  refused before compilation, whatever it is called. Reading a file ending in `.wasm` (any
-  case) is denied as well. `plugin(…)` therefore has nothing to load.
+- Packages: `#import "@preview/…"` fails with a compile error. This is by design.
+- Plugins: `plugin` is removed from the standard library, also as `std.plugin`. A template
+  cannot call it at all, not even with bytes it builds itself. As a second layer, an asset
+  whose content starts with the WebAssembly signature (`\0asm`) is refused before
+  compilation, whatever it is called, and reading a file ending in `.wasm` (any case) is
+  denied.
 - Files outside the virtual project: there are none. `read("/etc/passwd")` is a compile
   error (`file not found`).
 - Templates larger than `Limits::max_template_bytes` (`template.too_large`; checked by
@@ -196,7 +198,8 @@ Jinja, evaluated by MiniJinja, and follows a subset of docxtpl's conventions.
 Tags are processed in the document body, headers, footers, footnotes and endnotes
 (`word/document.xml`, `word/headerN.xml`, `word/footerN.xml`, `word/footnotes.xml`,
 `word/endnotes.xml`). All other parts of the archive are copied unchanged. A template may
-have at most 64 such parts.
+have at most 64 template parts (document, headers, footers, footnotes, endnotes), counted
+whether or not they carry tags.
 
 Tags are evaluated only in document text (the `w:t` elements). `{{` or `{%` in an
 attribute, an XML comment or any other place passes through literally.
@@ -208,8 +211,8 @@ Dear {{ customer.name }},
 ```
 
 - The value is escaped (`&`, `<`, `>`, `"`, `'`). Data cannot inject markup or further
-  tags. This also holds for the results of `|safe`, `|escape` and `|tojson`; only
-  `image()` writes markup.
+  tags. Values are always escaped; only `image()` writes markup. The filters `safe`,
+  `escape` and `e` do not exist, and using one is `docx.render_failed`.
 - A newline in the value becomes a line break, a tab becomes a tab. Carriage returns and
   characters that XML does not allow are dropped.
 - `null` prints nothing.
@@ -278,6 +281,9 @@ tag had been written with `p` or `tr`. So `{% for i in items %}` alone in a row,
 not apply to a tag that starts with `{%-`, and not to the only paragraph of a table cell.
 For a row, text in nested tables does not count.
 
+If lifting removes every paragraph of a table cell, the cell gets one empty paragraph, so
+the table stays valid.
+
 ### Filters
 
 | Filter | Arguments | Example | Result (`de-DE`) |
@@ -287,9 +293,17 @@ For a row, text in nested tables does not count.
 | `date` | `"short"` (default) or `"long"` | `{{ d\|date("long") }}` | `29. November 2026` |
 
 `money` and `number` accept numbers and numeric strings (`"12.5"`). `date` takes a string
-starting with `YYYY-MM-DD` that is a real calendar date. Anything else is a render error,
-and so is `number` with more than 10 decimals. MiniJinja's built-in filters,
-tests and functions are available as well.
+that starts with exactly `YYYY-MM-DD` (four, two and two digits) and is a real calendar
+date. Anything else is a render error, and so is `number` with more than 10 decimals.
+MiniJinja's built-in filters, tests and functions are available as well, except the
+filters `safe`, `escape` and `e`.
+
+### Variables and macros
+
+Inline assignment works: `{% set total = net + tax %}`. Block assignment
+(`{% set x %}…{% endset %}`) and macros (`{% macro %}`) are not supported for output: their
+result is text that is already escaped and gets escaped again when printed, so `&` would
+appear as `&amp;` in the document.
 
 ### Images
 
@@ -306,7 +320,8 @@ tests and functions are available as well.
 - A given size must be above 0 and at most 2000 mm, otherwise the render fails. A computed
   size is scaled down to fit 2000 mm.
 - PNG, JPEG and GIF are supported. The type is detected from the content.
-- An unknown asset name is a render error.
+- The name must be a plain relative path, as for Typst assets. An invalid or unknown name
+  is a render error.
 - A document may call `image()` at most 500 times.
 - An asset used several times is stored once in the output. Media file names never collide
   with files the template already contains.
@@ -340,8 +355,12 @@ as `data.today`, `data.locale` and `data.data`.
 
 `docx::check(template, options)` reads the archive, joins the tags and parses every part
 without rendering. It reports unclosed tags and syntax errors, such as a `{% for %}`
-without `{% endfor %}`. On success it returns the names of the parts that contain tags. It
-does not need data and therefore cannot find misspelled names.
+without `{% endfor %}`. On success it returns the names of the parts that contain tags in
+their text; braces in attributes or comments do not count. It does not need data and
+therefore cannot find misspelled names.
+
+`check` and `fill` apply the archive limits of `options.limits` before they parse anything.
+`body_text` always uses the default limits.
 
 ### Errors
 
@@ -351,7 +370,7 @@ errors quote the tag in which they occurred.
 | Error id | Cause |
 |---|---|
 | `docx.bad_archive` | Not a ZIP archive, or `word/document.xml` is missing |
-| `docx.too_large` | Template, an entry, the entry count, the unpacked total, the number of tag-bearing parts or a filled part exceeds a limit |
+| `docx.too_large` | Template, an entry, the entry count, the unpacked total, the number of template parts, a filled part or the filled total exceeds a limit |
 | `docx.bad_xml` | A part is not well-formed UTF-8 XML, contains a DTD, an unknown entity or a reference to a character XML does not allow, or nests elements deeper than 256; or a relationship id needed for an image is already taken |
 | `docx.unclosed_tag` | A tag does not close in its paragraph |
 | `docx.render_failed` | Syntax error, undefined value, filter or `image()` error, fuel exhausted |
@@ -396,10 +415,9 @@ Details:
 - Where the symbol follows the number, a no-break space (U+00A0) separates them. In the
   English pattern a negative amount is `-$5.50`.
 - The French group separator is a narrow no-break space (U+202F).
-- Dates are read from the first ten characters (`YYYY-MM-DD`); a time after the date is
-  ignored. There is no time zone handling and no weekday. Only real calendar dates are
-  accepted (`2026-02-29` is refused), by the DOCX filter, the Typst helper and
-  `Options::today` alike.
+- Dates are read from the first ten characters, which must be exactly `YYYY-MM-DD` in
+  digits; a time after the date is ignored. There is no time zone handling and no weekday. Only real calendar dates are
+  accepted (`2026-02-29` is refused), by the DOCX filter and the Typst helper alike.
 - English dates use the US order for every non-German, non-French locale, including
   `en-GB`.
 
@@ -418,19 +436,21 @@ pub struct Options {
 ```
 
 `today` is the document date. The engines never read a clock, so the caller must set it.
-The default is a fixed date, not the current day. The Typst engine refuses a `today` that
-is not a calendar date with `template.bad_option`.
+The default is a fixed date, not the current day. Only the Typst engine validates it: a
+`today` that is not a calendar date is `template.bad_option`. The DOCX engine passes the
+string into the context as it is. The worker validates `today` for both engines.
 
 | `Limits` field | Default | Applies to |
 |---|---|---|
 | `max_template_bytes` | 32 MiB | Typst source; DOCX archive |
 | `max_part_bytes` | 64 MiB | One unpacked entry of a DOCX archive; one filled part |
-| `max_total_bytes` | 256 MiB | All unpacked entries of a DOCX archive |
+| `max_total_bytes` | 256 MiB | All unpacked entries of a DOCX archive; all filled parts together |
 | `max_entries` | 2000 | Entries of a DOCX archive |
 | `jinja_fuel` | 50 000 000 | Work of the tag engine per document part (roughly instructions) |
 | `max_pages` | 2000 | Pages of a Typst document |
 
-Fixed bounds, not configurable: 64 tag-bearing parts per DOCX, element nesting of 256 in a
+Fixed bounds, not configurable: 64 template parts per DOCX (document, headers, footers,
+footnotes, endnotes), element nesting of 256 in a
 DOCX part, 500 `image()` calls, image sides of 2000 mm, 10 decimals in `number`, asset
 names of 255 bytes, a recursion limit of 64 in the tag engine.
 
@@ -459,11 +479,11 @@ The task is a JSON object:
 
 | Field | Values | Default |
 |---|---|---|
-| `engine` | `"typst"`, `"docx"` | `"typst"` |
+| `engine` | `"typst"`, `"docx"`; any other value is `worker.bad_task` | `"typst"` |
 | `output` | `"pdf"`, `"docx"` | `"pdf"` for `typst`, `"docx"` for `docx` |
 | `data` | any JSON value | `{}` |
 | `locale` | locale tag | `"de-DE"` |
-| `today` | `YYYY-MM-DD` | required |
+| `today` | `YYYY-MM-DD`, a real calendar date | required |
 | `pdfStandard` | see [PDF standards](#pdf-standards) | none |
 | `name` | base name of the output file | `"document"` |
 
@@ -480,8 +500,8 @@ For `docx` → `pdf`, `pdfStandard` may only be `"a-2b"` or absent; any other va
 `worker.bad_task`. Fonts for the conversion are the assets with a font name (`.otf`,
 `.ttf`, `.ttc`, `.otc`, any case).
 
-`today` is required. A task without it is `worker.bad_task`; the worker has no clock to
-fall back on.
+`today` is required and must be a valid date. A task without it, or with a value that is
+not a calendar date, is `worker.bad_task`; the worker has no clock to fall back on.
 
 ### Inputs
 
@@ -517,14 +537,18 @@ Without bundled fonts, every Typst job must bring its fonts as assets.
 
 ## Performance
 
-Measured on x86_64. WebAssembly figures are with wasmtime 51, a fresh store per run and a
-precompiled component.
+Measured on 2026-11-29 at commit f57687d, on x86_64. WebAssembly figures are with wasmtime
+51, a fresh store per run and a precompiled component.
 
 | Job | Native | WebAssembly |
 |---|---|---|
 | Typst invoice to PDF | about 12 ms | 19–26 ms (PDF/A-3b), 21 MiB peak memory |
 | DOCX fill | about 1.2 ms | 1.8–2.0 ms |
 | DOCX to PDF | about 40 ms | 27 ms |
+
+The two DOCX to PDF figures are not directly comparable. The native figure is a fresh
+process and includes one-time font loading. The WebAssembly figure is a warm instance after
+the first run.
 
 Loading the component:
 
@@ -541,7 +565,8 @@ Compile once and cache the precompiled component.
 memory limit of 256 MiB and a fresh store per run. It prints the compile time, the time to
 serialize and to load the precompiled component, and for each run the instantiation time,
 the total time, the peak memory and the metrics. Output files are written to the output
-directory.
+directory. The tool sets no time limit (its epoch deadline is effectively unlimited); it
+demonstrates the memory cap only.
 
 ```sh
 cd tools/worker-bench
@@ -557,8 +582,11 @@ one input; `template=…` is the template.
 
 ## Known limitations
 
-- Typst packages (`@preview/…`) are not available yet.
-- Tags inside DOCX text boxes are untested.
+- Typst packages (`@preview/…`) are not available (refused by design).
+- Tags inside DOCX text boxes are handled in code (nested paragraphs count separately)
+  but have no test.
+- Block `set` and macros are not supported for output in DOCX templates (double
+  escaping).
 - Word comments, tracked changes and content controls get no special handling. A tag that
   sits inside tracked changes or a content control may not be found or may break the
   structure. Accept all changes before using a document as a template.

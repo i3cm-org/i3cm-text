@@ -885,3 +885,41 @@ fn dates_need_digits() {
         assert_eq!(e.id, "docx.render_failed", "{d}");
     }
 }
+
+#[test]
+fn total_output_is_limited() {
+    let o = Options {
+        limits: Limits {
+            max_part_bytes: 1 << 20,
+            max_total_bytes: 20_000,
+            ..Limits::default()
+        },
+        ..opts()
+    };
+    let e = fill(
+        &doc(vec![pt("{% for i in range(3000) %}xxxxxxxxxx{% endfor %}")]),
+        &json!({}),
+        &Assets::new(),
+        &o,
+    )
+    .unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+    assert!(
+        e.description.contains("filled document"),
+        "{}",
+        e.description
+    );
+}
+
+#[test]
+fn image_names_are_checked() {
+    for name in ["../logo.png", "a\\u0001b.png"] {
+        let tag = format!("{{{{ image(\"{name}\") }}}}");
+        let e = fill(&doc(vec![pt(&tag)]), &json!({}), &Assets::new(), &opts()).unwrap_err();
+        assert!(
+            e.description.contains("not a valid asset name"),
+            "{name}: {}",
+            e.description
+        );
+    }
+}
