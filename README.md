@@ -16,6 +16,10 @@ clock. The same input always yields the same output bytes.
 
 The directory `worker/` wraps the library as a WebAssembly component (`wasm32-wasip2`).
 
+The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
+objects, lets a drone make documents from jobs and files each result as a `dms:Document`.
+See [MODULE.md](MODULE.md).
+
 License: Apache-2.0.
 
 ## Quick start

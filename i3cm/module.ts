@@ -6,17 +6,22 @@ export const rooms: string[] = ["tpl"];
 export const profiles: ProfileDef[] = [
   /** Uses active templates: reads them and their assets, asks for documents, sees own jobs and runs. */
   { name: "user", rights: [
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Asset"], room: "tpl", when: "status = 'active'" },
+    { sign: "+", art: ["read"], types: ["tpl:Template"], room: "tpl", when: "status = 'active'" },
     { sign: "+", art: ["read"], types: ["tpl:Asset"], room: "tpl", when: "template.status = 'active'" },
     { sign: "+", art: ["read"], types: ["tpl:Job"], room: "tpl", when: "requestedBy = %me" },
-    { sign: "+", art: ["read"], types: ["tpl:Run"], room: "tpl", when: "requestedBy = %me" },
-    { sign: "+", art: ["read"], types: ["tpl:Generated"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Run"], room: "tpl", when: "requestedBy = %me" } ] },
   /** Writes templates and their assets, in every status. */
   { name: "author", includes: ["tpl:user"], rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" } ] },
-  /** For the drone that renders: reads jobs, templates and assets; results go through the module's operations. */
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
+    /** where documents were made from templates: which template, version and data */
+    { sign: "+", art: ["read"], types: ["tpl:Generated"], room: "root" } ] },
+  /**
+   * For the drone that renders: reads jobs, templates and assets. Creating `tpl:Attempt` lets it
+   * lock open jobs without writing them; `store` and `fail` check for this right.
+   */
   { name: "renderer", rights: [
-    { sign: "+", art: ["read"], types: ["tpl:Job", "tpl:Template", "tpl:Asset"], room: "tpl" } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Job", "tpl:Template", "tpl:Asset"], room: "tpl" },
+    { sign: "+", art: ["create"], types: ["tpl:Attempt"], room: "tpl" } ] },
   /** Only for the module's carrier `system`: writes jobs, runs and generated documents inside the module's operations. */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations",
@@ -32,15 +37,16 @@ export const profiles: ProfileDef[] = [
 export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }];
 
 /**
- * Code in `ops/` (WebAssembly component):
+ * Code in `ops/` (WebAssembly component); MODULE.md describes parameters, answers and errors:
  * - `request {template, object?, objects?, title?}` reads the data with the caller's rights and
- *   opens a job; answers `{job}`;
- * - `startRun {template, filter?, where?, type?, after?, limit?}` opens one job per object the
- *   caller may read (at most 200 per call; continue with `after`); answers `{run, jobs, next}`;
- * - `jobInput {job}` (drone) answers the worker, its task and the input objects;
- * - `store {job, upload, mediaType, filename?, toolVersion?}` (drone) files the result as a
- *   document and closes the job;
- * - `fail {job, errorId, description, hint?}` (drone) records a failure.
+ *   opens a job; answers `{job, title, dataHash}`;
+ * - `startRun {template, type, filter? | where?, after?, limit?, run?}` opens one job per object
+ *   the caller may read (at most 50 per call; continue with `after` and `run`); answers
+ *   `{run, jobs, skipped, next}`;
+ * - `jobInput {id}` (drone) answers the worker, its task and the input objects;
+ * - `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?}` (drone)
+ *   files the result as a document and closes the job;
+ * - `fail {id, status: "failed" | "retry", errorId, description, hint?}` (drone) records a failure.
  */
 export const operations: OperationDef[] = [
   { name: "request", impersonates: ["system"] },

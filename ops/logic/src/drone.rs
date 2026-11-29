@@ -16,10 +16,17 @@ use serde_json::{Value, json};
 
 use crate::view::{attr, attr_i64, part, refs, truncated, version};
 use crate::{
-    ASSET, DOCUMENT, GENERATED, Host, JOB, LINK_CONCERNS, LINK_GENERATED_TEMPLATE, LINK_JOB_RESULT,
-    RUN, TEMPLATE, TEXT_DATA, TEXT_ERROR, WORKER, bad_param, created, error, module_room, opt_str,
-    required,
+    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, JOB, LINK_CONCERNS, LINK_GENERATED_TEMPLATE,
+    LINK_JOB_RESULT, TEMPLATE, TEXT_DATA, TEXT_ERROR, WORKER, bad_param, created, error,
+    module_room, opt_str, required,
 };
+
+/// The order's operations, valid only if the job is still at the version read: a second report
+/// of the same job running at the same time is aborted and repeated by the kernel, and then sees
+/// the job closed.
+fn guarded(ops: Vec<Value>, id: &str, job: &Value) -> Value {
+    json!({ "ops": ops, "expectVersions": { id: version(job) } })
+}
 
 /// Attempts after which a `retry` counts as failed.
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -40,6 +47,49 @@ fn job_view(host: &dyn Host, id: &str) -> Result<Value, String> {
         ));
     }
     Ok(view)
+}
+
+/// Only the drone may report: it holds the right to create `tpl:Attempt` on the job, which no
+/// requester has.
+fn drone_only(caller: &dyn Host, id: &str) -> Result<(), String> {
+    if caller.may(id, &format!("create@{ATTEMPT}"))? {
+        return Ok(());
+    }
+    Err(error(
+        "tpl.not_a_renderer",
+        "only a rendering drone may report results of a job",
+        json!({ "id": id, "hint": "run this as a drone with the profile tpl:renderer" }),
+    ))
+}
+
+/// A plain file name: no path separators, no control characters, no leading dots, at most 120
+/// characters before the extension.
+pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .take(120)
+        .collect();
+    let stem = if stem.trim().is_empty() {
+        "document".to_string()
+    } else {
+        stem
+    };
+    if ext.is_empty() || stem.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        stem
+    } else {
+        format!("{stem}.{ext}")
+    }
 }
 
 fn closed(id: &str, state: &str) -> String {
@@ -88,7 +138,7 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
         "output": attr(&template, TEMPLATE, "output").unwrap_or("pdf"),
         "data": data,
         "locale": attr(&template, TEMPLATE, "locale").unwrap_or("de-DE"),
-        "today": attr(&job, JOB, "documentDate").unwrap_or(""),
+        "today": attr(&job, JOB, "documentDate").ok_or_else(|| error("tpl.broken_job", "the job has no document date", json!({ "hint": "request the document again" })))?,
         "name": attr(&job, JOB, "title").unwrap_or("document"),
     });
     if let Some(s) = attr(&template, TEMPLATE, "pdfStandard") {
@@ -127,9 +177,7 @@ fn extension(media_type: &str) -> &'static str {
 
 pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the job")?;
-    if let Some(s) = opt_str(params, "status")?
-        && s != "done"
-    {
+    if required(params, "status", "give status done")? != "done" {
         return Err(bad_param(
             "status",
             "store takes status done",
@@ -138,6 +186,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     }
     // the drone must see the job (its lock is checked by the kernel); the carrier writes
     job_view(caller, id)?;
+    drone_only(caller, id)?;
     let job = job_view(system, id)?;
     let state = attr(&job, JOB, "state").unwrap_or("");
     if state == "done" {
@@ -159,17 +208,24 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         "give the media type, e.g. application/pdf",
     )?;
     let title = attr(&job, JOB, "title").unwrap_or("Document").to_string();
-    let filename = match opt_str(params, "filename")? {
-        Some(f) => f.to_string(),
-        None => format!("{title}.{}", extension(media_type)),
-    };
+    let filename = clean_filename(
+        opt_str(params, "filename")?.unwrap_or(&title),
+        extension(media_type),
+    );
     let tool_version = opt_str(params, "toolVersion")?
         .unwrap_or(WORKER)
         .to_string();
     let bytes = caller.upload(handle)?;
     let own = system.put_upload(&bytes)?;
     let template_id = single(&job, "template", "template")?;
-    let template_version = version(&system.get(&template_id)?);
+    // The version the drone rendered: jobInput read the template as it is now. A template saved
+    // between request and rendering is rendered in its new version, and that is what is recorded.
+    let template = system.get(&template_id)?;
+    let template_version = version(&template);
+    let engine = format!(
+        "{} ({tool_version})",
+        attr(&template, TEMPLATE, "engine").unwrap_or("typst")
+    );
     let room = match attr(&job, JOB, "targetRoom") {
         Some(r) => r.to_string(),
         None => module_room(system)?,
@@ -184,44 +240,21 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         json!({ "op": "attach", "id": "doc", "type": GENERATED, "values": {
             "templateVersion": template_version,
             "dataHash": attr(&job, JOB, "dataHash").unwrap_or(""),
-            "engine": tool_version } }),
+            "engine": engine } }),
         json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": "doc", "to": template_id }),
-        json!({ "op": "update", "id": id, "types": { JOB: { "state": "done", "toolVersion": tool_version } } }),
+        json!({ "op": "update", "id": id, "types": { JOB: { "state": "done", "toolVersion": tool_version, "errorId": null } } }),
         json!({ "op": "link", "reference": LINK_JOB_RESULT, "from": id, "to": "doc" }),
     ];
     for subject in refs(&job, "subjects") {
         ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": "doc", "to": subject }));
     }
-    ops.extend(run_counter(system, &job, "done")?);
-    let result = system.order(&Value::Array(ops))?;
+    let result = system.order(&guarded(ops, id, &job))?;
     let document = created(&result, "doc")?;
     let mut answer = json!({ "job": id, "document": document });
     if let Some(m) = params.get("metrics").filter(|m| m.is_object()) {
         answer["metrics"] = m.clone();
     }
     Ok(answer)
-}
-
-/// Counts a finished job at its run, and closes the run when all its jobs are finished.
-fn run_counter(system: &dyn Host, job: &Value, field: &str) -> Result<Vec<Value>, String> {
-    let Some(run_id) = refs(job, "run").into_iter().next() else {
-        return Ok(vec![]);
-    };
-    let run = system.get(&run_id)?;
-    let count = |f: &str| attr_i64(&run, RUN, f).unwrap_or(0);
-    let (mut done, mut failed) = (count("done"), count("failed"));
-    if field == "done" {
-        done += 1
-    } else {
-        failed += 1
-    }
-    let mut values = json!({ "done": done, "failed": failed });
-    if done + failed >= count("total") {
-        values["state"] = json!("done");
-    }
-    Ok(vec![
-        json!({ "op": "update", "id": run_id, "types": { RUN: values } }),
-    ])
 }
 
 pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -238,6 +271,7 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     let description = required(params, "description", "give the worker's description")?;
     let hint = opt_str(params, "hint")?;
     job_view(caller, id)?;
+    drone_only(caller, id)?;
     let job = job_view(system, id)?;
     let state = attr(&job, JOB, "state").unwrap_or("");
     if state != "open" {
@@ -250,13 +284,10 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     if let Some(h) = hint {
         text.push_str(&format!("\n{h}"));
     }
-    let mut ops = vec![
+    let ops = vec![
         json!({ "op": "update", "id": id, "types": { JOB: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
         json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": text }),
     ];
-    if final_ {
-        ops.extend(run_counter(system, &job, "failed")?);
-    }
-    system.order(&Value::Array(ops))?;
+    system.order(&guarded(ops, id, &job))?;
     Ok(json!({ "job": id, "state": new_state, "attempts": attempts }))
 }

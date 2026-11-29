@@ -18,6 +18,19 @@ export const templates = aspect("templates", {
   nodes: { "tpl:Template": templateNode, "tpl:Asset": assetNode },
 });
 
+/** Runs with their progress, counted from their jobs. */
+export const runs = aspect("runs", {
+  entry: { type: "tpl:Run" },
+  nodes: {
+    "tpl:Run": {
+      attributes: { filter: "filter", requested: "requestedAt", total: "total",
+        done: "jobs.where(state = 'done').count()", failed: "jobs.where(state = 'failed').count()",
+        open: "jobs.where(state = 'open').count()", template: "template.name" },
+      tabs: { jobs: { path: "jobs", columns: { title: "title", state: "state", error: "errorId" } } },
+    },
+  },
+});
+
 /** Jobs by state; the failed ones with their error. */
 export const jobs = aspect("jobs", {
   entry: { type: "tpl:Job", groupBy: ["state"] },

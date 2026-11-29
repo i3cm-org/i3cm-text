@@ -6,7 +6,7 @@ import { Document } from "@i3cm/dms";
  * A document template. Its content is the template file: a Typst source (`engine` typst, output
  * PDF) or a Word document with tags (`engine` docx, output DOCX or PDF). Each save is a version;
  * a generated document records the version it was made from.
- * - `dataRule`: JSON, how the data of the document are read (see the module's README);
+ * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
  * - `forType`: offered on objects of this type;
  * - `titlePattern`: title and file name of generated documents, e.g. `Rechnung {number}`
  *   (`{name}` takes a top-level field of the data);
@@ -61,17 +61,28 @@ export class Job {
   run?: Ref<Run, "jobs", "0..n">;
 }
 
-/** A batch over a filter: one job per object (serial letters, dunning runs). */
+/**
+ * Marks that a drone works on a job. A drone may create it (and so lock open jobs) but never
+ * writes the job itself; `store` and `fail` accept only callers that may create it. It is never
+ * attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Job)
+export class Attempt {
+  note?: string;
+}
+
+/**
+ * A batch over a filter: one job per object (serial letters, dunning runs). How far it is shows
+ * at its jobs (`jobs`, by state); the run keeps no counters of its own, so that jobs finishing at
+ * the same time never race for it.
+ */
 @ns("tpl")
 export class Run {
   template!: Ref<Template, "runs">;
   requestedBy!: Ref<Carrier, "requestedTemplateRuns">;
   filter!: string;
-  @indexed state!: Enum<"open" | "done">;
   requestedAt!: DateTime;
   total!: Int;
-  done!: Int;
-  failed!: Int;
 }
 
 /** Attached to a document made from a template: what made it, so that it can be checked and made again. */

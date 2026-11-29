@@ -42,6 +42,15 @@ pub fn parse_rule(text: Option<&str>) -> Result<Rule, String> {
             .as_str()
             .filter(|s| s.contains(':'))
             .ok_or_else(|| bad_rule("op must name ns:operation"))?;
+        // The operation runs with the rights of whoever asks for a document, chosen by the
+        // template's author. Only operations made to deliver document data qualify: by
+        // convention their name ends in `Data` (`sales:invoiceData`); the module's own never do.
+        let name = op.split_once(':').map_or("", |(_, n)| n);
+        if op.starts_with("tpl:") || !name.ends_with("Data") || name.len() <= 4 {
+            return Err(bad_rule(
+                "op must be a data operation of another module, named ns:…Data",
+            ));
+        }
         let params = o.get("params").cloned().unwrap_or(json!({}));
         if !params.is_object() {
             return Err(bad_rule("params must be an object"));

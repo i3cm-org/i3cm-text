@@ -24,6 +24,7 @@ pub const MODULE_ROOM: &str = "tpl";
 pub const TEMPLATE: &str = "tpl:Template";
 pub const ASSET: &str = "tpl:Asset";
 pub const JOB: &str = "tpl:Job";
+pub const ATTEMPT: &str = "tpl:Attempt";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
 pub const DOCUMENT: &str = "dms:Document";
@@ -112,7 +113,10 @@ pub fn status_of(error_id: &str) -> u16 {
     match error_id {
         "tpl.job_closed" => 409,
         "tpl.not_found" | "tpl.no_module_room" => 404,
-        "tpl.template_inactive"
+        "tpl.no_target_rights"
+        | "tpl.wrong_type"
+        | "tpl.bad_asset"
+        | "tpl.template_inactive"
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"
         | "tpl.no_content"

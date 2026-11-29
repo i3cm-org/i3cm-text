@@ -15,6 +15,8 @@ fn err_id(e: &str) -> String {
 
 fn caller() -> Fake {
     Fake::default()
+        .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
+        .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] }))
         .me("U")
         .with("T", template("active", Some(r#"{"follow": {"customer": "customer", "items": "items[]"}}"#)))
         .with("I", invoice())
@@ -196,6 +198,7 @@ fn drone() -> Fake {
         .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
         .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] }))
         .text("J", "tpl:data", r#"{"number":"R-1"}"#)
+        .may("J", "create@tpl:Attempt")
 }
 
 #[test]
@@ -259,8 +262,9 @@ fn store_files_the_document_and_is_idempotent() {
     );
     assert_eq!(
         ops[2]["values"],
-        json!({ "templateVersion": 7, "dataHash": "sha256:ab", "engine": "templates@0.1.0" })
+        json!({ "templateVersion": 7, "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
     );
+    assert_eq!(s.orders.borrow()[0]["expectVersions"], json!({ "J": 12 }));
     assert!(
         ops.iter()
             .any(|o| o["reference"] == "dms:Document.concerns" && o["to"] == "I")
@@ -287,7 +291,7 @@ fn store_files_the_document_and_is_idempotent() {
             &store(
                 &d,
                 &s,
-                &json!({ "id": "J", "upload": "upl_d", "mediaType": "application/pdf" })
+                &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" })
             )
             .unwrap_err()
         ),
@@ -343,22 +347,41 @@ fn fail_retries_until_the_third_attempt() {
 }
 
 #[test]
-fn runs_count_their_jobs() {
-    let mut d = drone();
-    d.uploads.insert("u".into(), b"x".to_vec());
-    let run = json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "total": 2, "done": 1, "failed": 0, "state": "open" } }] });
-    let s = sys_with_job("open", Some("RUN")).with("RUN", run);
-    store(
+fn reports_are_guarded_by_the_job_version() {
+    let d = drone();
+    let s = sys_with_job("open", Some("RUN"));
+    fail(
         &d,
         &s,
-        &json!({ "id": "J", "upload": "u", "mediaType": "application/pdf" }),
+        &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
     )
     .unwrap();
-    let upd = s.ops().into_iter().find(|o| o["id"] == "RUN").unwrap();
-    assert_eq!(
-        upd["types"]["tpl:Run"],
-        json!({ "done": 2, "failed": 0, "state": "done" })
-    );
+    let order = &s.orders.borrow()[0];
+    assert_eq!(order["expectVersions"], json!({ "J": 12 }));
+    // the run keeps no counters: nothing is written to it
+    assert!(!s.ops().iter().any(|o| o["id"] == "RUN"));
+}
+
+#[test]
+fn runs_are_continued_only_by_their_requester_with_the_same_template_and_filter() {
+    let run = |by: &str, filter: &str| {
+        json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "filter": filter, "total": 3 } }],
+        "references": { "requestedBy": [by], "template": ["T"] } })
+    };
+    let mut c = caller().with("RUN", run("U", "@sales:overdue"));
+    c.query_items = vec![json!({ "id": "I" })];
+    let s = system();
+    let params = json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" });
+    let r = start_run(&c, &s, &params, NOW).unwrap();
+    assert_eq!(r["run"], "RUN");
+    assert_eq!(s.ops().last().unwrap()["types"]["tpl:Run"]["total"], 4);
+    for other in [run("OTHER", "@sales:overdue"), run("U", "@sales:all")] {
+        let c = caller().with("RUN", other);
+        assert_eq!(
+            err_id(&start_run(&c, &system(), &params, NOW).unwrap_err()),
+            "tpl.not_found"
+        );
+    }
 }
 
 #[test]
@@ -399,4 +422,112 @@ fn start_run_opens_one_job_per_readable_object() {
         ),
         "tpl.bad_params"
     );
+}
+
+#[test]
+fn only_the_drone_may_report() {
+    // the requester can read the job, but holds no right on tpl:Attempt
+    let mut requester = Fake::default().me("U").with("J", job("open", 0, None));
+    requester.uploads.insert("u".into(), b"forged".to_vec());
+    let s = sys_with_job("open", None);
+    let e = store(
+        &requester,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.not_a_renderer");
+    let e = fail(
+        &requester,
+        &s,
+        &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.not_a_renderer");
+    assert!(s.ops().is_empty());
+}
+
+#[test]
+fn file_names_are_plain() {
+    use crate::drone::clean_filename;
+    assert_eq!(clean_filename("Rechnung R-1", "pdf"), "Rechnung R-1.pdf");
+    assert_eq!(
+        clean_filename("../../etc/passwd", "pdf"),
+        "_.._etc_passwd.pdf"
+    );
+    assert_eq!(clean_filename("..", "pdf"), "document.pdf");
+    assert_eq!(clean_filename("a\nb", "docx"), "a_b.docx");
+    assert_eq!(clean_filename("brief.PDF", "pdf"), "brief.PDF");
+}
+
+#[test]
+fn templates_for_a_type_refuse_other_objects() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["forType"] = json!("sales:Order");
+    let c = caller().with("T", t);
+    let e = request(
+        &c,
+        &system(),
+        &json!({ "template": "T", "object": "I" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.wrong_type");
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["forType"] = json!("sales:Invoice");
+    assert!(
+        request(
+            &caller().with("T", t),
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn asset_names_are_checked_at_request() {
+    for (a1, a2) in [("logo.png", "logo.png"), ("template", "x"), ("", "x")] {
+        let c = caller()
+            .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": a1 } }] }))
+            .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": a2 } }] }));
+        let e = request(
+            &c,
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "tpl.bad_asset", "{a1} {a2}");
+    }
+}
+
+#[test]
+fn data_operations_follow_the_naming_rule() {
+    assert!(parse_rule(Some(r#"{"op": "sales:invoiceData"}"#)).is_ok());
+    for bad in [
+        r#"{"op": "base:deleteAll"}"#,
+        r#"{"op": "tpl:fakeData"}"#,
+        r#"{"op": "x:Data"}"#,
+    ] {
+        assert_eq!(
+            err_id(&parse_rule(Some(bad)).unwrap_err()),
+            "tpl.bad_data_rule",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn object_list_limit_counts_the_single_object_too() {
+    let many: Vec<String> = (0..50).map(|i| format!("o{i}")).collect();
+    let e = request(
+        &caller(),
+        &system(),
+        &json!({ "template": "T", "objects": many, "object": "I" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.too_many_objects");
 }

@@ -17,7 +17,7 @@
 use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
-use crate::view::{attr, has_content, part, room, version};
+use crate::view::{attr, has_content, part, refs, room, version};
 use crate::{
     DOCUMENT, Host, JOB, LINK_JOB_REQUESTER, LINK_JOB_RUN, LINK_JOB_SUBJECTS, LINK_JOB_TEMPLATE,
     LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, MODULE_ROOM, RUN, TEMPLATE, TEXT_DATA,
@@ -27,6 +27,7 @@ use crate::{
 /// A template as the caller sees it, checked for use.
 pub(crate) struct TemplateInfo {
     pub id: String,
+    pub for_type: Option<String>,
     pub rule: Rule,
     pub version: i64,
     pub title_pattern: String,
@@ -61,14 +62,61 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
     }
     let rule = data::parse_rule(attr(&view, TEMPLATE, "dataRule"))?;
     let name = attr(&view, TEMPLATE, "name").unwrap_or("Document");
+    // Asset names must be usable by the worker: unique and not `template`. Checked here so that
+    // a drone never takes a job it cannot run.
+    let mut names: Vec<String> = vec![];
+    for aid in refs(&view, "assets") {
+        let a = caller
+            .get(&aid)
+            .map_err(|_| bad_assets("an asset of the template cannot be read"))?;
+        let n = attr(&a, crate::ASSET, "name").unwrap_or("").to_string();
+        if n.is_empty() || n == "template" || names.contains(&n) {
+            return Err(bad_assets(
+                "asset names must be set, unique and not `template`",
+            ));
+        }
+        names.push(n);
+    }
     Ok(TemplateInfo {
         id: id.to_string(),
+        for_type: attr(&view, TEMPLATE, "forType").map(String::from),
         rule,
         version: version(&view),
         title_pattern: attr(&view, TEMPLATE, "titlePattern")
             .unwrap_or(name)
             .to_string(),
     })
+}
+
+fn bad_assets(detail: &str) -> String {
+    error(
+        "tpl.bad_asset",
+        detail,
+        json!({ "hint": "an author fixes the template's assets" }),
+    )
+}
+
+/// Refuses objects of another type than the template is made for.
+fn check_type(template: &TemplateInfo, view: &Value, id: &str) -> Result<(), String> {
+    let Some(t) = &template.for_type else {
+        return Ok(());
+    };
+    let carries = view
+        .get("types")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .any(|x| x.get("type").and_then(Value::as_str) == Some(t.as_str()))
+        })
+        || part(view, t).is_some();
+    if carries {
+        return Ok(());
+    }
+    Err(error(
+        "tpl.wrong_type",
+        "the template is not made for this object",
+        json!({ "object": id, "forType": t, "hint": "choose a template made for this kind of object" }),
+    ))
 }
 
 /// The room the document will go to, after checking that the caller could file it there.
@@ -158,11 +206,20 @@ pub fn request(
     )?;
     let mut ids = id_list(params, "objects", MAX_OBJECTS)?;
     if let Some(one) = opt_str(params, "object")?
-        && !ids.iter().any(|i| i == one) {
-            ids.insert(0, one.to_string());
-        }
+        && !ids.iter().any(|i| i == one)
+    {
+        ids.insert(0, one.to_string());
+    }
+    if ids.len() > MAX_OBJECTS {
+        return Err(error(
+            "tpl.too_many_objects",
+            "too many objects for one document",
+            json!({ "max": MAX_OBJECTS, "hint": "use startRun for one document per object" }),
+        ));
+    }
     for id in &ids {
-        caller.get(id).map_err(|_| unreadable(id))?;
+        let view = caller.get(id).map_err(|_| unreadable(id))?;
+        check_type(&template, &view, id)?;
     }
     let target = target_room(caller, system, &ids)?;
     let data = data::read(caller, &template.rule, &ids)?;
@@ -177,9 +234,10 @@ pub fn request(
         None,
     )?;
     if let Some(t) = opt_str(params, "title")?
-        && let Some(values) = ops[0].pointer_mut(&format!("/types/{JOB}")) {
-            values["title"] = json!(t.chars().take(200).collect::<String>());
-        }
+        && let Some(values) = ops[0].pointer_mut(&format!("/types/{JOB}"))
+    {
+        values["title"] = json!(t.chars().take(200).collect::<String>());
+    }
     let result = system.order(&Value::Array(ops.clone()))?;
     let job = created(&result, "job")?;
     let values = &ops[0]["types"][JOB];
@@ -240,20 +298,32 @@ pub fn start_run(
     // The run: a new one, or one this caller started earlier.
     let (run_id, mut ops, done_before) = match opt_str(params, "run")? {
         Some(run) => {
-            let view = caller.get(run).map_err(|_| {
+            let not_yours = || {
                 error(
                     "tpl.not_found",
-                    "no such run",
-                    json!({ "run": run, "hint": "continue a run you started" }),
+                    "no such run of yours",
+                    json!({ "run": run, "hint": "continue a run you started, with its template and filter" }),
                 )
-            })?;
-            let total = crate::view::attr_i64(&view, RUN, "total").unwrap_or(0);
-            (run.to_string(), vec![], total)
+            };
+            let view = caller.get(run).map_err(|_| not_yours())?;
+            let same = refs(&view, "requestedBy").first().is_some_and(|r| *r == me)
+                && refs(&view, "template")
+                    .first()
+                    .is_some_and(|t| *t == template.id)
+                && attr(&view, RUN, "filter") == Some(condition.as_str());
+            if !same {
+                return Err(not_yours());
+            }
+            (
+                run.to_string(),
+                vec![],
+                crate::view::attr_i64(&view, RUN, "total").unwrap_or(0),
+            )
         }
         None => {
             let ops = vec![
                 json!({ "op": "create", "ref": "run", "room": MODULE_ROOM, "types": { RUN: {
-                    "filter": condition, "state": "open", "requestedAt": now, "total": 0, "done": 0, "failed": 0 } } }),
+                    "filter": condition, "requestedAt": now, "total": 0 } } }),
                 json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": "run", "to": template.id }),
                 json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": "run", "to": me }),
             ];
@@ -264,19 +334,24 @@ pub fn start_run(
     let mut locals = vec![];
     for (i, id) in items.iter().enumerate() {
         let ids = vec![id.clone()];
-        let prepared = target_room(caller, system, &ids).and_then(|target| {
-            let data = data::read(caller, &template.rule, &ids)?;
-            job_ops(
-                &format!("job{i}"),
-                &template,
-                &ids,
-                &data,
-                &me,
-                now,
-                &target,
-                Some(&run_id),
-            )
-        });
+        let prepared = caller
+            .get(id)
+            .map_err(|_| unreadable(id))
+            .and_then(|v| check_type(&template, &v, id))
+            .and_then(|_| target_room(caller, system, &ids))
+            .and_then(|target| {
+                let data = data::read(caller, &template.rule, &ids)?;
+                job_ops(
+                    &format!("job{i}"),
+                    &template,
+                    &ids,
+                    &data,
+                    &me,
+                    now,
+                    &target,
+                    Some(&run_id),
+                )
+            });
         match prepared {
             Ok(job) => {
                 ops.extend(job);
@@ -289,6 +364,10 @@ pub fn start_run(
                 skipped.push(json!({ "object": id, "errorId": id_ }));
             }
         }
+    }
+    if run_id == "run" && locals.is_empty() {
+        // nothing to do on this page: no empty run is left behind
+        return Ok(json!({ "run": null, "jobs": [], "skipped": skipped, "next": next }));
     }
     let total = done_before + locals.len() as i64;
     ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total } } }));
