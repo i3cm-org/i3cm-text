@@ -288,6 +288,15 @@ fn templates_cannot_attach_files() {
         )),
         "template.attachment"
     );
+    assert_eq!(
+        err(typst_engine::count_images(
+            attach,
+            &json!({}),
+            &Assets::new(),
+            &plain
+        )),
+        "template.attachment"
+    );
     let fake = format!(
         "{TEMPLATE}\n#pdf.attach(\"factur-x.xml\", bytes(\"<forged/>\"), relationship: \"alternative\")"
     );
