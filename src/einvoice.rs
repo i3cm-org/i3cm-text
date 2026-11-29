@@ -77,6 +77,9 @@ impl Profile {
 
 const SCALE: i128 = 1_000_000;
 const MAX_ABS: i128 = 1_000_000_000_000 * SCALE; // 10^12, far above any invoice
+/// Totals stay below 10^11: as numbers of the template (binary floating point) their cents
+/// are exact up to about 9·10^13.
+const MAX_TOTAL: i128 = 100_000_000_000 * SCALE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 struct Dec(i128);
@@ -221,13 +224,45 @@ impl<'a> Reader<'a> {
             Some(_) => Err(bad(&self.field(key), "must be a text")),
         }
     }
+    /// An identifier: a text on one line of at most 200 characters.
+    fn ident(&self, key: &str) -> Result<Option<String>> {
+        let t = self.text(key)?;
+        if t.as_ref()
+            .is_some_and(|t| t.contains('\n') || t.chars().count() > 200)
+        {
+            return Err(bad(
+                &self.field(key),
+                "an identifier is one line of at most 200 characters",
+            ));
+        }
+        Ok(t)
+    }
+    fn req_ident(&self, key: &str) -> Result<String> {
+        self.ident(key)?.ok_or_else(|| missing(&self.field(key)))
+    }
     fn req(&self, key: &str) -> Result<String> {
         self.text(key)?.ok_or_else(|| missing(&self.field(key)))
     }
     fn number(&self, key: &str) -> Result<Option<Dec>> {
         let text = match self.obj.get(key) {
             None | Some(Value::Null) => return Ok(None),
-            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Number(n)) => {
+                // JSON numbers arrive as binary floating point; beyond 15 significant digits
+                // the decimal the sender meant may already be lost
+                let t = n.to_string();
+                if t.bytes()
+                    .filter(u8::is_ascii_digit)
+                    .skip_while(|b| *b == b'0')
+                    .count()
+                    > 15
+                {
+                    return Err(bad(
+                        &self.field(key),
+                        format!("{t}: more than 15 digits; send the number as a text"),
+                    ));
+                }
+                t
+            }
             Some(Value::String(s)) => s.clone(),
             Some(_) => return Err(bad(&self.field(key), "must be a number")),
         };
@@ -280,8 +315,8 @@ fn country(r: &Reader, key: &str) -> Result<String> {
     code(
         &r.field(key),
         &v,
-        |s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()),
-        "an ISO 3166 code of two capital letters",
+        |s| crate::einvoice_codes::COUNTRIES.binary_search(&s).is_ok(),
+        "a country code of ISO 3166-1 (BR-CL-14)",
     )
 }
 
@@ -345,13 +380,14 @@ fn party(r: &Reader, seller: bool) -> Result<Party> {
             country: country(r, "country")?,
         },
         vat_id: vat_id(r, "vatId")?,
-        tax_number: if seller { r.text("taxNumber")? } else { None },
+        tax_number: if seller { r.ident("taxNumber")? } else { None },
         registration: if seller {
-            r.text("registration")?
+            r.ident("registration")?
         } else {
             None
         },
-        number: if seller { None } else { r.text("number")? },
+        // BT-29 for the seller, BT-46 for the buyer
+        number: r.ident(if seller { "id" } else { "number" })?,
         email: r.text("email")?,
         contact: if seller { contact } else { None },
     })
@@ -419,8 +455,8 @@ fn read(data: &Value) -> Result<Invoice> {
     let currency = code(
         &inv.field("currency"),
         &currency,
-        |s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()),
-        "an ISO 4217 code of three capital letters",
+        |s| crate::einvoice_codes::CURRENCIES.binary_search(&s).is_ok(),
+        "a currency code of ISO 4217 (BR-CL-03)",
     )?;
     let type_code = inv.text("type")?.unwrap_or_else(|| "380".into());
     let type_code = code(
@@ -457,14 +493,19 @@ fn read(data: &Value) -> Result<Invoice> {
             {
                 return Err(bad(&p.field("iban"), format!("not an IBAN: {i}")));
             }
-            if matches!(means.as_str(), "30" | "58") && iban.is_none() {
+            let bic = p.ident("bic")?;
+            let name = p.ident("accountName")?;
+            // an account is named by its IBAN (BR-50); a name or BIC without it is no account
+            if (matches!(means.as_str(), "30" | "42" | "58") || bic.is_some() || name.is_some())
+                && iban.is_none()
+            {
                 return Err(missing(&p.field("iban")));
             }
             Some(Payment {
                 means,
                 iban,
-                bic: p.text("bic")?,
-                name: p.text("accountName")?,
+                bic,
+                name,
             })
         }
         None => None,
@@ -520,12 +561,8 @@ fn read(data: &Value) -> Result<Invoice> {
         let unit = code(
             &r.field("unit"),
             &unit,
-            |s| {
-                (1..=3).contains(&s.len())
-                    && s.bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            },
-            "a unit code of UN/ECE Recommendation 20, e.g. C62, H87, HUR, DAY, LS",
+            |s| crate::einvoice_codes::UNITS.binary_search(&s).is_ok(),
+            "a unit code of UN/ECE Recommendations 20 and 21 (BR-CL-23), e.g. C62, H87, HUR, DAY, LS",
         )?;
         let category = r.text("vatCategory")?.unwrap_or_else(|| "S".into());
         let category = code(
@@ -564,10 +601,10 @@ fn read(data: &Value) -> Result<Invoice> {
             ));
         }
         lines.push(Line {
-            id: r.text("id")?.unwrap_or_else(|| (i + 1).to_string()),
+            id: r.ident("id")?.unwrap_or_else(|| (i + 1).to_string()),
             name: r.req("name")?,
             description: r.text("description")?,
-            seller_id: r.text("sellerId")?,
+            seller_id: r.ident("sellerId")?,
             quantity,
             unit,
             price,
@@ -599,7 +636,7 @@ fn read(data: &Value) -> Result<Invoice> {
     let gross = net.add(tax);
 
     let invoice = Invoice {
-        number: inv.req("number")?,
+        number: inv.req_ident("number")?,
         type_code,
         date: inv
             .date("date")?
@@ -609,8 +646,8 @@ fn read(data: &Value) -> Result<Invoice> {
         terms: inv.text("paymentTerms")?,
         period,
         delivery: inv.date("deliveryDate")?,
-        buyer_reference: inv.text("buyerReference")?,
-        order_reference: inv.text("orderReference")?,
+        buyer_reference: inv.ident("buyerReference")?,
+        order_reference: inv.ident("orderReference")?,
         note: inv.text("note")?,
         reasons,
         seller,
@@ -662,6 +699,10 @@ fn business_rules(inv: &Invoice) -> Result<()> {
             ));
         }
     }
+    // the picture shows amounts as numbers of the template; beyond 10^11 their cents are not safe
+    if inv.net.0.abs() > MAX_TOTAL || inv.gross.0.abs() > MAX_TOTAL {
+        return Err(bad("lines", "the invoice total exceeds 100 000 000 000"));
+    }
     if inv.gross.0 < 0 || inv.tax.0 < 0 {
         return Err(bad(
             "lines",
@@ -669,10 +710,13 @@ fn business_rules(inv: &Invoice) -> Result<()> {
         ));
     }
     // BR-CO-26: the buyer must be able to identify the seller
-    if inv.seller.vat_id.is_none() && inv.seller.registration.is_none() {
+    if inv.seller.vat_id.is_none()
+        && inv.seller.registration.is_none()
+        && inv.seller.number.is_none()
+    {
         return Err(bad(
             "seller",
-            "the seller needs vatId or registration (BR-CO-26)",
+            "the seller needs id, registration or vatId (BR-CO-26)",
         ));
     }
     if inv.gross.0 > 0 && inv.due_date.is_none() && inv.terms.is_none() {
@@ -930,9 +974,9 @@ fn xml(inv: &Invoice, profile: Profile) -> String {
     {
         w.open("ram:SpecifiedTradeSettlementPaymentMeans");
         w.el("ram:TypeCode", means);
-        if iban.is_some() || name.is_some() {
+        if let Some(i) = iban {
             w.open("ram:PayeePartyCreditorFinancialAccount");
-            w.opt("ram:IBANID", iban);
+            w.el("ram:IBANID", i);
             if profile == Profile::En16931 {
                 w.opt("ram:AccountName", name);
             }

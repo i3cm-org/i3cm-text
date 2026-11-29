@@ -15,6 +15,7 @@
 
 pub mod docx;
 pub mod einvoice;
+mod einvoice_codes;
 pub mod format;
 pub mod minidocx;
 pub mod odt;

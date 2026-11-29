@@ -351,11 +351,10 @@ fn options_of_an_e_invoice() {
 /// command (for example `python3 tools/einvoice-check/check.py --xsd-root … --xslt …`); the
 /// files are appended as arguments.
 #[test]
+#[ignore = "needs the validators: I3CM_EINVOICE_CHECK=… cargo test --test einvoice -- --ignored"]
 fn external_validation() {
-    let Ok(cmd) = std::env::var("I3CM_EINVOICE_CHECK") else {
-        eprintln!("I3CM_EINVOICE_CHECK not set: XSD and Schematron not run");
-        return;
-    };
+    let cmd = std::env::var("I3CM_EINVOICE_CHECK")
+        .expect("I3CM_EINVOICE_CHECK names the check command (see the README)");
     let dir = std::env::temp_dir().join(format!("i3cm-einvoice-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut files = vec![];
@@ -379,6 +378,18 @@ fn external_validation() {
     let mut returned = data();
     returned["lines"][2]["quantity"] = json!(-1);
     cases.push(("returned-line", returned));
+    let mut cash = data();
+    cash["payment"] = json!({ "means": "10" });
+    cases.push(("cash", cash));
+    let mut sme = data();
+    {
+        let s = sme["seller"].as_object_mut().unwrap();
+        s.remove("vatId");
+        s.remove("registration");
+        s.insert("taxNumber".into(), json!("22/815/08150"));
+        s.insert("id".into(), json!("L-4711"));
+    }
+    cases.push(("seller-id", sme));
     let mut small = data();
     small["lines"] = json!([{ "name": "x", "quantity": "3", "unit": "C62", "unitPrice": "0.333333", "vatRate": 19 }]);
     small["seller"].as_object_mut().unwrap().remove("contact");
@@ -479,7 +490,7 @@ fn numbers_texts_dates_and_totals_are_bounded() {
 fn marker_texts_in_the_data_do_not_disturb_the_pdf() {
     let mut d = data();
     for number in [
-        "<x:xmpmeta startxref\n0 xref\n /Metadata 1 0 R",
+        "<x:xmpmeta startxref 0 xref %%EOF /Metadata 1 0 R",
         "/Type/Filespec /AF[1 0 R] /EmbeddedFiles",
         "</rdf:Description></rdf:RDF><rdf:Description ",
     ] {
@@ -487,4 +498,83 @@ fn marker_texts_in_the_data_do_not_disturb_the_pdf() {
         let r = typst_engine::render(TEMPLATE, &d, &logo(), &opts("factur-x-en16931")).unwrap();
         einvoice::check_pdf(&r.pdf, Profile::En16931).unwrap();
     }
+}
+
+#[test]
+fn second_review() {
+    let case = |f: &dyn Fn(&mut Value)| {
+        let mut d = data();
+        f(&mut d);
+        einvoice::prepare(&d, Profile::En16931)
+            .map(|(_, x)| x)
+            .map_err(|e| e.id.to_string())
+    };
+    // an account name or BIC needs the IBAN; means 42 too
+    assert_eq!(
+        case(&|d| d["payment"] = json!({ "means": "10", "accountName": "x" })),
+        Err("einvoice.missing".into())
+    );
+    assert_eq!(
+        case(&|d| d["payment"] = json!({ "means": "48", "bic": "BYLADEM1001" })),
+        Err("einvoice.missing".into())
+    );
+    assert_eq!(
+        case(&|d| d["payment"] = json!({ "means": "42" })),
+        Err("einvoice.missing".into())
+    );
+    let cash = case(&|d| d["payment"] = json!({ "means": "10" })).unwrap();
+    assert!(!cash.contains("PayeePartyCreditorFinancialAccount"));
+    // a small business with only a tax number names itself by its seller id (BT-29)
+    let small = |d: &mut Value| {
+        let s = d["seller"].as_object_mut().unwrap();
+        s.remove("vatId");
+        s.remove("registration");
+        s.insert("taxNumber".into(), json!("22/815/08150"));
+    };
+    assert_eq!(case(&small).unwrap_err(), "einvoice.bad_data");
+    let x = case(&|d| {
+        small(d);
+        d["seller"]["id"] = json!("L-4711");
+    })
+    .unwrap();
+    assert!(x.contains("<ram:SellerTradeParty><ram:ID>L-4711</ram:ID>"));
+    // code lists
+    assert_eq!(
+        case(&|d| d["seller"]["country"] = json!("XX")).unwrap_err(),
+        "einvoice.bad_data"
+    );
+    assert_eq!(
+        case(&|d| d["invoice"]["currency"] = json!("EUX")).unwrap_err(),
+        "einvoice.bad_data"
+    );
+    assert_eq!(
+        case(&|d| d["lines"][0]["unit"] = json!("QQQ")).unwrap_err(),
+        "einvoice.bad_data"
+    );
+    assert!(
+        case(&|d| {
+            d["seller"]["country"] = json!("CH");
+            d["invoice"]["currency"] = json!("CHF");
+            d["lines"][0]["unit"] = json!("KGM");
+        })
+        .is_ok()
+    );
+    // totals bounded
+    assert_eq!(case(&|d| d["lines"] = json!([{ "name": "x", "quantity": 1, "unit": "C62", "unitPrice": "200000000000", "vatRate": 19 }])).unwrap_err(), "einvoice.bad_data");
+    // JSON numbers that may have lost digits
+    let n: Value = serde_json::from_str("999999999999.123456").unwrap();
+    assert_eq!(
+        case(&|d| d["lines"][0]["unitPrice"] = n.clone()).unwrap_err(),
+        "einvoice.bad_data"
+    );
+    assert!(case(&|d| d["lines"][0]["unitPrice"] = json!("999999.123456")).is_ok());
+    // identifiers on one line
+    assert_eq!(
+        case(&|d| d["invoice"]["number"] = json!("R-1\nR-2")).unwrap_err(),
+        "einvoice.bad_data"
+    );
+    assert_eq!(
+        case(&|d| d["invoice"]["buyerReference"] = json!("a\nb")).unwrap_err(),
+        "einvoice.bad_data"
+    );
 }

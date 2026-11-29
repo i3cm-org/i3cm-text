@@ -120,7 +120,8 @@ impl SandboxWorld {
         let mut text = template.to_owned();
         if let Some(xml) = invoice_xml {
             // The e-invoice is attached by the engine, after the template's own content; the
-            // template cannot reach or replace the file (reserved name, checked after layout).
+            // template can read the file but not replace it (reserved name), and no other
+            // attachment passes the check after layout.
             files.insert(
                 id(&format!("/{}", crate::einvoice::FILE_NAME))?,
                 Bytes::new(xml.as_bytes().to_vec()),
