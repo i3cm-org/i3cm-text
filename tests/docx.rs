@@ -1104,7 +1104,7 @@ fn fetching_fields_split_over_runs_and_in_any_part() {
 }
 
 #[test]
-fn third_round_of_outside_checks() {
+fn relationships_entries_fields_and_vml_stay_inside() {
     let doc = |body: &str| {
         format!("<w:document xmlns:w=\"w\" xmlns:v=\"v\" xmlns:r=\"r\"><w:body>{body}</w:body></w:document>").into_bytes()
     };

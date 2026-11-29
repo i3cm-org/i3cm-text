@@ -421,7 +421,7 @@ fn the_template_note_is_removed_from_meta() {
 }
 
 #[test]
-fn third_round_of_odf_checks() {
+fn odf_prefixes_dde_meta_template_and_entries() {
     // a prefix starting with xmlns bound to xlink
     let t = odt(
         "<text:p><draw:image xmlns:xmlnsx=\"http://www.w3.org/1999/xlink\" xmlnsx:href=\"file:///etc/passwd\"/></text:p>",

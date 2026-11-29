@@ -387,7 +387,7 @@ occurred.
 
 | Error id | Cause |
 |---|---|
-| `docx.bad_archive` | Not a ZIP archive; `word/document.xml` is missing; an entry occurs twice, has a name that is not a plain relative path, or is not text, a picture or a font |
+| `docx.bad_archive` | Not a ZIP archive; `word/document.xml` is missing; an entry occurs twice, has a name that is not a plain relative path, or is not text, a picture or a font; an XML part (`.xml`, `.rels`, `.rdf`) whose extension is not lower case |
 | `docx.external_link` | The template refers to something outside the package; see [What a template may contain](#what-a-template-may-contain) |
 | `docx.too_large` | Template, an entry, the entry count, the unpacked total, the number of template parts, a filled part or the filled total exceeds a limit |
 | `docx.bad_xml` | A part is not well-formed UTF-8 XML, contains a DTD, an unknown entity or a reference to a character XML does not allow, or nests elements deeper than 256; or a relationship id needed for an image is already taken |
@@ -763,26 +763,19 @@ the stored PDF. No other figure was measured for this worker.
 
 ## Performance
 
-Measured on 2026-11-29 on one x86_64 machine. WebAssembly figures are with wasmtime 51, a
-fresh store per run and a precompiled component. There are two series of measurements.
-
-**WebAssembly:**
-
-- Typst invoice to PDF/A-3b: first run 23 ms, warm 17.5–17.8 ms.
-- DOCX fill: first run 5.6 ms, warm 1.5–1.6 ms.
-- Peak memory: 20–21 MiB, probably mostly the component's own linear memory, so it is
-  similar for both engines.
-- Component size: 37.4 MB.
-
-**Native and WebAssembly, a separate series:**
+Measured on 2026-11-29 on one x86_64 machine, with version 0.1.0 of this crate and
+typst 0.15.1. WebAssembly figures are with wasmtime 51, a fresh store per run and a
+precompiled component. Ranges span the runs measured.
 
 | Job | Native | WebAssembly |
 |---|---|---|
-| Typst invoice to PDF | about 12 ms | 19–26 ms (PDF/A-3b), 21 MiB peak memory |
-| DOCX fill | about 1.2 ms | 1.8–2.0 ms |
+| Typst invoice to PDF | about 12 ms | 17.5–26 ms (PDF/A-3b); a first run took 23 ms |
+| DOCX fill | about 1.2 ms | 1.5–2.0 ms; a first run took 5.6 ms |
 | DOCX to PDF | about 40 ms | 27 ms |
 
-The native column and the DOCX to PDF row were measured only in this series.
+- Peak memory in WebAssembly: 20–21 MiB, probably mostly the component's own linear
+  memory, so it is similar for both engines.
+- Component size: 37.4 MB.
 
 The two DOCX to PDF figures are not directly comparable. The native figure is a fresh
 process and includes one-time font loading. The WebAssembly figure is a warm instance after
@@ -792,7 +785,7 @@ Loading the component:
 
 | Step | Time |
 |---|---|
-| First compilation of the component | 3–12 s; it varied between measurements (3.1 s in one series, 6–12 s in the other), the cause was not measured |
+| First compilation of the component | 3–12 s; it varied between measurements, the cause was not measured |
 | Loading the precompiled component | 23–28 ms |
 
 Compile once and cache the precompiled component.

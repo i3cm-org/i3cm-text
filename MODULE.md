@@ -184,6 +184,9 @@ Settings of the module in a tenant, kept by its administrators (profile `tpl:adm
 |---|---|---|
 | `dataOperations` | list of strings, optional | The operations (`ns:…Data`) that data rules of templates may call |
 
+A tenant may have several settings objects; the module reads at most 10 of them, without a
+condition, and joins their lists.
+
 The type has a display text in `i3cm/i18n/` ("Template settings").
 
 A data operation runs with the rights of whoever asks for a document, and the template's
@@ -335,8 +338,9 @@ Two conditions hold for `op`:
 - The operation is on the tenant's allow-list: it is listed in `dataOperations` of a
   `tpl:Settings` object. Otherwise `request` and `startRun` answer 422
   `tpl.operation_not_allowed`. Without settings no data operation is allowed. The list is
-  read by the module's carrier, at each request. It reads at most 10 `tpl:Settings`
-  objects that have `dataOperations` and joins their lists.
+  read by the module's carrier, at each request. It reads the `tpl:Settings` objects
+  without a condition, at most 10, and joins their `dataOperations`. There is no
+  condition because list attributes cannot be filtered on; settings objects are few.
 
 The module cannot tell what an operation does. The allow-list is the tenant's decision
 that an operation is fit to run with the requester's rights; the people with the profile
@@ -455,7 +459,8 @@ caller's identity before anything is written:
 3. The template has content. Otherwise `tpl.no_content`.
 4. The `dataRule` is valid. Otherwise `tpl.bad_data_rule`.
 5. A data operation named in the rule is on the tenant's allow-list. Otherwise
-   `tpl.operation_not_allowed`.
+   `tpl.operation_not_allowed`. The list is joined from the `tpl:Settings` objects, read
+   without a condition, at most 10.
 6. The template has at most 100 assets. Otherwise `tpl.too_many_assets`.
 7. Every asset of the template can be read and has a name that is set, unique among the
    assets and not `template`. Otherwise `tpl.bad_asset`. This is checked here so that a
