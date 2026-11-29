@@ -1,0 +1,35 @@
+{
+  "sender": {
+    "name": "Muster & Partner GmbH",
+    "street": "Hafenstraße 12",
+    "city": "20457 Hamburg",
+    "vat_id": "DE123456789",
+    "iban": "DE02 1203 0000 0000 2020 51",
+    "bic": "BYLADEM1001",
+    "register": "HRB 123456, Amtsgericht Hamburg"
+  },
+  "customer": {
+    "number": "K-10042",
+    "company": "Beispiel AG",
+    "name": "Frau Dr. Erika Mustermann",
+    "street": "Ringstraße 3",
+    "city": "50667 Köln"
+  },
+  "invoice": {
+    "number": "R-2026-0815",
+    "date": "2026-11-29",
+    "service_period": "01.11.2026 – 30.11.2026",
+    "due_date": "2026-12-13",
+    "currency": "EUR"
+  },
+  "items": [
+    { "pos": 1, "text": "Wartung Lüftungsanlage, Gebäude A", "quantity": 1, "unit": "pauschal", "unit_price": 850.0, "total": 850.0 },
+    { "pos": 2, "text": "Austausch Filtersatz F7\n(Material und Einbau)", "quantity": 4, "unit": "Stück", "unit_price": 62.5, "total": 250.0 },
+    { "pos": 3, "text": "Anfahrt", "quantity": 2, "unit": "Fahrt", "unit_price": 58.0, "total": 116.0 }
+  ],
+  "net": 1216.0,
+  "taxes": [ { "rate": 19, "base": 1216.0, "amount": 231.04 } ],
+  "gross": 1447.04,
+  "discount": { "percent": 2, "until": "2026-12-06", "amount": 28.94 },
+  "note": "Bitte geben Sie bei der Zahlung die Rechnungsnummer an."
+}

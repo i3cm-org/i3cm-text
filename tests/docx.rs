@@ -1,0 +1,463 @@
+use std::io::{Cursor, Read, Write};
+
+use i3cm_templates::docx::{body_text, check, fill};
+use i3cm_templates::minidocx::{Block, Doc, b, p, pt, r};
+use i3cm_templates::{Assets, Limits, Options};
+use serde_json::json;
+
+fn opts() -> Options {
+    Options {
+        today: "2026-11-29".into(),
+        ..Options::default()
+    }
+}
+
+fn doc(body: Vec<Block>) -> Vec<u8> {
+    Doc {
+        body,
+        ..Doc::default()
+    }
+    .to_bytes()
+}
+
+fn run(body: Vec<Block>, data: serde_json::Value) -> String {
+    let out = fill(&doc(body), &data, &Assets::new(), &opts())
+        .unwrap_or_else(|e| panic!("{e} {:?}", e.hint));
+    body_text(&out).unwrap()
+}
+
+fn part(docx: &[u8], name: &str) -> Option<String> {
+    let mut z = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut f = z.by_name(name).ok()?;
+    let mut s = String::new();
+    f.read_to_string(&mut s).unwrap();
+    Some(s)
+}
+
+#[test]
+fn placeholder_and_escaping() {
+    let t = run(
+        vec![pt("Hallo {{ name }}!")],
+        json!({"name": "Müller & Söhne <GmbH>"}),
+    );
+    assert_eq!(t.trim(), "Hallo Müller & Söhne <GmbH>!");
+}
+
+#[test]
+fn tag_split_over_runs() {
+    // As Word does: "{{ cus" | "tomer.na" (bold) | "me }}".
+    let t = run(
+        vec![p(vec![r("Kunde: {{ cus"), b("tomer.na"), r("me }} Ende")])],
+        json!({"customer": {"name": "Erika"}}),
+    );
+    assert_eq!(t.trim(), "Kunde: Erika Ende");
+}
+
+#[test]
+fn typographic_quotes_in_tags() {
+    // Autocorrect turns "x" into „x“ inside the tag.
+    let t = run(
+        vec![pt("{{ d|date(\u{201e}long\u{201c}) }}")],
+        json!({"d": "2026-11-29"}),
+    );
+    assert_eq!(t.trim(), "29. November 2026");
+}
+
+#[test]
+fn newline_and_tab_in_values() {
+    let out = fill(
+        &doc(vec![pt("{{ a }}")]),
+        &json!({"a": "eins\nzwei\tdrei"}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    let xml = part(&out, "word/document.xml").unwrap();
+    assert!(xml.contains("<w:br/>") && xml.contains("<w:tab/>"), "{xml}");
+    assert_eq!(body_text(&out).unwrap().trim(), "eins\nzwei\tdrei");
+}
+
+#[test]
+fn value_cannot_inject_markup_or_tags() {
+    let data = json!({"a": "</w:t></w:r><w:r><w:t>x", "b": "{{ secret }}"});
+    let t = run(vec![pt("{{ a }}|{{ b }}")], data);
+    assert_eq!(t.trim(), "</w:t></w:r><w:r><w:t>x|{{ secret }}");
+}
+
+#[test]
+fn conditions_inline_and_paragraph() {
+    let body = vec![
+        pt("A{% if vip %} (VIP){% endif %}"),
+        pt("{% if vip %}"),
+        pt("Nur für VIP"),
+        pt("{% endif %}"),
+        pt("{%p if not vip %}"),
+        pt("Für alle anderen"),
+        pt("{%p endif %}"),
+    ];
+    let yes = run(body.clone(), json!({"vip": true}));
+    assert!(
+        yes.contains("A (VIP)") && yes.contains("Nur für VIP") && !yes.contains("anderen"),
+        "{yes}"
+    );
+    let no = run(body, json!({"vip": false}));
+    assert!(
+        !no.contains("VIP") && no.contains("Für alle anderen"),
+        "{no}"
+    );
+    // The lifted tags leave no empty paragraphs behind.
+    assert_eq!(no.trim_matches('\n').lines().count(), 2, "{no:?}");
+}
+
+#[test]
+fn missing_values_are_errors_but_tests_are_not() {
+    let e = fill(
+        &doc(vec![pt("{{ kunde.name }}")]),
+        &json!({}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert_eq!(e.id, "docx.render_failed");
+    assert!(
+        e.description.contains("{{ kunde.name }}"),
+        "{}",
+        e.description
+    );
+    let t = run(vec![pt("{% if fax %}Fax {{ fax }}{% endif %}x")], json!({}));
+    assert_eq!(t.trim(), "x");
+}
+
+fn table(rows: Vec<Vec<Vec<i3cm_templates::minidocx::Run>>>) -> Block {
+    let n = rows[0].len();
+    Block::Table {
+        rows,
+        widths: vec![2000; n],
+        header: false,
+    }
+}
+
+#[test]
+fn loop_over_table_rows() {
+    let rows = vec![
+        vec![vec![b("Pos")], vec![b("Text")], vec![b("Betrag")]],
+        vec![vec![r("{%tr for i in items %}")], vec![], vec![]],
+        vec![
+            vec![r("{{ loop.index }}")],
+            vec![r("{{ i.text }}")],
+            vec![r("{{ i.sum|money }}")],
+        ],
+        vec![vec![r("{%tr endfor %}")], vec![], vec![]],
+        vec![vec![], vec![r("Summe")], vec![r("{{ total|money }}")]],
+    ];
+    let data = json!({"items": [{"text": "A", "sum": 1}, {"text": "B", "sum": 2.5}, {"text": "C", "sum": 1000}], "total": 1003.5});
+    let out = fill(&doc(vec![table(rows)]), &data, &Assets::new(), &opts()).unwrap();
+    let xml = part(&out, "word/document.xml").unwrap();
+    assert_eq!(xml.matches("<w:tr>").count(), 5, "header + 3 items + sum");
+    let t = body_text(&out).unwrap();
+    for want in [
+        "1\nA\n1,00\u{a0}€",
+        "3\nC\n1.000,00\u{a0}€",
+        "Summe\n1.003,50\u{a0}€",
+    ] {
+        assert!(t.contains(want), "{want:?} in {t:?}");
+    }
+}
+
+#[test]
+fn loop_row_without_tr_marker() {
+    // A row whose only text is one {% %} tag is lifted as well.
+    let rows = vec![
+        vec![vec![r("{% for i in items %}")], vec![]],
+        vec![vec![r("{{ i }}")], vec![r("x")]],
+        vec![vec![r("{% endfor %}")], vec![]],
+    ];
+    let out = fill(
+        &doc(vec![table(rows)]),
+        &json!({"items": [1, 2]}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(
+        part(&out, "word/document.xml")
+            .unwrap()
+            .matches("<w:tr>")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn empty_loop_removes_rows() {
+    let rows = vec![
+        vec![vec![r("Kopf")], vec![]],
+        vec![vec![r("{%tr for i in items %}")], vec![]],
+        vec![vec![r("{{ i }}")], vec![]],
+        vec![vec![r("{%tr endfor %}")], vec![]],
+    ];
+    let out = fill(
+        &doc(vec![table(rows)]),
+        &json!({"items": []}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(
+        part(&out, "word/document.xml")
+            .unwrap()
+            .matches("<w:tr>")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn filters() {
+    let t = run(
+        vec![pt(
+            "{{ a|money }} {{ a|money(\"USD\") }} {{ n|number(1) }} {{ \"12.5\"|number }} {{ d|date }}",
+        )],
+        json!({"a": 1234.5, "n": 2.25, "d": "2026-11-29"}),
+    );
+    assert_eq!(
+        t.trim(),
+        "1.234,50\u{a0}€ 1.234,50\u{a0}$ 2,3 12,50 29.11.2026"
+    );
+}
+
+fn png() -> Vec<u8> {
+    include_bytes!("../examples/assets/logo.png").to_vec()
+}
+
+#[test]
+fn image_in_body_and_header() {
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    let d = Doc {
+        header: vec![pt("{{ image(\"logo.png\", width_mm=40) }}")],
+        body: vec![pt("Vorher {{ image(\"logo.png\") }} nachher")],
+        ..Doc::default()
+    };
+    let out = fill(&d.to_bytes(), &json!({}), &assets, &opts()).unwrap();
+    let docxml = part(&out, "word/document.xml").unwrap();
+    let hdr = part(&out, "word/header1.xml").unwrap();
+    assert!(docxml.contains("r:embed=\"rIdI3cm") && hdr.contains("r:embed=\"rIdI3cm"));
+    // 40 mm wide = 1 440 000 EMU; the logo is 240 × 72 px, so 432 000 EMU high.
+    assert!(hdr.contains("cx=\"1440000\" cy=\"432000\""), "{hdr}");
+    let rels = part(&out, "word/_rels/document.xml.rels").unwrap();
+    assert!(rels.contains("media/i3cm-image-"), "{rels}");
+    // The header had no relationships before; now it has its own.
+    let hrels = part(&out, "word/_rels/header1.xml.rels").unwrap();
+    assert!(hrels.contains("relationships/image"), "{hrels}");
+    let types = part(&out, "[Content_Types].xml").unwrap();
+    assert!(types.contains("Extension=\"png\""), "{types}");
+    let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
+    assert_eq!(
+        z.by_name("word/media/i3cm-image-1.png").unwrap().size(),
+        png().len() as u64
+    );
+    assert!(body_text(&out).unwrap().contains("Vorher  nachher"));
+}
+
+#[test]
+fn unknown_image_is_an_error() {
+    let e = fill(
+        &doc(vec![pt("{{ image(\"nope.png\") }}")]),
+        &json!({}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert!(
+        e.description.contains("no asset named nope.png"),
+        "{}",
+        e.description
+    );
+}
+
+#[test]
+fn check_reports_syntax_and_unclosed_tags() {
+    assert_eq!(
+        check(&doc(vec![pt("{{ a }}")]), &opts()).unwrap(),
+        vec!["word/document.xml"]
+    );
+    let e = check(&doc(vec![pt("{% if a %}x")]), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.render_failed");
+    let e = check(&doc(vec![pt("{{ a ")]), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.unclosed_tag");
+}
+
+#[test]
+fn loop_across_paragraph_boundary_is_reported() {
+    // Inline tags spanning two sibling paragraphs stay well-formed (the cut is symmetric):
+    let body = vec![pt("a {% for i in xs %} b"), pt("c {% endfor %} d")];
+    for xs in [json!([]), json!([1, 2])] {
+        assert!(
+            fill(
+                &doc(body.clone()),
+                &json!({"xs": xs}),
+                &Assets::new(),
+                &opts()
+            )
+            .is_ok()
+        );
+    }
+    // but an {% if %} that opens in a paragraph and closes inside a table cell cuts the
+    // XML apart when the condition is false.
+    let body = vec![
+        pt("a {% if x %} b"),
+        table(vec![vec![vec![r("c {% endif %} d")]]]),
+    ];
+    let e = fill(&doc(body), &json!({"x": false}), &Assets::new(), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.broken_structure");
+}
+
+#[test]
+fn no_includes_or_imports() {
+    for tag in [
+        "{% include \"x\" %}",
+        "{% import \"x\" as y %}",
+        "{% extends \"x\" %}",
+    ] {
+        assert!(
+            fill(&doc(vec![pt(tag)]), &json!({}), &Assets::new(), &opts()).is_err(),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn fuel_stops_runaway_templates() {
+    let body = vec![pt(
+        "{% for a in range(10000) %}{% for b in range(10000) %}x{% endfor %}{% endfor %}",
+    )];
+    let o = Options {
+        limits: Limits {
+            jinja_fuel: 100_000,
+            ..Limits::default()
+        },
+        ..opts()
+    };
+    let e = fill(&doc(body), &json!({}), &Assets::new(), &o).unwrap_err();
+    assert!(e.description.contains("fuel"), "{}", e.description);
+}
+
+fn zip_with(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (n, b) in entries {
+            zw.start_file(*n, o).unwrap();
+            zw.write_all(b).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[test]
+fn zip_bomb_is_refused() {
+    let bomb = zip_with(&[("word/document.xml", vec![b' '; 8 << 20])]);
+    assert!(bomb.len() < 100_000);
+    let o = Options {
+        limits: Limits {
+            max_part_bytes: 1 << 20,
+            ..Limits::default()
+        },
+        ..opts()
+    };
+    assert_eq!(
+        fill(&bomb, &json!({}), &Assets::new(), &o).unwrap_err().id,
+        "docx.too_large"
+    );
+}
+
+#[test]
+fn dtd_and_entities_are_refused() {
+    let xml = b"<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>&e;</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[("word/document.xml", xml)]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_xml"
+    );
+}
+
+#[test]
+fn not_a_docx() {
+    assert_eq!(
+        fill(b"hello", &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
+    let d = zip_with(&[("foo.txt", b"x".to_vec())]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
+}
+
+#[test]
+fn untouched_parts_stay_byte_equal() {
+    let src = doc(vec![pt("{{ a }}")]);
+    let out = fill(&src, &json!({"a": 1}), &Assets::new(), &opts()).unwrap();
+    assert_eq!(part(&src, "word/styles.xml"), part(&out, "word/styles.xml"));
+    // The same input gives the same archive.
+    assert_eq!(
+        out,
+        fill(&src, &json!({"a": 1}), &Assets::new(), &opts()).unwrap()
+    );
+}
+
+#[test]
+fn example_letter_and_invoice() {
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    for name in ["letter", "invoice"] {
+        let tpl = std::fs::read(format!("examples/docx/{name}.docx")).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(format!("examples/data/{name}.json")).unwrap())
+                .unwrap();
+        let out = fill(&tpl, &data, &assets, &opts())
+            .unwrap_or_else(|e| panic!("{name}: {e} {:?}", e.hint));
+        let t = body_text(&out).unwrap();
+        assert!(!t.contains("{{") && !t.contains("{%"), "{t}");
+        if name == "invoice" {
+            for want in [
+                "R-2026-0815",
+                "850,00",
+                "1.447,04",
+                "Filtersatz F7\n(Material",
+                "Skonto",
+            ] {
+                assert!(t.contains(want), "{want:?} missing in {t}");
+            }
+        } else {
+            assert!(
+                t.contains("29. November 2026") && t.contains("Angebot A-2026-0815"),
+                "{t}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "docx-pdf")]
+#[test]
+fn docx_to_pdf() {
+    let out = fill(
+        &doc(vec![pt("Hallo {{ a }}")]),
+        &json!({"a": "Welt"}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    let pdf = i3cm_templates::docx::to_pdf(&out, &[], false).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+}

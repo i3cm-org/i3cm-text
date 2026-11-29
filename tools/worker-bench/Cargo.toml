@@ -1,0 +1,14 @@
+[package]
+name = "worker-bench"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Runs a worker component like the kernel's preview does and measures it"
+
+[dependencies]
+wasmtime = "51"
+wasmtime-wasi = "51"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[workspace]

@@ -1,0 +1,31 @@
+[package]
+name = "i3cm-templates"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Document templates for i3cm: Typst and DOCX filled with JSON data, PDF output"
+publish = false
+
+[dependencies]
+office2pdf = { version = "0.11.1", optional = true, default-features = false }
+imagesize = "0.15.0"
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "debug", "serde", "macros", "fuel", "adjacent_loop_items", "unicode"] }
+quick-xml = "0.42"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+typst = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"], optional = true }
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[features]
+default = ["bundled-fonts"]
+# Typst's fonts (Libertinus Serif, New Computer Modern, DejaVu Sans Mono) in the binary
+bundled-fonts = ["dep:typst-assets"]
+# DOCX to PDF in pure Rust (office2pdf, layout by Typst)
+docx-pdf = ["dep:office2pdf"]
+
+[dev-dependencies]
+typst-assets = { version = "0.15.1", features = ["fonts"] }

@@ -1,0 +1,195 @@
+//! The worker `templates`: fills a document template with data.
+//!
+//! Task (JSON):
+//!
+//! ```json
+//! { "engine": "typst" | "docx", "output": "pdf" | "docx",
+//!   "data": { … }, "locale": "de-DE", "today": "2026-11-29",
+//!   "pdfStandard": "a-3b", "name": "invoice-R-2026-0815" }
+//! ```
+//!
+//! Inputs: `template` (the template's content) and any number of assets, each by the name
+//! the template uses (`logo.png`, `fonts/Brand.otf`). Output: one blob, `<name>.pdf` or
+//! `<name>.docx`, metrics `pages` (Typst), `bytes`, `ms` is left to the host.
+//! No tools: the same component runs in a drone and in the kernel's preview.
+
+use i3cm_templates::{Assets, Options};
+
+/// What the worker does, without the component glue, so that it can be tested natively.
+pub struct Job {
+    pub engine: String,
+    pub output: String,
+    pub data: serde_json::Value,
+    pub options: Options,
+    pub name: String,
+}
+
+pub struct Done {
+    pub file_name: String,
+    pub media_type: &'static str,
+    pub bytes: Vec<u8>,
+    pub pages: Option<usize>,
+    pub warnings: Vec<String>,
+}
+
+pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
+    use i3cm_templates::Error;
+    let t: serde_json::Value = serde_json::from_str(task).map_err(|e| {
+        Error::new("worker.bad_task", format!("the task is not JSON: {e}"))
+            .hint("Send {\"engine\": \"typst\", \"data\": {…}}.")
+    })?;
+    let engine = t["engine"].as_str().unwrap_or("typst").to_owned();
+    let default_out = if engine == "docx" { "docx" } else { "pdf" };
+    let output = t["output"].as_str().unwrap_or(default_out).to_owned();
+    match (engine.as_str(), output.as_str()) {
+        ("typst", "pdf") | ("docx", "docx") => {}
+        #[cfg(feature = "docx-pdf")]
+        ("docx", "pdf") => {}
+        (e, o) => {
+            return Err(
+                Error::new("worker.bad_task", format!("engine {e} cannot write {o}"))
+                    .hint("typst writes pdf, docx writes docx (pdf with the docx-pdf build)."),
+            );
+        }
+    }
+    let mut options = Options::default();
+    if let Some(l) = t["locale"].as_str() {
+        options.locale = l.into();
+    }
+    if let Some(d) = t["today"].as_str() {
+        options.today = d.into();
+    }
+    options.pdf_standard = t["pdfStandard"].as_str().map(str::to_owned);
+    Ok(Job {
+        engine,
+        output,
+        data: t.get("data").cloned().unwrap_or(serde_json::json!({})),
+        options,
+        name: t["name"].as_str().unwrap_or("document").to_owned(),
+    })
+}
+
+pub fn run_job(job: &Job, template: &[u8], assets: &Assets) -> Result<Done, i3cm_templates::Error> {
+    use i3cm_templates::{Error, docx, typst_engine};
+    let safe_name: String = job
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    match job.engine.as_str() {
+        "typst" => {
+            let src = std::str::from_utf8(template)
+                .map_err(|_| Error::new("worker.bad_input", "the Typst template is not UTF-8"))?;
+            let r = typst_engine::render(src, &job.data, assets, &job.options)?;
+            Ok(Done {
+                file_name: format!("{safe_name}.pdf"),
+                media_type: "application/pdf",
+                bytes: r.pdf,
+                pages: Some(r.pages),
+                warnings: r.warnings,
+            })
+        }
+        _ => {
+            let filled = docx::fill(template, &job.data, assets, &job.options)?;
+            if job.output == "pdf" {
+                #[cfg(feature = "docx-pdf")]
+                {
+                    let fonts: Vec<Vec<u8>> = assets
+                        .iter()
+                        .filter(|(n, _)| n.ends_with(".ttf") || n.ends_with(".otf"))
+                        .map(|(_, b)| b.clone())
+                        .collect();
+                    let pdf = docx::to_pdf(&filled, &fonts, job.options.pdf_standard.is_some())?;
+                    return Ok(Done {
+                        file_name: format!("{safe_name}.pdf"),
+                        media_type: "application/pdf",
+                        bytes: pdf,
+                        pages: None,
+                        warnings: vec![],
+                    });
+                }
+            }
+            Ok(Done {
+                file_name: format!("{safe_name}.docx"),
+                media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                bytes: filled,
+                pages: None,
+                warnings: vec![],
+            })
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod component {
+    wit_bindgen::generate!({ path: "wit", world: "worker" });
+
+    use i3cm::worker::host;
+    use i3cm::worker::types::Verdict;
+
+    struct Worker;
+
+    fn err(e: i3cm_templates::Error) -> Error {
+        Error {
+            error_id: e.id.into(),
+            description: e.description,
+            hint: e.hint,
+        }
+    }
+
+    fn read_all(name: &str) -> Result<Vec<u8>, Error> {
+        let mut out = vec![];
+        loop {
+            let b = host::read_input(name, out.len() as u64, 4 << 20)?;
+            if b.is_empty() {
+                return Ok(out);
+            }
+            out.extend_from_slice(&b);
+        }
+    }
+
+    impl Guest for Worker {
+        fn run(task: String, inputs: Vec<InputRef>) -> Result<Output, Error> {
+            let job = super::parse_task(&task).map_err(err)?;
+            if !inputs.iter().any(|i| i.name == "template") {
+                return Err(Error {
+                    error_id: "worker.bad_input".into(),
+                    description: "the input `template` is missing".into(),
+                    hint: Some("Name the template's content `template`.".into()),
+                });
+            }
+            let template = read_all("template")?;
+            let mut assets = i3cm_templates::Assets::new();
+            for i in inputs.iter().filter(|i| i.name != "template") {
+                assets.insert(i.name.clone(), read_all(&i.name)?);
+            }
+            let done = super::run_job(&job, &template, &assets).map_err(err)?;
+            for w in &done.warnings {
+                host::log(w);
+            }
+            host::write_output(&done.file_name, done.media_type, &done.bytes)?;
+            let mut metrics = vec![("bytes".to_string(), done.bytes.len() as u64)];
+            if let Some(p) = done.pages {
+                metrics.push(("pages".into(), p as u64));
+            }
+            Ok(Output {
+                verdict: Verdict::Ok,
+                texts: vec![],
+                blobs: vec![done.file_name],
+                metrics,
+                note: None,
+                tool_version: Some(
+                    concat!("templates ", env!("CARGO_PKG_VERSION"), ", typst 0.15.1").into(),
+                ),
+            })
+        }
+    }
+
+    export!(Worker);
+}

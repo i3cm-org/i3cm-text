@@ -1,0 +1,7 @@
+{
+  "name": "templates",
+  "version": "0.1.0",
+  "world": "i3cm:worker@0.1.0",
+  "description": "Fills a Typst or DOCX template with data and writes PDF or DOCX",
+  "tools": []
+}
