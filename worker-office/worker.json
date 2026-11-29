@@ -1,6 +1,6 @@
 {
   "name": "templates-office",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "world": "i3cm:worker@0.1.0",
   "description": "Fills a DOCX or ODT template with data and converts it to PDF with LibreOffice",
   "tools": ["soffice"]
