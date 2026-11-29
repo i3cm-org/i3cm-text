@@ -201,3 +201,69 @@ fn not_an_odt() {
         "docx.bad_archive"
     );
 }
+
+#[test]
+fn outside_links_by_traversal_and_in_other_parts() {
+    for href in [
+        "foo/../../secret.png",
+        "./../x.png",
+        "/etc/passwd",
+        "file:x",
+        "Pictures//x.png",
+    ] {
+        let t = odt(
+            &format!(
+                "<text:p><draw:frame><draw:image xlink:href=\"{href}\"/></draw:frame></text:p>"
+            ),
+            "",
+        );
+        assert_eq!(
+            fill(&t, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{href}"
+        );
+    }
+    // package paths are fine
+    for href in ["Pictures/x.png", "./Object 1"] {
+        let t = odt(
+            &format!(
+                "<text:p><draw:frame><draw:image xlink:href=\"{href}\"/></draw:frame></text:p>"
+            ),
+            "",
+        );
+        assert!(
+            fill(&t, &json!({}), &Assets::new(), &opts()).is_ok(),
+            "{href}"
+        );
+    }
+}
+
+#[test]
+fn mimetype_stays_first_whatever_the_input_order() {
+    let t = odt("<text:p>x</text:p>", "");
+    // rebuild with mimetype last
+    let mut z = zip::ZipArchive::new(Cursor::new(&t)).unwrap();
+    let mut entries = vec![];
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let mut b = vec![];
+        f.read_to_end(&mut b).unwrap();
+        entries.push((f.name().unwrap().to_string(), b));
+    }
+    entries.rotate_left(1);
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        for (n, b) in &entries {
+            w.start_file(n.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let out = fill(&buf.into_inner(), &json!({}), &Assets::new(), &opts()).unwrap();
+    let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
+    assert_eq!(z.by_index(0).unwrap().name().unwrap(), "mimetype");
+}

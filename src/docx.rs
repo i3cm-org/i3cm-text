@@ -963,7 +963,7 @@ pub(crate) fn read_archive(
         // A relationship to an outside target would make an office program fetch it when the
         // document is converted; only hyperlinks may point outside.
         if (name.ends_with(".rels") && external_target(bytes))
-            || (d.odt && is_template_part(d, name) && odt_external_link(bytes))
+            || (d.odt && name.ends_with(".xml") && odt_external_link(bytes))
         {
             return Err(Error::new(
                 "docx.external_link",
@@ -1063,14 +1063,19 @@ fn odt_external_link(bytes: &[u8]) -> bool {
     fn walk(nodes: &[Node]) -> bool {
         nodes.iter().any(|n| match n {
             Node::Elem(e) => {
-                let linking = e.name != "text:a" && e.attrs.contains("xlink:href");
+                // hyperlinks and the note of the template a document was made from are no files
+                let linking = e.name != "text:a"
+                    && e.name != "meta:template"
+                    && e.attrs.contains("xlink:href");
                 let outside = linking && {
                     let a = &e.attrs;
                     let start = a.find("xlink:href=").map(|i| i + "xlink:href=".len() + 1);
                     let href = start
                         .and_then(|s| a[s..].find(['"', '\'']).map(|end| &a[s..s + end]))
                         .unwrap_or("");
-                    href.contains(':') || href.starts_with('/') || href.starts_with("..")
+                    // only a plain path inside the package, `./` allowed in front (objects)
+                    let inner = href.strip_prefix("./").unwrap_or(href);
+                    inner.contains(':') || crate::check_asset_name(inner).is_err()
                 };
                 outside || walk(&e.children)
             }
@@ -1361,7 +1366,12 @@ pub(crate) fn fill_with(
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default());
         // [Content_Types].xml first, as Word writes it; ODF needs `mimetype` first and stored.
-        out_entries.sort_by_key(|(n, _)| n != "[Content_Types].xml" && n != "mimetype");
+        let first = if d.odt {
+            "mimetype"
+        } else {
+            "[Content_Types].xml"
+        };
+        out_entries.sort_by_key(|(n, _)| n != first);
         for (name, bytes) in &out_entries {
             let opts = if name == "mimetype" {
                 opts.compression_method(zip::CompressionMethod::Stored)

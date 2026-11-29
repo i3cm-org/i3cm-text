@@ -198,7 +198,7 @@ pub fn run_job(
         || !run
             .files
             .iter()
-            .any(|f| f == out || f.ends_with("/out/document.pdf"))
+            .any(|f| f == out)
     {
         let tail: String = run
             .stderr
