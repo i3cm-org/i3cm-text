@@ -91,7 +91,7 @@ Public functions:
 | `odt::check(template, options)` | Syntax check without data; the parts that carry tags |
 | `odt::body_text(odt)` | Text of `content.xml`, for tests and checks |
 | `format::number`, `format::money`, `format::date` | The formatting rules used by all engines |
-| `check_asset_name(name)` | The asset name rule of the Typst engine |
+| `check_asset_name(name)` | The rule for plain relative names: asset names of the Typst engine, names passed to `image()` in DOCX and ODT, and entry names of DOCX and ODT archives |
 | `is_font_name(name)` | Whether an asset counts as a font by its name |
 
 The module `minidocx` writes small DOCX files from paragraphs and tables. The tests and
@@ -380,8 +380,10 @@ therefore cannot find misspelled names.
 
 ### Errors
 
-Every description starts with the part name, for example `word/document.xml: …`. Render
-errors quote the tag in which they occurred.
+A description that concerns one part starts with the part name, for example
+`word/document.xml: …`. Errors about the archive as a whole do not: not a ZIP archive, the
+size limit, an entry that occurs twice. Render errors quote the tag in which they
+occurred.
 
 | Error id | Cause |
 |---|---|
@@ -403,14 +405,20 @@ fills, for DOCX and for ODT. The rules are allow-lists.
 
 The package may hold:
 
-- XML parts (`.xml`, `.rels`, `.rdf`);
+- XML parts (`.xml`, `.rels`, `.rdf`), with the extension in lower case;
 - pictures: `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.emf`, `.wmf`;
 - fonts: `.odttf`, `.ttf`, `.otf`;
 - in ODT also `mimetype`, `layout-cache` and the entries under `ObjectReplacements/`.
 
-Everything else is `docx.bad_archive`: SVG pictures, macros, embedded documents and OLE
-objects. So is an entry that occurs twice, and an ODT whose `mimetype` is not that of a
-text document.
+Pictures and fonts may have their extension in any case.
+
+Every other entry is `docx.bad_archive`: a file without an allowed extension, SVG
+pictures, macros (`.xba`, `.xlb`, `vbaProject.bin`), OLE objects and other binary
+embeddings (`.bin`), embedded office files such as `.docx`. So is an entry that occurs twice, and an ODT whose `mimetype` is not
+that of a text document.
+
+An embedded OpenDocument object that is stored as XML (`Object 1/content.xml` and so on)
+is not refused by this list. Its parts are XML and are checked like all other parts.
 
 A DOCX template is refused with `docx.external_link` if
 
@@ -433,7 +441,7 @@ An ODT template is refused with `docx.external_link` if
   `Pictures/`, `ObjectReplacements/` or an embedded object `Object N`. A leading `./` is
   allowed; `%`, `?`, `#`, `:`, `&` and backslashes are not;
 - it has an element of dynamic data exchange (DDE);
-- it has `meta:template` outside a `meta.xml`.
+- it has `meta:template` in a part other than a `meta.xml`, with or without a link.
 
 Hyperlinks may point anywhere: external hyperlink relationships in DOCX, `text:a` and
 `draw:a` in ODT. In ODT, `meta:template` in a `meta.xml` is accepted and removed from the
@@ -441,7 +449,7 @@ filled document.
 
 In practice: embed pictures instead of linking them, save vector pictures as EMF or as
 PNG, and remove fields that include files, an attached document template, mail merge
-settings and embedded objects. [SECURITY.md](SECURITY.md) has the rules in full.
+settings, macros and OLE objects. [SECURITY.md](SECURITY.md) has the rules in full.
 
 ### ODT templates
 
@@ -453,8 +461,9 @@ functions do for Word documents. The tag language is the same: `{{ … }}`, `{% 
   live. All other entries are copied unchanged.
 - Document text lies directly in `text:p`, `text:h`, `text:span` and `text:a`. Tags are
   evaluated only there. A tag split over several spans is merged, as with Word's runs.
-- In a printed value, a line feed becomes `text:line-break` and a tab `text:tab`. Runs of
-  spaces are kept: the second and later spaces are written as `text:s`.
+- In a printed value, a line feed becomes `text:line-break` and a tab `text:tab`. Spaces
+  are kept. A space at the start or at the end of the value, after another space or after
+  a line feed is written as `text:s`; ODF would drop it otherwise.
 - `{%p … %}` works on `text:p` and `text:h`, `{%tr … %}` on `table:table-row`.
 - `image()` writes an inline `draw:frame`, anchored as a character, with its size in
   millimetres. The file goes to `Pictures/` and is listed in `META-INF/manifest.xml`.
@@ -597,6 +606,11 @@ The task is a JSON object:
 Valid combinations are `typst` → `pdf`, `docx` → `docx` and `odt` → `odt`. `docx` → `pdf`
 is valid only in a build with the feature `docx-pdf`. Any other combination is
 `worker.bad_task`; `odt` → `pdf` belongs to the worker `templates-office`.
+
+The default build has no `docx-pdf`. The module `tpl` sends `docx` → `pdf` jobs to this
+worker when the template's `pdfRoute` is `worker`, and it accepts such a template at the
+request. A drone with the default build then fails each of these jobs with
+`worker.bad_task`. Use `pdfRoute` `worker` only with a worker built with `docx-pdf`.
 
 For `docx` → `pdf`, `pdfStandard` may only be `"a-2b"` or absent; any other value is
 `worker.bad_task`. Fonts for the conversion are the assets with a font name (`.otf`,
@@ -750,10 +764,9 @@ the stored PDF. No other figure was measured for this worker.
 ## Performance
 
 Measured on 2026-11-29 on one x86_64 machine. WebAssembly figures are with wasmtime 51, a
-fresh store per run and a precompiled component. The code changed slightly between the two
-measurements below (review fixes).
+fresh store per run and a precompiled component. There are two series of measurements.
 
-**Current code (425aeda), WebAssembly:**
+**WebAssembly:**
 
 - Typst invoice to PDF/A-3b: first run 23 ms, warm 17.5–17.8 ms.
 - DOCX fill: first run 5.6 ms, warm 1.5–1.6 ms.
@@ -761,7 +774,7 @@ measurements below (review fixes).
   similar for both engines.
 - Component size: 37.4 MB.
 
-**Original measurement (f57687d):**
+**Native and WebAssembly, a separate series:**
 
 | Job | Native | WebAssembly |
 |---|---|---|
@@ -769,7 +782,7 @@ measurements below (review fixes).
 | DOCX fill | about 1.2 ms | 1.8–2.0 ms |
 | DOCX to PDF | about 40 ms | 27 ms |
 
-The native column and the DOCX to PDF row (27 ms) were not re-measured at 425aeda.
+The native column and the DOCX to PDF row were measured only in this series.
 
 The two DOCX to PDF figures are not directly comparable. The native figure is a fresh
 process and includes one-time font loading. The WebAssembly figure is a warm instance after
@@ -779,7 +792,7 @@ Loading the component:
 
 | Step | Time |
 |---|---|
-| First compilation of the component | 3–12 s; it varied between measurements (3.1 s at 425aeda, 6–12 s at f57687d), the cause was not measured |
+| First compilation of the component | 3–12 s; it varied between measurements (3.1 s in one series, 6–12 s in the other), the cause was not measured |
 | Loading the precompiled component | 23–28 ms |
 
 Compile once and cache the precompiled component.
@@ -823,7 +836,7 @@ one input; `template=…` is the template.
 - The worker `templates-office` cannot run as a preview, and its placement of font assets
   for LibreOffice is untested.
 - A DOCX or ODT template may hold only text, pictures and fonts and may refer to nothing
-  outside itself. SVG pictures, macros, embedded documents and OLE objects are refused
+  outside itself. SVG pictures, macros, OLE objects and other binary embeddings are refused
   (`docx.bad_archive`), and so are linked pictures and fields that include files
   (`docx.external_link`). Hyperlinks are allowed.
 - No Factur-X / ZUGFeRD embedding. PDF/A-3 output is available, but the engine does not

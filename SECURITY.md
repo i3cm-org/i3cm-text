@@ -96,9 +96,8 @@ fills anything. The rules are allow-lists: what is not named is refused. They ap
 `fill` and `check`, for every entry of the archive, not only for the parts with tags.
 
 These checks are static: they read the template and do not watch what an office program
-does with it. They were reviewed several times, and each review found further ways to
-refer outside; the lists below are the result. They are not a proof that none is left. The
-deployment therefore has a duty of its own: the converting office program should run
+does with it. They are not a proof that a document has no further way to refer outside.
+The deployment therefore has a duty of its own: the converting office program should run
 without network access and with only its working directory writable. See
 [What the host must add](#what-the-host-must-add).
 
@@ -106,7 +105,8 @@ Entries of the package (both formats), enforced in `read_archive` and `allowed_e
 
 | Rule | Error | Test |
 |---|---|---|
-| An entry may be XML (`.xml`, `.rels`, `.rdf`), a picture (`.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.emf`, `.wmf`) or a font (`.odttf`, `.ttf`, `.otf`), by its extension in any case. In ODT also `mimetype`, `layout-cache` and everything under `ObjectReplacements/`. Everything else is refused: SVG pictures, macros, embedded documents, OLE objects. | `docx.bad_archive` | `third_round_of_outside_checks`, `third_round_of_odf_checks` |
+| An entry may be XML (`.xml`, `.rels`, `.rdf`), a picture (`.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.emf`, `.wmf`) or a font (`.odttf`, `.ttf`, `.otf`), by its extension. In ODT also `mimetype`, `layout-cache` and everything under `ObjectReplacements/`. Every other entry is refused: a file without an allowed extension, SVG pictures, macros (`.xba`, `.xlb`, `vbaProject.bin`), OLE objects and other binary embeddings (`.bin`), embedded office files such as `.docx`. An embedded OpenDocument object stored as XML (`Object N/content.xml` and its other XML parts) is not refused by this rule; its parts are admitted and checked like all other XML parts. | `docx.bad_archive` | `third_round_of_outside_checks`, `third_round_of_odf_checks` |
+| The extensions `.xml`, `.rels` and `.rdf` must be written in lower case. These parts are parsed and checked, and a part must not escape the checks by the spelling of its name. Pictures and fonts may have any case. | `docx.bad_archive` | `parsed_parts_need_lower_case_extensions` |
 | No entry may occur twice. | `docx.bad_archive` | `duplicate_entries_are_refused` |
 | Entry names are plain relative paths (the asset name rule: no `..`, no leading `/`, no backslash). | `docx.bad_archive` | `unsafe_entry_names_and_outside_links_are_refused` |
 | ODT: the entry `mimetype` must be exactly `application/vnd.oasis.opendocument.text`. Spreadsheets, presentations and other OpenDocument types are no templates. | `docx.bad_archive` | `only_text_documents_are_odt_templates` |
@@ -135,7 +135,7 @@ ODT, enforced in `odt_external_link`. All of these give `docx.external_link`.
 | In every `.xml` and `.rdf` entry, an attribute with the local name `href`, `image-data`, `target-location`, `datasource`, `data-source`, `src`, `url` or `database-name` (any prefix, entities decoded) must name an existing entry of the package under `Pictures/`, under `ObjectReplacements/` or an embedded object `Object N`. A leading `./` is allowed. The value may not contain `%`, `?`, `#`, `:`, `&` or a backslash, and must be a plain relative path. | `outside_links_are_refused_hyperlinks_allowed`, `outside_links_by_traversal_and_in_other_parts`, `odf_exemptions_follow_the_namespace_and_more_link_attributes_count` |
 | Elements of dynamic data exchange are refused: `dde-source`, `dde-link`, `dde-connection-decl`, `dde-connection`. | `third_round_of_odf_checks` |
 | Hyperlinks are exempt: `a` in the text namespace and `a` in the drawing namespace (`text:a`, `draw:a`). They are told by namespace, not by prefix, so a prefix bound to another namespace gives no exemption. | `odf_exemptions_follow_the_namespace_and_more_link_attributes_count`, `third_round_of_odf_checks` |
-| `meta:template`, the note of the template a document was made from, is allowed only in a `meta.xml` (of the document or of an embedded object). When filling, it is removed from every `meta.xml`, told by namespace: it points into someone's file system and has no place in a generated document. | `the_template_note_is_removed_from_meta`, `third_round_of_odf_checks` |
+| `meta:template`, the note of the template a document was made from, is allowed only in a `meta.xml` (of the document or of an embedded object). In any other part the element is refused, with or without a link attribute. When filling, it is removed from every `meta.xml`: it points into someone's file system and has no place in a generated document. The element is told by namespace, not by prefix. | `the_template_note_is_removed_from_meta`, `third_round_of_odf_checks`, `meta_template_outside_meta_xml_is_refused_even_without_a_link` |
 | A part that is not UTF-8 or not well-formed is refused the same way. | n/a |
 
 ### The tag language
@@ -314,8 +314,9 @@ long-lived native process without them.
   LibreOffice parses tenant content: XML parts, pictures, fonts. A bug there is contained
   by the container the host runs it in, not by this crate or by the WebAssembly sandbox.
 - **Static checks on references.** The package rules are allow-lists, checked on the
-  template before filling, and were reviewed several times. They cannot prove that an
-  office program has no further way to reach outside a document. Entries are admitted by
+  template before filling. They cannot prove that an office program has no further way to
+  reach outside a document. Embedded OpenDocument objects stored as XML are admitted and
+  checked like other parts, so LibreOffice parses them too. Entries are admitted by
   their extension, not by their content. Run the office program without network and with
   only its working directory writable.
 - **Fonts for LibreOffice.** That LibreOffice finds fonts under `profile/user/fonts/` is

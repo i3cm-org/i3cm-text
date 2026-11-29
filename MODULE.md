@@ -75,7 +75,7 @@ with tags (`engine` `odt`).
 | `kind` | `letter`, `invoice`, `dunning`, `minutes`, `report`, `other`; indexed | Kind of document |
 | `engine` | `typst`, `docx`, `odt` | The engine that fills the template |
 | `output` | `pdf`, `docx`, `odt` | Format of the result |
-| `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only |
+| `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only and only in a worker build with the feature `docx-pdf` |
 | `pdfStandard` | string, optional | PDF standard, passed to the worker as it is. It must be one the job's worker can write, see the checks of `request` |
 | `locale` | string, optional | Locale for numbers, money and dates |
 | `dataRule` | string, optional | JSON: how the data are read, see [The data of a document](#the-data-of-a-document) |
@@ -335,7 +335,8 @@ Two conditions hold for `op`:
 - The operation is on the tenant's allow-list: it is listed in `dataOperations` of a
   `tpl:Settings` object. Otherwise `request` and `startRun` answer 422
   `tpl.operation_not_allowed`. Without settings no data operation is allowed. The list is
-  read by the module's carrier, at each request.
+  read by the module's carrier, at each request. It reads at most 10 `tpl:Settings`
+  objects that have `dataOperations` and joins their lists.
 
 The module cannot tell what an operation does. The allow-list is the tenant's decision
 that an operation is fit to run with the requester's rights; the people with the profile
@@ -462,11 +463,16 @@ caller's identity before anything is written:
 8. The template's `engine` can write its `output`: `typst` writes `pdf`, `docx` writes
    `docx` or `pdf`, `odt` writes `odt` or `pdf`, and `odt` to `pdf` not with `pdfRoute`
    `worker`. Otherwise `tpl.bad_template`.
-9. The template's `pdfStandard`, if set, can be written on its route. A job of the worker
-   `templates-office` (LibreOffice) takes `a-1b`, `a-2b`, `a-3b`. A job of the worker
-   `templates` takes those and `a-2u`, `a-2a`, `a-3u`, `a-3a`, `a-4`, `ua-1`. Otherwise
+9. The template's `pdfStandard`, if set, can be written on its route. Otherwise
    `tpl.bad_template`. A standard the worker cannot write would otherwise fail every job
    later, at the drone.
+
+   | Route | Allowed `pdfStandard` |
+   |---|---|
+   | Worker `templates-office` (LibreOffice) | none, `a-1b`, `a-2b`, `a-3b` |
+   | Worker `templates`, `docx` to `pdf` (`pdfRoute` `worker`) | none, `a-2b` |
+   | Worker `templates`, every other job | none, `a-1b`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `ua-1` |
+
 10. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
 11. Every object can be read. Otherwise `tpl.not_found`.
 12. If the template has a `forType`, every object carries that type. Otherwise
@@ -487,6 +493,11 @@ other template gets `templates`.
 | `odt` | `odt` | any | `templates` |
 | `odt` | `pdf` | not set or `office` | `templates-office` |
 | `odt` | `pdf` | `worker` | refused: `tpl.bad_template` |
+
+`docx` to `pdf` with `pdfRoute` `worker` needs a worker `templates` built with the feature
+`docx-pdf`. The default build does not have it. The request cannot know the drone's build
+and accepts the template; a drone with the default build then fails every such job with
+`worker.bad_task`.
 
 Check 13 exists because of where the document goes. The document is filed in the room of
 the first object. It holds data read with the caller's rights, and everyone who reads that
@@ -714,7 +725,7 @@ Answer:
   | `locale` | the template's `locale` | `de-DE` |
   | `today` | the job's `documentDate` | error `tpl.broken_job` |
   | `name` | the job's `title` | `document` |
-  | `pdfStandard` | the template's `pdfStandard` | field left out |
+  | `pdfStandard` | the template's `pdfStandard` | field left out when the attribute is absent or blank |
 
 - `inputs`: a list of `{name, object, sha256}`. `object` is the id of an object whose
   content the drone reads. The first entry is always `template`: the template itself. The
@@ -1042,6 +1053,9 @@ native tests of the library and of the operations.
   and the tenant's allow-list.
 - A result larger than 16 MiB cannot be stored (`tpl.result_too_large`).
 - ODT to PDF needs the worker `templates-office`. There is no built-in converter for ODT.
+- DOCX to PDF with `pdfRoute` `worker` works only with a worker `templates` built with the
+  feature `docx-pdf`. The request does not check this; with the default build the jobs
+  fail at the drone with `worker.bad_task`.
 - The data of a finished job are gone. A document can be checked against `dataHash`, but
   not made again from the job.
 - A renderer that attaches a `tpl:Attempt` to a job makes the job unlockable. The module
