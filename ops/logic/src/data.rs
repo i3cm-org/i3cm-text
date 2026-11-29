@@ -263,8 +263,19 @@ pub fn template_hash(host: &dyn Host, template: &Value) -> Result<String, String
         "tpl-template-v1".to_string(),
         format!("file {}", text(template.pointer("/content/sha256"))),
     ];
-    for key in ["engine", "output", "pdfRoute", "pdfStandard", "locale"] {
-        lines.push(format!("{key} {}", text(attrs.and_then(|a| a.get(key)))));
+    // Values as they take effect: an unset attribute and its default are the same state.
+    for (key, default) in [
+        ("engine", "typst"),
+        ("output", "pdf"),
+        ("pdfRoute", "office"),
+        ("pdfStandard", ""),
+        ("locale", "de-DE"),
+    ] {
+        let v = text(attrs.and_then(|a| a.get(key)));
+        lines.push(format!(
+            "{key} {}",
+            if v.is_empty() { default.to_string() } else { v }
+        ));
     }
     let mut assets: Vec<(String, String)> = vec![];
     for aid in refs(template, "assets") {

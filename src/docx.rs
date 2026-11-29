@@ -35,7 +35,7 @@ use crate::{Assets, Error, Limits, Options, Result};
 // A small XML tree that keeps everything it does not understand verbatim.
 
 #[derive(Debug, Clone)]
-enum Node {
+pub(crate) enum Node {
     Elem(Elem),
     /// Character data, unescaped.
     Text(String),
@@ -49,12 +49,62 @@ enum Node {
 /// Deepest element nesting accepted in a part.
 const MAX_DEPTH: usize = 256;
 
+/// What tells one office format from another for the template engine: which elements hold
+/// document text, which are paragraphs, table rows and cells, and how a line break and a tab
+/// are written. DOCX and ODT share everything else.
+pub(crate) struct Dialect {
+    pub(crate) odt: bool,
+    /// Elements whose character data is document text.
+    text_parents: &'static [&'static str],
+    paragraphs: &'static [&'static str],
+    row: &'static str,
+    cell: &'static str,
+    table: &'static str,
+    /// The empty paragraph a cell gets when lifting took all of its paragraphs.
+    empty_paragraph: &'static str,
+    line_break: &'static str,
+    tab: &'static str,
+}
+
+impl Dialect {
+    fn is_text(&self, name: &str) -> bool {
+        self.text_parents.contains(&name)
+    }
+    fn is_para(&self, name: &str) -> bool {
+        self.paragraphs.contains(&name)
+    }
+}
+
+pub(crate) const DOCX: Dialect = Dialect {
+    odt: false,
+    text_parents: &["w:t"],
+    paragraphs: &["w:p"],
+    row: "w:tr",
+    cell: "w:tc",
+    table: "w:tbl",
+    empty_paragraph: "w:p",
+    line_break: "</w:t><w:br/><w:t xml:space=\"preserve\">",
+    tab: "</w:t><w:tab/><w:t xml:space=\"preserve\">",
+};
+
+pub(crate) const ODT: Dialect = Dialect {
+    odt: true,
+    text_parents: &["text:p", "text:h", "text:span", "text:a"],
+    paragraphs: &["text:p", "text:h"],
+    row: "table:table-row",
+    cell: "table:table-cell",
+    table: "table:table",
+    empty_paragraph: "text:p",
+    line_break: "<text:line-break/>",
+    tab: "<text:tab/>",
+};
+
 #[derive(Debug, Clone)]
-struct Elem {
-    name: String,
+pub(crate) struct Elem {
+    pub(crate) name: String,
     /// Attributes as written in the source, including the leading whitespace.
-    attrs: String,
-    children: Vec<Node>,
+    pub(crate) attrs: String,
+    pub(crate) children: Vec<Node>,
 }
 
 fn resolve_entity(name: &str) -> Option<String> {
@@ -97,7 +147,7 @@ fn push_text(children: &mut Vec<Node>, text: &str) {
     }
 }
 
-fn parse_xml(part: &str, xml: &str) -> Result<Vec<Node>> {
+pub(crate) fn parse_xml(part: &str, xml: &str) -> Result<Vec<Node>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<Elem> = vec![Elem {
@@ -206,7 +256,7 @@ fn escape_text(s: &str, out: &mut String) {
 /// elements and where they were lifted; everything else (attributes, comments, other
 /// text) is passed through literally. Text outside tags is escaped, the tags themselves are
 /// emitted as they are, so that the engine reads `a < b` and not `a &lt; b`.
-fn to_template(nodes: &[Node], out: &mut String, in_t: bool) {
+fn to_template(d: &Dialect, nodes: &[Node], out: &mut String, in_t: bool) {
     for node in nodes {
         match node {
             Node::Raw(r) => write_literal(r, out),
@@ -224,7 +274,7 @@ fn to_template(nodes: &[Node], out: &mut String, in_t: bool) {
             Node::Elem(e) => {
                 out.push('<');
                 out.push_str(&e.name);
-                if e.name == "w:t" && !e.attrs.contains("xml:space") {
+                if !d.odt && e.name == "w:t" && !e.attrs.contains("xml:space") {
                     out.push_str(" xml:space=\"preserve\"");
                 }
                 write_literal(&e.attrs, out);
@@ -232,7 +282,7 @@ fn to_template(nodes: &[Node], out: &mut String, in_t: bool) {
                     out.push_str("/>");
                 } else {
                     out.push('>');
-                    to_template(&e.children, out, e.name == "w:t");
+                    to_template(d, &e.children, out, d.is_text(&e.name));
                     out.push_str(&format!("</{}>", e.name));
                 }
             }
@@ -327,32 +377,29 @@ fn clean_tag_char(c: char) -> char {
     }
 }
 
-fn texts_mut<'a>(e: &'a mut Elem, out: &mut Vec<&'a mut String>) {
+fn texts_mut<'a>(d: &Dialect, e: &'a mut Elem, out: &mut Vec<&'a mut String>) {
+    let text_here = d.is_text(&e.name);
     for child in e.children.iter_mut() {
-        if let Node::Elem(c) = child {
-            if c.name == "w:p" {
-                continue; // nested paragraphs (text boxes) are handled on their own
-            }
-            if c.name == "w:t" {
-                if c.children.is_empty() {
+        match child {
+            Node::Text(s) if text_here => out.push(s),
+            Node::Elem(c) => {
+                if d.is_para(&c.name) {
+                    continue; // nested paragraphs (text boxes, frames) are handled on their own
+                }
+                if !d.odt && c.name == "w:t" && c.children.is_empty() {
                     c.children.push(Node::Text(String::new()));
                 }
-                for t in c.children.iter_mut() {
-                    if let Node::Text(s) = t {
-                        out.push(s);
-                    }
-                }
-            } else {
-                texts_mut(c, out);
+                texts_mut(d, c, out);
             }
+            _ => {}
         }
     }
 }
 
 /// Moves every tag of a paragraph into the text element where it starts.
-fn normalize_paragraph(part: &str, p: &mut Elem) -> Result<()> {
+fn normalize_paragraph(d: &Dialect, part: &str, p: &mut Elem) -> Result<()> {
     let mut texts = vec![];
-    texts_mut(p, &mut texts);
+    texts_mut(d, p, &mut texts);
     if texts.is_empty() {
         return Ok(());
     }
@@ -398,32 +445,28 @@ fn normalize_paragraph(part: &str, p: &mut Elem) -> Result<()> {
     Ok(())
 }
 
-fn normalize(part: &str, nodes: &mut [Node]) -> Result<()> {
+fn normalize(d: &Dialect, part: &str, nodes: &mut [Node]) -> Result<()> {
     for node in nodes.iter_mut() {
         if let Node::Elem(e) = node {
-            normalize(part, &mut e.children)?;
-            if e.name == "w:p" {
-                normalize_paragraph(part, e)?;
+            normalize(d, part, &mut e.children)?;
+            if d.is_para(&e.name) {
+                normalize_paragraph(d, part, e)?;
             }
         }
     }
     Ok(())
 }
 
-/// The text of the `w:t` elements below `e`, not descending into elements named `skip`
-/// (nested tables for a row, nested paragraphs of text boxes for a paragraph).
-fn all_text(e: &Elem, skip: &str, out: &mut String) {
+/// The document text below `e`, not descending into nested tables (`skip_tables`, for a row)
+/// or nested paragraphs (otherwise, for a paragraph: text boxes and frames).
+fn all_text(d: &Dialect, e: &Elem, skip_tables: bool, out: &mut String) {
+    let text_here = d.is_text(&e.name);
     for child in &e.children {
         match child {
-            Node::Elem(c) if c.name == "w:t" => {
-                for t in &c.children {
-                    if let Node::Text(s) = t {
-                        out.push_str(s);
-                    }
-                }
-            }
-            Node::Elem(c) if c.name == skip => {}
-            Node::Elem(c) => all_text(c, skip, out),
+            Node::Text(s) if text_here => out.push_str(s),
+            Node::Elem(c) if skip_tables && c.name == d.table => {}
+            Node::Elem(c) if !skip_tables && d.is_para(&c.name) => {}
+            Node::Elem(c) => all_text(d, c, skip_tables, out),
             _ => {}
         }
     }
@@ -431,9 +474,9 @@ fn all_text(e: &Elem, skip: &str, out: &mut String) {
 
 /// If the element carries a block tag for `kind` (`tr` or `p`), returns the tag to put in
 /// its place: `{%tr x %}` anywhere in it, or a single `{% x %}` as its only text.
-fn block_tag(e: &Elem, kind: &str) -> Option<String> {
+fn block_tag(d: &Dialect, e: &Elem, kind: &str) -> Option<String> {
     let mut text = String::new();
-    all_text(e, if kind == "tr" { "w:tbl" } else { "w:p" }, &mut text);
+    all_text(d, e, kind == "tr", &mut text);
     for (prefix, dash) in [(format!("{{%{kind} "), ""), (format!("{{%-{kind} "), "-")] {
         if let Some(start) = text.find(&prefix) {
             let end = start + text[start..].find("%}")? + 2;
@@ -453,32 +496,34 @@ fn block_tag(e: &Elem, kind: &str) -> Option<String> {
     None
 }
 
-fn lift(nodes: &mut [Node], in_cell: bool) {
+fn lift(d: &Dialect, nodes: &mut [Node], in_cell: bool) {
     // A table cell must keep at least one paragraph: its only paragraph is never lifted.
     let paragraphs = nodes
         .iter()
-        .filter(|n| matches!(n, Node::Elem(e) if e.name == "w:p"))
+        .filter(|n| matches!(n, Node::Elem(e) if d.is_para(&e.name)))
         .count();
     for node in nodes.iter_mut() {
         let replace = match node {
-            Node::Elem(e) if e.name == "w:tr" => block_tag(e, "tr"),
-            Node::Elem(e) if e.name == "w:p" && !(in_cell && paragraphs == 1) => block_tag(e, "p"),
+            Node::Elem(e) if e.name == d.row => block_tag(d, e, "tr"),
+            Node::Elem(e) if d.is_para(&e.name) && !(in_cell && paragraphs == 1) => {
+                block_tag(d, e, "p")
+            }
             _ => None,
         };
         if let Some(tag) = replace {
             *node = Node::Tag(tag);
         } else if let Node::Elem(e) = node {
-            let cell = e.name == "w:tc";
-            lift(&mut e.children, cell);
-            // Lifting may take every paragraph out of a cell; Word needs one.
+            let cell = e.name == d.cell;
+            lift(d, &mut e.children, cell);
+            // Lifting may take every paragraph out of a cell; the office programs need one.
             if cell
                 && !e
                     .children
                     .iter()
-                    .any(|c| matches!(c, Node::Elem(p) if p.name == "w:p"))
+                    .any(|c| matches!(c, Node::Elem(p) if d.is_para(&p.name)))
             {
                 e.children.push(Node::Elem(Elem {
-                    name: "w:p".into(),
+                    name: d.empty_paragraph.into(),
                     attrs: String::new(),
                     children: vec![],
                 }));
@@ -488,11 +533,11 @@ fn lift(nodes: &mut [Node], in_cell: bool) {
 }
 
 /// Whether the nodes carry a tag the engine evaluates.
-fn has_tags(nodes: &[Node], in_t: bool) -> bool {
+fn has_tags(d: &Dialect, nodes: &[Node], in_t: bool) -> bool {
     nodes.iter().any(|n| match n {
         Node::Tag(_) => true,
         Node::Text(t) if in_t => find_tags(t).is_ok_and(|tags| !tags.is_empty()),
-        Node::Elem(e) => has_tags(&e.children, e.name == "w:t"),
+        Node::Elem(e) => has_tags(d, &e.children, d.is_text(&e.name)),
         _ => false,
     })
 }
@@ -503,24 +548,40 @@ fn has_tags(nodes: &[Node], in_t: bool) -> bool {
 /// Largest side of an image placed with `image()`, in millimetres.
 const MAX_IMAGE_MM: f64 = 2000.0;
 
-const BREAK: &str = "</w:t><w:br/><w:t xml:space=\"preserve\">";
-const TAB: &str = "</w:t><w:tab/><w:t xml:space=\"preserve\">";
-
-fn write_value(out: &mut String, s: &str) {
+fn write_value(d: &Dialect, out: &mut String, s: &str) {
+    // ODF collapses runs of spaces: the second and later spaces are written as `text:s`.
+    let mut spaces = 0usize;
+    let flush = |out: &mut String, spaces: &mut usize| {
+        if *spaces > 1 {
+            out.push_str(&format!("<text:s text:c=\"{}\"/>", *spaces - 1));
+        }
+        *spaces = 0;
+    };
     for c in s.chars() {
+        if d.odt {
+            if c == ' ' {
+                if spaces == 0 {
+                    out.push(' ');
+                }
+                spaces += 1;
+                continue;
+            }
+            flush(out, &mut spaces);
+        }
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            '\n' => out.push_str(BREAK),
+            '\n' => out.push_str(d.line_break),
             '\r' => {}
-            '\t' => out.push_str(TAB),
+            '\t' => out.push_str(d.tab),
             c if !is_xml_char(c) => {}
             c => out.push(c),
         }
     }
+    flush(out, &mut spaces);
 }
 
 /// One relationship from a part to an image.
@@ -596,7 +657,21 @@ fn image_markup(n: usize, rel_id: &str, name: &str, cx: u64, cy: u64) -> String 
     )
 }
 
+/// An image in ODF: a frame anchored as a character, its file in the package's `Pictures/`.
+fn odt_image_markup(n: usize, path: &str, cx: u64, cy: u64) -> String {
+    let (w, h) = (cx as f64 / 36000.0, cy as f64 / 36000.0);
+    format!(
+        "<draw:frame xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" \
+xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
+xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+draw:name=\"i3cm-image-{n}\" text:anchor-type=\"as-char\" svg:width=\"{w:.2}mm\" svg:height=\"{h:.2}mm\">\
+<draw:image xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"{path}\" xlink:type=\"simple\" \
+xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>"
+    )
+}
+
 fn make_env(
+    d: &'static Dialect,
     options: &Options,
     assets: Arc<Assets>,
     images: Arc<Mutex<ImageState>>,
@@ -610,7 +685,7 @@ fn make_env(
     for f in ["safe", "escape", "e"] {
         env.remove_filter(f);
     }
-    env.set_formatter(|out, _state, value| {
+    env.set_formatter(move |out, _state, value| {
         // Only image() markup passes unescaped; strings marked safe by `|safe` or other
         // builtins are escaped like any value.
         if let Some(m) = value.downcast_object_ref::<ImageMarkup>() {
@@ -620,7 +695,7 @@ fn make_env(
             return Ok(());
         }
         let mut s = String::new();
-        write_value(&mut s, &value.to_string());
+        write_value(d, &mut s, &value.to_string());
         out.write_str(&s).map_err(minijinja::Error::from)
     });
 
@@ -717,8 +792,14 @@ fn make_env(
             if !st.media.contains_key(&name) {
                 let path = loop {
                     st.counter += 1;
-                    let p = format!("media/i3cm-image-{}.{ext}", st.counter);
-                    if !st.taken.contains(&format!("word/{p}")) {
+                    let (p, full) = if d.odt {
+                        let p = format!("Pictures/i3cm-image-{}.{ext}", st.counter);
+                        (p.clone(), p)
+                    } else {
+                        let p = format!("media/i3cm-image-{}.{ext}", st.counter);
+                        (p.clone(), format!("word/{p}"))
+                    };
+                    if !st.taken.contains(&full) {
                         break p;
                     }
                 };
@@ -734,6 +815,15 @@ fn make_env(
             let media_path = st.media[&name].path.clone();
             let part = st.current_part.clone();
             let n = st.calls;
+            if d.odt {
+                // ODF names the file directly; the manifest lists it.
+                return Ok(Value::from_object(ImageMarkup(odt_image_markup(
+                    n,
+                    &media_path,
+                    cx as u64,
+                    cy as u64,
+                ))));
+            }
             let uses = st.by_part.entry(part).or_default();
             let rel_id = match uses.iter().find(|(a, _)| *a == name) {
                 Some((_, u)) => u.rel_id.clone(),
@@ -795,7 +885,10 @@ fn render_error(part: &str, source: &str, err: &minijinja::Error) -> Error {
     Error::new("docx.render_failed", description).hint(hint)
 }
 
-fn is_template_part(name: &str) -> bool {
+fn is_template_part(d: &Dialect, name: &str) -> bool {
+    if d.odt {
+        return name == "content.xml" || name == "styles.xml";
+    }
     let Some(file) = name.strip_prefix("word/") else {
         return false;
     };
@@ -813,7 +906,11 @@ fn is_template_part(name: &str) -> bool {
 }
 
 /// Reads all entries of the archive within the limits, in their order.
-fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>> {
+pub(crate) fn read_archive(
+    d: &Dialect,
+    bytes: &[u8],
+    limits: &Limits,
+) -> Result<Vec<(String, Vec<u8>)>> {
     if bytes.len() > limits.max_template_bytes {
         return Err(Error::new(
             "docx.too_large",
@@ -865,7 +962,9 @@ fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>>
         }
         // A relationship to an outside target would make an office program fetch it when the
         // document is converted; only hyperlinks may point outside.
-        if name.ends_with(".rels") && external_target(bytes) {
+        if (name.ends_with(".rels") && external_target(bytes))
+            || (d.odt && is_template_part(d, name) && odt_external_link(bytes))
+        {
             return Err(Error::new(
                 "docx.external_link",
                 format!("{name}: the template refers to an outside file"),
@@ -873,11 +972,14 @@ fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>>
             .hint("Embed linked images and objects in the document instead of linking them."));
         }
     }
-    if !entries.iter().any(|(n, _)| n == "word/document.xml") {
-        return Err(
-            Error::new("docx.bad_archive", "word/document.xml is missing")
-                .hint("Save the template as Word document (.docx)."),
-        );
+    let (main, kind) = if d.odt {
+        ("content.xml", "OpenDocument text (.odt)")
+    } else {
+        ("word/document.xml", "Word document (.docx)")
+    };
+    if !entries.iter().any(|(n, _)| n == main) {
+        return Err(Error::new("docx.bad_archive", format!("{main} is missing"))
+            .hint(format!("Save the template as {kind}.")));
     }
     Ok(entries)
 }
@@ -886,8 +988,11 @@ fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>>
 /// own fuel.
 const MAX_TEMPLATE_PARTS: usize = 64;
 
-fn check_part_count(entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let n = entries.iter().filter(|(n, _)| is_template_part(n)).count();
+fn check_part_count(d: &Dialect, entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let n = entries
+        .iter()
+        .filter(|(n, _)| is_template_part(d, n))
+        .count();
     if n > MAX_TEMPLATE_PARTS {
         return Err(Error::new(
             "docx.too_large",
@@ -928,7 +1033,12 @@ fn external_target(bytes: &[u8]) -> bool {
     fn walk(nodes: &[Node]) -> bool {
         nodes.iter().any(|n| match n {
             Node::Elem(e) => {
-                let a = e.attrs.to_ascii_lowercase();
+                let a: String = e
+                    .attrs
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
                 let external =
                     a.contains("targetmode=\"external\"") || a.contains("targetmode='external'");
                 let hyperlink = a.contains("/relationships/hyperlink\"")
@@ -939,6 +1049,57 @@ fn external_target(bytes: &[u8]) -> bool {
         })
     }
     walk(&nodes)
+}
+
+/// Whether an ODF part links a file outside the package (linked images, objects, sections);
+/// hyperlinks (`text:a`) may point outside.
+fn odt_external_link(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    let Ok(nodes) = parse_xml("odt", text) else {
+        return true;
+    };
+    fn walk(nodes: &[Node]) -> bool {
+        nodes.iter().any(|n| match n {
+            Node::Elem(e) => {
+                let linking = e.name != "text:a" && e.attrs.contains("xlink:href");
+                let outside = linking && {
+                    let a = &e.attrs;
+                    let start = a.find("xlink:href=").map(|i| i + "xlink:href=".len() + 1);
+                    let href = start
+                        .and_then(|s| a[s..].find(['"', '\'']).map(|end| &a[s..s + end]))
+                        .unwrap_or("");
+                    href.contains(':') || href.starts_with('/') || href.starts_with("..")
+                };
+                outside || walk(&e.children)
+            }
+            _ => false,
+        })
+    }
+    walk(&nodes)
+}
+
+/// Adds the image files to the ODF manifest.
+fn add_manifest(manifest: &[u8], media: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let part = "META-INF/manifest.xml";
+    let text = std::str::from_utf8(manifest).map_err(|_| bad_xml(part, "not UTF-8"))?;
+    let mut nodes = parse_xml(part, text)?;
+    let root = nodes
+        .iter_mut()
+        .find_map(|n| match n {
+            Node::Elem(e) if e.name == "manifest:manifest" => Some(e),
+            _ => None,
+        })
+        .ok_or_else(|| bad_xml(part, "no manifest element"))?;
+    for (path, ext) in media {
+        root.children.push(Node::Raw(format!(
+            "<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"image/{ext}\"/>"
+        )));
+    }
+    let mut out = String::new();
+    to_xml(&nodes, &mut out);
+    Ok(out.into_bytes())
 }
 
 fn rels_path(part: &str) -> String {
@@ -1032,28 +1193,36 @@ fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
 
 /// Turns one XML part into template source.
 /// Turns one XML part into template source; also says whether it carries tags.
-fn prepare_part(part: &str, xml: &str) -> Result<(String, bool)> {
+fn prepare_part(d: &Dialect, part: &str, xml: &str) -> Result<(String, bool)> {
     let mut nodes = parse_xml(part, xml)?;
-    normalize(part, &mut nodes)?;
-    lift(&mut nodes, false);
+    normalize(d, part, &mut nodes)?;
+    lift(d, &mut nodes, false);
     let mut src = String::with_capacity(xml.len());
-    to_template(&nodes, &mut src, false);
-    Ok((src, has_tags(&nodes, false)))
+    to_template(d, &nodes, &mut src, false);
+    Ok((src, has_tags(d, &nodes, false)))
 }
 
 /// Checks a template without data: tags closed, syntax right. Returns the names of the
 /// parts that carry tags.
 pub fn check(template: &[u8], options: &Options) -> Result<Vec<String>> {
-    let entries = read_archive(template, &options.limits)?;
-    check_part_count(&entries)?;
-    let env = make_env(options, Arc::new(Assets::new()), Arc::default());
+    check_with(&DOCX, template, options)
+}
+
+pub(crate) fn check_with(
+    d: &'static Dialect,
+    template: &[u8],
+    options: &Options,
+) -> Result<Vec<String>> {
+    let entries = read_archive(d, template, &options.limits)?;
+    check_part_count(d, &entries)?;
+    let env = make_env(d, options, Arc::new(Assets::new()), Arc::default());
     let mut with_tags = vec![];
     for (name, bytes) in &entries {
-        if !is_template_part(name) {
+        if !is_template_part(d, name) {
             continue;
         }
         let xml = std::str::from_utf8(bytes).map_err(|_| bad_xml(name, "not UTF-8"))?;
-        let (src, tags) = prepare_part(name, xml)?;
+        let (src, tags) = prepare_part(d, name, xml)?;
         if tags {
             with_tags.push(name.clone());
         }
@@ -1070,24 +1239,34 @@ pub fn fill(
     assets: &Assets,
     options: &Options,
 ) -> Result<Vec<u8>> {
-    let entries = read_archive(template, &options.limits)?;
-    check_part_count(&entries)?;
+    fill_with(&DOCX, template, data, assets, options)
+}
+
+pub(crate) fn fill_with(
+    d: &'static Dialect,
+    template: &[u8],
+    data: &serde_json::Value,
+    assets: &Assets,
+    options: &Options,
+) -> Result<Vec<u8>> {
+    let entries = read_archive(d, template, &options.limits)?;
+    check_part_count(d, &entries)?;
     let images = Arc::new(Mutex::new(ImageState {
         taken: entries.iter().map(|(n, _)| n.clone()).collect(),
         ..ImageState::default()
     }));
-    let env = make_env(options, Arc::new(assets.clone()), images.clone());
+    let env = make_env(d, options, Arc::new(assets.clone()), images.clone());
     let ctx = Value::from(minijinja::value::Serde(context(data, options)));
 
     let mut out_entries: Vec<(String, Vec<u8>)> = vec![];
     let mut total_out = 0u64;
     for (name, bytes) in &entries {
-        if !is_template_part(name) {
+        if !is_template_part(d, name) {
             out_entries.push((name.clone(), bytes.clone()));
             continue;
         }
         let xml = std::str::from_utf8(bytes).map_err(|_| bad_xml(name, "not UTF-8"))?;
-        let (src, _) = prepare_part(name, xml)?;
+        let (src, _) = prepare_part(d, name, xml)?;
         images.lock().expect("not poisoned").current_part = name.clone();
         let tmpl = env
             .template_from_str(&src)
@@ -1128,8 +1307,27 @@ pub fn fill(
         out_entries.push((name.clone(), rendered.into_bytes()));
     }
 
-    // Images: relationships per part, media files, content types.
     let st = images.lock().expect("not poisoned");
+    if d.odt {
+        // Images: files under Pictures/, listed in the manifest.
+        let media: Vec<(&str, &str)> = st
+            .media
+            .values()
+            .map(|m| (m.path.as_str(), m.ext))
+            .collect();
+        if !media.is_empty() {
+            let e = out_entries
+                .iter_mut()
+                .find(|(n, _)| n == "META-INF/manifest.xml")
+                .ok_or_else(|| bad_xml("META-INF/manifest.xml", "missing"))?;
+            e.1 = add_manifest(&e.1, &media)?;
+        }
+        for m in st.media.values() {
+            out_entries.push((m.path.clone(), m.bytes.clone()));
+        }
+    }
+    // DOCX images: relationships per part, media files, content types (none for ODF, whose
+    // image() records no relationships).
     let mut exts: Vec<&str> = vec![];
     for (part, uses) in &st.by_part {
         let rp = rels_path(part);
@@ -1141,7 +1339,7 @@ pub fn fill(
             None => out_entries.push((rp, new)),
         }
     }
-    for m in st.media.values() {
+    for m in st.media.values().filter(|_| !d.odt) {
         out_entries.push((format!("word/{}", m.path), m.bytes.clone()));
         if !exts.contains(&m.ext) {
             exts.push(m.ext);
@@ -1162,9 +1360,14 @@ pub fn fill(
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default());
-        // [Content_Types].xml first, as Word writes it.
-        out_entries.sort_by_key(|(n, _)| n != "[Content_Types].xml");
+        // [Content_Types].xml first, as Word writes it; ODF needs `mimetype` first and stored.
+        out_entries.sort_by_key(|(n, _)| n != "[Content_Types].xml" && n != "mimetype");
         for (name, bytes) in &out_entries {
+            let opts = if name == "mimetype" {
+                opts.compression_method(zip::CompressionMethod::Stored)
+            } else {
+                opts
+            };
             zw.start_file(name.as_str(), opts)
                 .map_err(|e| Error::new("docx.write_failed", e.to_string()))?;
             zw.write_all(bytes)
@@ -1178,7 +1381,7 @@ pub fn fill(
 
 /// The text of the document body, paragraphs separated by newlines. For tests and checks.
 pub fn body_text(docx: &[u8]) -> Result<String> {
-    let entries = read_archive(docx, &Limits::default())?;
+    let entries = read_archive(&DOCX, docx, &Limits::default())?;
     let (_, doc) = entries
         .iter()
         .find(|(n, _)| n == "word/document.xml")

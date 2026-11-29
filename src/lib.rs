@@ -16,6 +16,7 @@
 pub mod docx;
 pub mod format;
 pub mod minidocx;
+pub mod odt;
 pub mod typst_engine;
 
 use std::collections::BTreeMap;

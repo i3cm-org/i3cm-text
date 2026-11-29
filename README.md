@@ -14,11 +14,14 @@ assets (images, fonts, includes) and `Options`. Both format numbers, money and d
 same locale rules. Both run in-process and never touch the file system, the network or a
 clock. The same input always yields the same output bytes.
 
-The directory `worker/` wraps the library as a WebAssembly component (`wasm32-wasip2`).
+The directory `worker/` wraps the library as a WebAssembly component (`wasm32-wasip2`),
+the worker `templates`. The directory `worker-office/` holds a second worker,
+`templates-office`. It fills a DOCX template like the first and then converts the result
+to PDF with LibreOffice, which runs as a tool outside the component.
 
 The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
 objects, opens a job for each document and files the result as a `dms:Document`. The
-module does not render itself: a drone running the worker is required. See
+module does not render itself: a drone running one of the workers is required. See
 [MODULE.md](MODULE.md).
 
 License: Apache-2.0.
@@ -375,7 +378,8 @@ errors quote the tag in which they occurred.
 
 | Error id | Cause |
 |---|---|
-| `docx.bad_archive` | Not a ZIP archive, or `word/document.xml` is missing |
+| `docx.bad_archive` | Not a ZIP archive, `word/document.xml` is missing, or an entry has a name that is not a plain relative path |
+| `docx.external_link` | A relationships part refers to a target outside the document (`TargetMode="External"`) that is not a hyperlink |
 | `docx.too_large` | Template, an entry, the entry count, the unpacked total, the number of template parts, a filled part or the filled total exceeds a limit |
 | `docx.bad_xml` | A part is not well-formed UTF-8 XML, contains a DTD, an unknown entity or a reference to a character XML does not allow, or nests elements deeper than 256; or a relationship id needed for an image is already taken |
 | `docx.unclosed_tag` | A tag does not close in its paragraph |
@@ -390,6 +394,9 @@ With the feature `docx-pdf`, `docx::to_pdf(docx, fonts, pdf_a)` converts a DOCX 
 pure Rust. `fonts` is a list of font files; fonts named by the document must be among them
 or among Typst's bundled fonts. `pdf_a = true` writes PDF/A-2b. The layout is close to
 Word's for letters and invoices, not identical.
+
+The other way from DOCX to PDF is LibreOffice. It is not part of the library; see
+[The worker `templates-office`](#the-worker-templates-office).
 
 ## Locale formatting
 
@@ -459,6 +466,10 @@ Fixed bounds, not configurable: 64 template parts per DOCX (document, headers, f
 footnotes, endnotes), element nesting of 256 in a
 DOCX part, 500 `image()` calls, image sides of 2000 mm, 10 decimals in `number`, asset
 names of 255 bytes, a recursion limit of 64 in the tag engine.
+
+The two workers do not use the defaults for the archive limits. They set
+`max_template_bytes` to 16 MiB, `max_part_bytes` to 32 MiB and `max_total_bytes` to
+64 MiB. The task cannot change them.
 
 The limits bound a single document. They do not bound time or memory in general. The host
 must add a time limit and a memory limit; see [SECURITY.md](SECURITY.md).
@@ -541,6 +552,112 @@ cargo build --release --target wasm32-wasip2
 
 Without bundled fonts, every Typst job must bring its fonts as assets.
 
+## The worker `templates-office`
+
+`worker-office/` builds a second component for the same world
+(`worker-office/wit/worker.wit`). Its name is `templates-office`. It makes PDF from DOCX
+templates with LibreOffice:
+
+1. It fills the DOCX template with the data, with the same library call as the worker
+   `templates` (`docx::fill`). A template error ends the job before LibreOffice is called.
+2. It asks the host to run LibreOffice on the filled document, through the tool `soffice`.
+3. It fetches the PDF, checks that it starts with `%PDF-` and hands it over.
+
+The component does not contain LibreOffice. It calls the host functions `run-tool` and
+`fetch-tool-file`; the drone maps the tool name `soffice` to a runner in a container with
+LibreOffice. The command is written for the official `collabora/code` image. Because the
+worker needs a tool, it runs only in a drone. It cannot run as a preview.
+
+### Task, inputs, outputs
+
+The task has the fields of the worker `templates` (see [Task](#task)), with these
+differences:
+
+| Field | Values | Default |
+|---|---|---|
+| `engine` | only `"docx"` | `"docx"` |
+| `output` | only `"pdf"` | `"pdf"` |
+| `pdfStandard` | `"a-1b"`, `"a-2b"`, `"a-3b"` | none: plain PDF |
+
+Any other engine, output or standard is `worker.bad_task`. `today` is required and must be
+a calendar date, as in the worker `templates`.
+
+Inputs are `template` (the DOCX) and the assets by name. Without `template` the error is
+`worker.bad_input`.
+
+The output is one file, `<name>.pdf`, with the same rule for `name` as in the worker
+`templates`. The only metric is `bytes`. `tool-version` is `templates-office <version>,
+LibreOffice`; it does not name the version of LibreOffice.
+
+### The tool call
+
+The worker places the filled document as `document.docx` in the working directory of the
+tool run and runs
+
+```
+/opt/collaboraoffice/program/soffice.bin
+  -env:UserInstallation=file://{cwd}/profile
+  --headless --norestore
+  --convert-to pdf:writer_pdf_Export
+  --outdir out
+  document.docx
+```
+
+with a time limit of 120 seconds. Then it fetches `out/document.pdf`.
+
+- `{cwd}` is a placeholder. The drone replaces it with the absolute working directory of
+  the tool run. So LibreOffice keeps its profile inside that directory.
+- The binary is `soffice.bin`, not `soffice`: in that image `soffice` is a shell script,
+  and the image has no shell.
+- With `pdfStandard`, the filter carries LibreOffice's option `SelectPdfVersion`: `1` for
+  PDF/A-1b, `2` for PDF/A-2b, `3` for PDF/A-3b. For `a-2b` the argument is
+  `pdf:writer_pdf_Export:{"SelectPdfVersion":{"type":"long","value":"2"}}`.
+
+### Fonts
+
+Assets with a font name (`.otf`, `.ttf`, `.ttc`, `.otc`, any case) are also placed in the
+working directory, as `profile/user/fonts/<file name>`. Only the last segment of the asset
+name is used. This is where LibreOffice is expected to find user fonts of a profile. It is
+untested: no test checks that LibreOffice uses a font placed there.
+
+### Errors
+
+| Error id | Cause |
+|---|---|
+| `worker.bad_task`, `worker.bad_input` | As above |
+| `docx.…` | The template could not be filled; see the errors of the DOCX engine |
+| `office.timeout` | LibreOffice did not finish within 120 seconds |
+| `office.convert_failed` | LibreOffice ended with an exit code other than 0, wrote no `out/document.pdf`, or wrote something that is not a PDF. The description carries the last five lines of its error output |
+| `office.tool_error` | The host could not run the tool or fetch the file |
+| `worker.needs_tools` | The host offers no tools, as in a preview |
+
+### Build and pack
+
+```sh
+cd worker-office
+cargo build --release --target wasm32-wasip2
+# result: target/wasm32-wasip2/release/i3cm_worker_templates_office.wasm
+cargo test
+```
+
+The crate uses the library without its default features: no bundled Typst fonts and no
+`office2pdf`.
+
+The script `tools/typecat/pack.mjs` of the i3cm base repository packs a worker from its
+directory (with `worker.json`) and the component. The same call with `worker` packs the
+worker `templates`.
+
+```sh
+node <base repository>/tools/typecat/pack.mjs worker worker-office \
+  --wasm worker-office/target/wasm32-wasip2/release/i3cm_worker_templates_office.wasm \
+  --out <dir>
+```
+
+### Measured
+
+One one-page document took about 1.8 s end to end through a drone, from the open job to
+the stored PDF. No other figure was measured for this worker.
+
 ## Performance
 
 Measured on 2026-11-29 on one x86_64 machine. WebAssembly figures are with wasmtime 51, a
@@ -614,6 +731,10 @@ one input; `template=…` is the template.
   patterns). Every unknown locale is formatted as English.
 - DOCX to PDF through `office2pdf` is less faithful than a conversion by LibreOffice or
   Word. Check the result for each template.
+- The worker `templates-office` cannot run as a preview, and its placement of font assets
+  for LibreOffice is untested.
+- A DOCX template that links an image or another file from outside instead of embedding
+  it is refused (`docx.external_link`). Hyperlinks are allowed.
 - No Factur-X / ZUGFeRD embedding. PDF/A-3 output is available, but the engine does not
   attach an invoice XML.
 - No `{%tc %}` (table columns) or `{%r %}` (runs) tags as in docxtpl, and no Jinja

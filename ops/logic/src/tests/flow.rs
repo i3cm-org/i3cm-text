@@ -874,3 +874,53 @@ fn renaming_or_retiring_a_template_does_not_change_its_state() {
     d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["status"] = json!("retired");
     assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
 }
+
+#[test]
+fn odt_to_pdf_only_through_office() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["engine"] = json!("odt");
+    t["parts"][0]["attributes"]["pdfRoute"] = json!("worker");
+    assert_eq!(
+        err_id(
+            &request(
+                &caller().with("T", t),
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_template"
+    );
+}
+
+#[test]
+fn a_complete_run_cannot_start_over() {
+    let run = json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "filter": "@sales:overdue", "total": 3, "cursor": "!complete" } }],
+        "references": { "requestedBy": ["U"], "template": ["T"] } });
+    let c = caller().with("RUN", run);
+    let e = start_run(&c, &system(), &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" }), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "tpl.run_cursor");
+    // the last page marks the run complete
+    let mut c = caller();
+    c.query_items = vec![json!({ "id": "I" })];
+    let s = system();
+    start_run(
+        &c,
+        &s,
+        &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        s.ops().last().unwrap()["types"]["tpl:Run"]["cursor"],
+        "!complete"
+    );
+}
+
+#[test]
+fn setting_a_default_does_not_change_the_template_state() {
+    let mut d = drone();
+    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["pdfRoute"] = json!("office");
+    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
+}

@@ -122,6 +122,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.too_many_assets"
         | "tpl.operation_not_allowed"
         | "tpl.bad_template"
+        | "tpl.result_too_large"
         | "tpl.template_inactive"
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"

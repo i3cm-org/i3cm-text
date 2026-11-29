@@ -43,9 +43,9 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
 
 /**
  * Code in `ops/` (WebAssembly component); MODULE.md describes parameters, answers and errors:
- * - `request {template, object?, objects?, title?}` reads the data with the caller's rights and
+ * - `request {template, object?, objects?, title?, documentDate?}` reads the data with the caller's rights and
  *   opens a job; answers `{job, title, dataHash}`;
- * - `startRun {template, type, filter? | where?, after?, limit?, run?}` opens one job per object
+ * - `startRun {template, type, filter? | where?, after?, limit?, run?, documentDate?}` opens one job per object
  *   the caller may read (at most 50 per call; continue with `after` and `run`); answers
  *   `{run, jobs, skipped, next}`;
  * - `jobInput {id}` (drone) answers the worker, its task and the input objects;

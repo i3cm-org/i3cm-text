@@ -192,6 +192,7 @@ fn extension(media_type: &str) -> &'static str {
     match media_type {
         "application/pdf" => "pdf",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.oasis.opendocument.text" => "odt",
         _ => "bin",
     }
 }
@@ -233,6 +234,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     let template = system.get(&template_id)?;
     let expected = match attr(&template, TEMPLATE, "output").unwrap_or("pdf") {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "odt" => "application/vnd.oasis.opendocument.text",
         _ => "application/pdf",
     };
     if media_type != expected {
@@ -248,9 +250,21 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         extension(media_type),
     );
     let tool_version = opt_str(params, "toolVersion")?
-        .unwrap_or(WORKER)
+        .unwrap_or(attr(&job, JOB, "worker").unwrap_or(WORKER))
         .to_string();
-    let bytes = caller.upload(handle)?;
+    // Module code reads at most 16 MiB; a larger result is a failure of the job, not something
+    // that passes by trying again.
+    let bytes = caller.upload(handle).map_err(|e| {
+        if e.contains("content_too_large") {
+            error(
+                "tpl.result_too_large",
+                "the worker's file is larger than 16 MiB",
+                json!({ "hint": "make the document smaller (images)" }),
+            )
+        } else {
+            e
+        }
+    })?;
     let own = system.put_upload(&bytes)?;
     // jobInput and store both hold the template to the state of the request.
     let template_hash = same_template(system, &job, &template)?;

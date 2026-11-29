@@ -1,4 +1,4 @@
-//! The worker `templates-office`: fills a DOCX template with data and converts the result to PDF
+//! The worker `templates-office`: fills a DOCX or ODT template with data and converts the result to PDF
 //! with LibreOffice, which runs as the tool `soffice` in its own container (through a runner).
 //! Because it uses a tool, it runs only in a drone, never as a preview.
 //!
@@ -41,6 +41,8 @@ pub const TIMEOUT_S: u32 = 120;
 pub const CWD: &str = "{cwd}";
 
 pub struct Job {
+    /// `docx` or `odt`
+    pub engine: String,
     pub data: serde_json::Value,
     pub options: Options,
     pub name: String,
@@ -53,21 +55,23 @@ pub fn parse_task(task: &str) -> Result<Job, Error> {
         .map_err(|e| Error::new("worker.bad_task", format!("the task is not JSON: {e}")))?;
     let engine = t["engine"].as_str().unwrap_or("docx");
     let output = t["output"].as_str().unwrap_or("pdf");
-    if engine != "docx" || output != "pdf" {
+    if !matches!(engine, "docx" | "odt") || output != "pdf" {
         return Err(Error::new(
             "worker.bad_task",
             format!("templates-office makes PDF from DOCX, not {output} from {engine}"),
         )
         .hint("Send engine docx and output pdf; other jobs belong to the worker templates."));
     }
-    let mut options = Options::default();
     // Inside the worker's memory (256 MiB in a preview) and the 16 MiB a module reads or hands
     // over: smaller archive limits than the library's defaults.
-    options.limits = i3cm_templates::Limits {
-        max_template_bytes: 16 << 20,
-        max_part_bytes: 32 << 20,
-        max_total_bytes: 64 << 20,
-        ..i3cm_templates::Limits::default()
+    let mut options = Options {
+        limits: i3cm_templates::Limits {
+            max_template_bytes: 16 << 20,
+            max_part_bytes: 32 << 20,
+            max_total_bytes: 64 << 20,
+            ..i3cm_templates::Limits::default()
+        },
+        ..Options::default()
     };
     if let Some(l) = t["locale"].as_str() {
         options.locale = l.into();
@@ -110,6 +114,7 @@ pub fn parse_task(task: &str) -> Result<Job, Error> {
         .collect();
     let trimmed = cleaned.trim_start_matches('.');
     Ok(Job {
+        engine: engine.to_string(),
         data: t.get("data").cloned().unwrap_or(serde_json::json!({})),
         options,
         name: if trimmed.is_empty() {
@@ -155,13 +160,23 @@ pub fn run_job(
     assets: &Assets,
     tools: &dyn ToolHost,
 ) -> Result<Done, Error> {
-    let filled = i3cm_templates::docx::fill(template, &job.data, assets, &job.options)?;
-    let input = "document.docx";
+    let (filled, input) = if job.engine == "odt" {
+        (
+            i3cm_templates::odt::fill(template, &job.data, assets, &job.options)?,
+            "document.odt",
+        )
+    } else {
+        (
+            i3cm_templates::docx::fill(template, &job.data, assets, &job.options)?,
+            "document.docx",
+        )
+    };
     // Fonts among the assets go into the profile, where LibreOffice looks for user fonts.
     let mut files = vec![(input.to_string(), filled)];
     for (name, bytes) in assets {
         if i3cm_templates::is_font_name(name) {
-            let file = name.rsplit('/').next().unwrap_or(name);
+            // the whole asset path in one file name, so that fonts of the same name do not clash
+            let file = name.replace('/', "_");
             files.push((format!("profile/user/fonts/{file}"), bytes.clone()));
         }
     }

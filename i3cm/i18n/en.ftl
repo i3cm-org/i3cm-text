@@ -5,6 +5,7 @@ tpl-Asset-description = File of a template
 tpl-Job-name = { $title }
 tpl-Job-description = Document job
 tpl-Attempt-description = Work of a drone
+tpl-Settings-description = Template settings
 tpl-Run-name = { $filter }
 tpl-Run-description = Batch run
 tpl-Generated-description = Made from a template

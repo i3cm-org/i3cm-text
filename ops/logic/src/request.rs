@@ -24,6 +24,9 @@ use crate::{
     bad_param, created, error, id_list, module_room, opt_str, required,
 };
 
+/// The cursor of a run whose last page was taken.
+const RUN_COMPLETE: &str = "!complete";
+
 /// A template as the caller sees it, checked for use.
 pub(crate) struct TemplateInfo {
     pub id: String,
@@ -131,16 +134,19 @@ pub(crate) fn usable_template(
     let output = attr(&view, TEMPLATE, "output").unwrap_or("pdf");
     if !matches!(
         (engine, output),
-        ("typst", "pdf") | ("docx", "docx") | ("docx", "pdf")
-    ) {
+        ("typst", "pdf") | ("docx", "docx") | ("docx", "pdf") | ("odt", "odt") | ("odt", "pdf")
+    ) || (engine == "odt"
+        && output == "pdf"
+        && attr(&view, TEMPLATE, "pdfRoute") == Some("worker"))
+    {
         return Err(error(
             "tpl.bad_template",
             "the template's engine cannot write its output",
-            json!({ "engine": engine, "output": output, "hint": "typst writes pdf; docx writes docx or pdf" }),
+            json!({ "engine": engine, "output": output, "hint": "typst writes pdf; docx and odt write themselves or pdf (odt to pdf only through office)" }),
         ));
     }
     let route = attr(&view, TEMPLATE, "pdfRoute").unwrap_or("office");
-    let worker = if engine == "docx" && output == "pdf" && route != "worker" {
+    let worker = if engine != "typst" && output == "pdf" && route != "worker" {
         crate::WORKER_OFFICE
     } else {
         crate::WORKER
@@ -409,7 +415,15 @@ pub fn start_run(
             if !same {
                 return Err(not_yours());
             }
-            // Each page is taken once: the call must continue where the last one ended.
+            // Each page is taken once: the call must continue where the last one ended, and a
+            // run whose last page was taken is complete.
+            if attr(&view, RUN, "cursor") == Some(RUN_COMPLETE) {
+                return Err(error(
+                    "tpl.run_cursor",
+                    "the run is complete: its last page was taken",
+                    json!({ "hint": "start a new run for new objects" }),
+                ));
+            }
             if attr(&view, RUN, "cursor") != after {
                 return Err(error(
                     "tpl.run_cursor",
@@ -487,7 +501,7 @@ pub fn start_run(
     }
     let total = done_before + locals.len() as i64;
     // the cursor moves on even for a page without jobs, so that it is not taken again
-    ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total, "cursor": next } } }));
+    ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total, "cursor": if next.is_null() { json!(RUN_COMPLETE) } else { next.clone() } } } }));
     let order = match &guard {
         Some((id, v)) => json!({ "ops": ops, "expectVersions": { id.as_str(): v } }),
         None => Value::Array(ops),

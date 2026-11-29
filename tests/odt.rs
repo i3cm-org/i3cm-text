@@ -1,0 +1,203 @@
+use std::io::{Cursor, Read, Write};
+
+use i3cm_templates::odt::{body_text, check, fill};
+use i3cm_templates::{Assets, Options};
+use serde_json::json;
+
+fn opts() -> Options {
+    Options {
+        today: "2026-11-29".into(),
+        ..Options::default()
+    }
+}
+
+const NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\"";
+
+/// A minimal ODT: `body` is the content of `office:text`, `header` that of the master page's header.
+fn odt(body: &str, header: &str) -> Vec<u8> {
+    let content = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content {NS} office:version=\"1.3\"><office:body><office:text>{body}</office:text></office:body></office:document-content>"
+    );
+    let styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles {NS} office:version=\"1.3\"><office:master-styles><style:master-page style:name=\"Standard\"><style:header>{header}</style:header></style:master-page></office:master-styles></office:document-styles>"
+    );
+    let manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/><manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        z.start_file("mimetype", stored).unwrap();
+        z.write_all(b"application/vnd.oasis.opendocument.text")
+            .unwrap();
+        for (n, t) in [
+            ("content.xml", content.as_str()),
+            ("styles.xml", styles.as_str()),
+            ("META-INF/manifest.xml", manifest),
+        ] {
+            z.start_file(n, deflated).unwrap();
+            z.write_all(t.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+fn part(odt: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(Cursor::new(odt)).unwrap();
+    let mut s = String::new();
+    z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+#[test]
+fn placeholders_split_spans_escaping_and_spaces() {
+    let t = odt(
+        "<text:p>Hallo {{ na<text:span text:style-name=\"b\">me</text:span> }}!</text:p><text:p>{{ x }}</text:p>",
+        "",
+    );
+    let out = fill(
+        &t,
+        &json!({ "name": "Müller & <Söhne>", "x": "a  b\nc\td" }),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    let text = body_text(&out).unwrap();
+    assert!(text.contains("Hallo Müller & <Söhne>!"), "{text}");
+    assert!(text.contains("a  b\nc\td"), "{text:?}");
+    let content = part(&out, "content.xml");
+    assert!(content.contains("Müller &amp; &lt;Söhne&gt;"), "{content}");
+    assert!(
+        content.contains("<text:s text:c=\"1\"/>")
+            && content.contains("<text:line-break/>")
+            && content.contains("<text:tab/>")
+    );
+}
+
+#[test]
+fn loops_over_rows_and_paragraphs() {
+    let row = |s: &str| {
+        format!(
+            "<table:table-row><table:table-cell><text:p>{s}</text:p></table:table-cell></table:table-row>"
+        )
+    };
+    let body = format!(
+        "<table:table>{}{}{}{}</table:table><text:p>{{% for p in paras %}}</text:p><text:p>{{{{ p }}}}</text:p><text:p>{{% endfor %}}</text:p>",
+        row("Kopf"),
+        row("{%tr for i in items %}"),
+        row("{{ i.name }}: {{ i.sum|money }}"),
+        row("{%tr endfor %}")
+    );
+    let t = odt(&body, "");
+    let data = json!({ "items": [{"name": "A", "sum": 1.5}, {"name": "B", "sum": 1000}], "paras": ["eins", "zwei"] });
+    let out = fill(&t, &data, &Assets::new(), &opts()).unwrap();
+    let content = part(&out, "content.xml");
+    assert_eq!(content.matches("<table:table-row>").count(), 3, "{content}");
+    let text = body_text(&out).unwrap();
+    assert!(
+        text.contains("A: 1,50\u{a0}€")
+            && text.contains("B: 1.000,00\u{a0}€")
+            && text.contains("eins\nzwei"),
+        "{text}"
+    );
+}
+
+#[test]
+fn header_in_styles_and_conditions() {
+    let t = odt(
+        "<text:p>{% if vip %}VIP{% else %}normal{% endif %}</text:p>",
+        "<text:p>Firma {{ firm }}</text:p>",
+    );
+    let out = fill(
+        &t,
+        &json!({ "vip": false, "firm": "X" }),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    assert!(body_text(&out).unwrap().contains("normal"));
+    assert!(part(&out, "styles.xml").contains("Firma X"));
+    assert_eq!(
+        check(&t, &opts()).unwrap(),
+        vec!["content.xml", "styles.xml"]
+    );
+}
+
+#[test]
+fn images_go_to_pictures_and_the_manifest() {
+    let t = odt(
+        "<text:p>{{ image(\"logo.png\", width_mm=40) }}</text:p>",
+        "",
+    );
+    let mut assets = Assets::new();
+    assets.insert(
+        "logo.png".into(),
+        std::fs::read("examples/assets/logo.png").unwrap(),
+    );
+    let out = fill(&t, &json!({}), &assets, &opts()).unwrap();
+    let content = part(&out, "content.xml");
+    assert!(
+        content.contains("xlink:href=\"Pictures/i3cm-image-1.png\"")
+            && content.contains("svg:width=\"40.00mm\" svg:height=\"12.00mm\""),
+        "{content}"
+    );
+    assert!(part(&out, "META-INF/manifest.xml").contains(
+        "manifest:full-path=\"Pictures/i3cm-image-1.png\" manifest:media-type=\"image/png\""
+    ));
+    let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
+    assert!(z.by_name("Pictures/i3cm-image-1.png").is_ok());
+    // mimetype first and stored
+    let first = z.by_index(0).unwrap();
+    assert_eq!(first.name().unwrap(), "mimetype");
+    assert_eq!(first.compression(), zip::CompressionMethod::Stored);
+}
+
+#[test]
+fn outside_links_are_refused_hyperlinks_allowed() {
+    let linked = odt(
+        "<text:p><draw:frame><draw:image xlink:href=\"http://example.invalid/x.png\"/></draw:frame></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&linked, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    let link = odt(
+        "<text:p><text:a xlink:href=\"https://example.invalid\">Web</text:a></text:p>",
+        "",
+    );
+    assert!(fill(&link, &json!({}), &Assets::new(), &opts()).is_ok());
+}
+
+#[test]
+fn values_and_tags_outside_text_stay_literal() {
+    let t = odt("<text:p text:style-name=\"{{ x }}\">{{ x }}</text:p>", "");
+    let out = fill(&t, &json!({ "x": "a\"b" }), &Assets::new(), &opts()).unwrap();
+    let content = part(&out, "content.xml");
+    assert!(
+        content.contains("text:style-name=\"{{ x }}\"") && content.contains("a&quot;b"),
+        "{content}"
+    );
+}
+
+#[test]
+fn not_an_odt() {
+    assert_eq!(
+        fill(b"x", &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
+    let docx = i3cm_templates::minidocx::Doc::default().to_bytes();
+    assert_eq!(
+        fill(&docx, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
+}

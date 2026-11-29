@@ -39,10 +39,14 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
             .hint("Send {\"engine\": \"typst\", \"data\": {…}}.")
     })?;
     let engine = t["engine"].as_str().unwrap_or("typst").to_owned();
-    let default_out = if engine == "docx" { "docx" } else { "pdf" };
+    let default_out = match engine.as_str() {
+        "docx" => "docx",
+        "odt" => "odt",
+        _ => "pdf",
+    };
     let output = t["output"].as_str().unwrap_or(default_out).to_owned();
     match (engine.as_str(), output.as_str()) {
-        ("typst", "pdf") | ("docx", "docx") => {}
+        ("typst", "pdf") | ("docx", "docx") | ("odt", "odt") => {}
         #[cfg(feature = "docx-pdf")]
         ("docx", "pdf") => {}
         (e, o) => {
@@ -52,14 +56,16 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
             );
         }
     }
-    let mut options = Options::default();
     // Inside the worker's memory (256 MiB in a preview) and the 16 MiB a module reads or hands
     // over: smaller archive limits than the library's defaults.
-    options.limits = i3cm_templates::Limits {
-        max_template_bytes: 16 << 20,
-        max_part_bytes: 32 << 20,
-        max_total_bytes: 64 << 20,
-        ..i3cm_templates::Limits::default()
+    let mut options = Options {
+        limits: i3cm_templates::Limits {
+            max_template_bytes: 16 << 20,
+            max_part_bytes: 32 << 20,
+            max_total_bytes: 64 << 20,
+            ..i3cm_templates::Limits::default()
+        },
+        ..Options::default()
     };
     if let Some(l) = t["locale"].as_str() {
         options.locale = l.into();
@@ -130,6 +136,13 @@ pub fn run_job(job: &Job, template: &[u8], assets: &Assets) -> Result<Done, i3cm
                 warnings: r.warnings,
             })
         }
+        "odt" => Ok(Done {
+            file_name: format!("{safe_name}.odt"),
+            media_type: "application/vnd.oasis.opendocument.text",
+            bytes: i3cm_templates::odt::fill(template, &job.data, assets, &job.options)?,
+            pages: None,
+            warnings: vec![],
+        }),
         _ => {
             let filled = docx::fill(template, &job.data, assets, &job.options)?;
             if job.output == "pdf" {

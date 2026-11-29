@@ -72,6 +72,8 @@ anything. `body_text` always uses `Limits::default()`.
 | Entry count limit (`Limits::max_entries`). | `read_archive` | `archive_limits` |
 | Decompression bombs. Each entry is read through a reader capped at `Limits::max_part_bytes` + 1, so the declared size is not trusted. The sum over all entries is capped by `Limits::max_total_bytes`. Error: `docx.too_large`. | `read_archive` | `zip_bomb_is_refused`, `archive_limits` |
 | Not an archive, or no `word/document.xml`: `docx.bad_archive`. | `read_archive` | `not_a_docx` |
+| Entry names are plain relative paths. An entry whose name fails the asset name rule (`..`, a leading `/`, a backslash, …) is refused with `docx.bad_archive`. The filled archive is later unpacked by other programs, so no entry may point outside it. | `read_archive`, `check_asset_name` | `unsafe_entry_names_and_outside_links_are_refused` |
+| No outside links. A relationships part (`*.rels`) with a relationship of `TargetMode="External"` that is not a hyperlink is refused with `docx.external_link`. An office program that converts the document would otherwise fetch the target. A relationships part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `external_target` | `unsafe_entry_names_and_outside_links_are_refused` |
 | No file system writes. Entries are read into memory and never extracted, so entry names cannot escape a directory. | `read_archive`, `fill` | n/a |
 | No DTDs. A part with a `<!DOCTYPE …>` is refused with `docx.bad_xml`. This rules out external entities (XXE) and entity expansion. Only the five predefined entities and numeric character references are resolved; any other entity is refused. | `parse_xml`, `resolve_entity` | `dtd_and_entities_are_refused` |
 | Strict nesting. An end tag that does not match its start tag is refused with `docx.bad_xml`. | `parse_xml` | `mismatched_end_tags_are_refused` |
@@ -145,7 +147,44 @@ conversion has no limits of its own beyond those applied by `fill` before it.
   (`is_font_name`).
 - Inputs are read completely into memory. The component sets no limit on the number or
   size of inputs.
-- The worker uses `Limits::default()`. The task cannot change the limits.
+- The worker uses smaller archive limits than the library's defaults: 16 MiB for the
+  template, 32 MiB for one part, 64 MiB in total (`parse_task`). The other limits are the
+  defaults. The task cannot change the limits.
+
+## Worker `templates-office`
+
+`worker-office/src/lib.rs`. Tests: `worker-office/tests/office.rs`. They run natively
+against a fake tool host; no test in this repository runs LibreOffice.
+
+- LibreOffice does not run inside the component. The component calls `run-tool` and
+  `fetch-tool-file` of the host with the tool name `soffice`. The host maps that name to a
+  runner, and LibreOffice runs in its own container (the command is written for the
+  official `collabora/code` image). The component itself still has no file system and no
+  network.
+- The DOCX is filled first, with the same engine and the same archive limits as in the
+  worker `templates`. Everything in the section on the DOCX engine applies before
+  LibreOffice sees a byte. A template error ends the job without a tool call. Test:
+  `failures_are_reported`.
+- Outside links are refused in the DOCX (`docx.external_link`, see above), so the document
+  handed to LibreOffice has no relationship that would make it fetch a file or a URL.
+  Hyperlinks remain; they are link targets in the text, not content to load.
+- The command line is fixed. It is built from constants and from the PDF version number
+  (0 to 3). No value from the template or the data becomes an argument. The file names in
+  the working directory are fixed too: `document.docx` and `out/document.pdf`. Tests:
+  `fills_then_converts_with_libreoffice`, `plain_pdf_without_standard`.
+- Font assets are placed as `profile/user/fonts/<last segment of the asset name>`. Only
+  the part after the last `/` is used, and it must end in a font extension, so the path
+  has no further directory part. The worker does not check the name beyond that.
+- LibreOffice gets its own profile inside the working directory of the tool run
+  (`-env:UserInstallation=file://{cwd}/profile`), and runs with `--headless --norestore`.
+- One conversion has a time limit of 120 seconds (`TIMEOUT_S`), passed to the host with
+  the tool call. A run that hits it is `office.timeout`. Test: `failures_are_reported`.
+- The result is checked: exit code 0, the file `out/document.pdf` among the produced
+  files, and content that starts with `%PDF-`. Anything else is `office.convert_failed`.
+  Test: `failures_are_reported`.
+- Task checks are as in the worker `templates`: `today` is required and must be a date,
+  only `docx` to `pdf` is accepted, `pdfStandard` only `a-1b`, `a-2b`, `a-3b` or none, and
+  the output name is made plain. Test: `tasks_are_checked`.
 
 ## What the host must add
 
@@ -170,6 +209,11 @@ host must:
    tenant content. Serve it as a download with the right media type; do not render it in a
    privileged context.
 
+For the worker `templates-office` the host also provides the runner and the container in
+which LibreOffice runs. This repository does not configure them. What the container may
+reach, how much memory and time it gets beyond the worker's 120 seconds, and whether its
+working directory is fresh for every run are the host's to decide and to enforce.
+
 When the library is used natively, without WebAssembly, items 1 and 2 need a separate
 process with operating-system limits. Do not run untrusted Typst templates in a
 long-lived native process without them.
@@ -190,6 +234,13 @@ long-lived native process without them.
   content. A template can produce a document with misleading text or links. In DOCX, the
   engine copies every part it does not treat as a template unchanged, whatever it
   contains. Scan or restrict templates on upload if recipients must be protected.
+- **LibreOffice.** The worker `templates-office` hands a tenant's filled DOCX to
+  LibreOffice. The engine copies every part it does not treat as a template unchanged, so
+  LibreOffice parses tenant content: embedded objects, images, fonts. A bug there is
+  contained by the container the host runs it in, not by this crate or by the WebAssembly
+  sandbox. The check for outside links looks at relationships parts only.
+- **Fonts for LibreOffice.** That LibreOffice finds fonts under `profile/user/fonts/` is
+  expected, not tested.
 - **`office2pdf`.** The DOCX-to-PDF path is a third-party converter with no limits of its
   own here and a single smoke test. Run it only under host limits.
 - **Macros and block `set` in DOCX templates.** Their result is already-escaped text that

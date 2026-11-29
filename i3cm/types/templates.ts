@@ -17,8 +17,8 @@ import { Document } from "@i3cm/dms";
 export class Template {
   @indexed name!: string;
   @indexed kind!: Enum<"letter" | "invoice" | "dunning" | "minutes" | "report" | "other">;
-  engine!: Enum<"typst" | "docx">;
-  output!: Enum<"pdf" | "docx">;
+  engine!: Enum<"typst" | "docx" | "odt">;
+  output!: Enum<"pdf" | "docx" | "odt">;
   /**
    * DOCX to PDF: `office` (default) converts with LibreOffice in a drone (worker
    * `templates-office`), `worker` with the built-in converter of the worker `templates`.
@@ -42,7 +42,7 @@ export class Asset {
 /**
  * One document to make: the template, the objects it concerns and the data, read with the
  * rights of the person who asked for it when they asked (text `data`). A drone takes open jobs
- * by lock (`@tpl:openJobs`), renders them and stores the result; failures keep the error.
+ * by lock (`@tpl:openJobs` or `@tpl:openOfficeJobs`, by worker), renders them and stores the result; failures keep the error.
  */
 @ns("tpl")
 @texts("data:application/json", "error:text/plain")
@@ -56,7 +56,7 @@ export class Job {
   @indexed worker!: string;
   requestedAt!: DateTime;
   documentDate!: LocalDate;
-  /** sha256 over the template's file, attributes and assets when the job was requested */
+  /** the template's state at the request: sha256 over the file, the rendering attributes and the assets (see MODULE.md) */
   templateHash!: string;
   dataHash!: string;
   attempts!: Int;
@@ -109,7 +109,7 @@ export class Settings {
 @ns("tpl") @requires(Document)
 export class Generated {
   template!: Ref<Template, "generated", "0..n">;
-  /** the template's state it was made from: sha256 over file, attributes and assets */
+  /** the template's state it was made from (see `Job.templateHash`) */
   templateHash!: string;
   dataHash!: string;
   engine!: string;

@@ -5,6 +5,7 @@ tpl-Asset-description = Datei einer Vorlage
 tpl-Job-name = { $title }
 tpl-Job-description = Dokumentauftrag
 tpl-Attempt-description = Bearbeitung durch eine Drohne
+tpl-Settings-description = Einstellungen der Vorlagen
 tpl-Run-name = { $filter }
 tpl-Run-description = Serienlauf
 tpl-Generated-description = Aus einer Vorlage erzeugt

@@ -101,7 +101,7 @@ fn fills_then_converts_with_libreoffice() {
         files,
         &vec![
             "document.docx".to_string(),
-            "profile/user/fonts/Brand.OTF".to_string()
+            "profile/user/fonts/fonts_Brand.OTF".to_string()
         ]
     );
 }
