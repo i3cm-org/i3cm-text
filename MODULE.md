@@ -76,7 +76,7 @@ with tags (`engine` `odt`).
 | `engine` | `typst`, `docx`, `odt` | The engine that fills the template |
 | `output` | `pdf`, `docx`, `odt` | Format of the result |
 | `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only |
-| `pdfStandard` | string, optional | PDF standard, passed to the worker as it is |
+| `pdfStandard` | string, optional | PDF standard, passed to the worker as it is. It must be one the job's worker can write, see the checks of `request` |
 | `locale` | string, optional | Locale for numbers, money and dates |
 | `dataRule` | string, optional | JSON: how the data are read, see [The data of a document](#the-data-of-a-document) |
 | `forType` | string, optional, indexed | The template is made for objects of this type; `request` and `startRun` refuse others. Empty means any type |
@@ -462,11 +462,16 @@ caller's identity before anything is written:
 8. The template's `engine` can write its `output`: `typst` writes `pdf`, `docx` writes
    `docx` or `pdf`, `odt` writes `odt` or `pdf`, and `odt` to `pdf` not with `pdfRoute`
    `worker`. Otherwise `tpl.bad_template`.
-9. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
-10. Every object can be read. Otherwise `tpl.not_found`.
-11. If the template has a `forType`, every object carries that type. Otherwise
+9. The template's `pdfStandard`, if set, can be written on its route. A job of the worker
+   `templates-office` (LibreOffice) takes `a-1b`, `a-2b`, `a-3b`. A job of the worker
+   `templates` takes those and `a-2u`, `a-2a`, `a-3u`, `a-3a`, `a-4`, `ua-1`. Otherwise
+   `tpl.bad_template`. A standard the worker cannot write would otherwise fail every job
+   later, at the drone.
+10. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
+11. Every object can be read. Otherwise `tpl.not_found`.
+12. If the template has a `forType`, every object carries that type. Otherwise
     `tpl.wrong_type`. An empty or blank `forType` means any type.
-12. The caller may create a `dms:Document` in the room of the first object. Otherwise
+13. The caller may create a `dms:Document` in the room of the first object. Otherwise
     `tpl.no_target_rights`.
 
 Both operations also choose the job's worker here. A template with `engine` `docx` or
@@ -483,7 +488,7 @@ other template gets `templates`.
 | `odt` | `pdf` | not set or `office` | `templates-office` |
 | `odt` | `pdf` | `worker` | refused: `tpl.bad_template` |
 
-Check 12 exists because of where the document goes. The document is filed in the room of
+Check 13 exists because of where the document goes. The document is filed in the room of
 the first object. It holds data read with the caller's rights, and everyone who reads that
 room can see it. So only someone who could file a document there may ask for one. A
 request without objects targets the module room `tpl`, with the same check.
@@ -822,8 +827,11 @@ written, or none of it.
 The order is valid only if the job still has the version the operation read
 (`expectVersions`). Two reports of the same job at the same time cannot both be written.
 
-Before writing, `store` checks the template hash again, as `jobInput` does. A template
-changed since the request gives `tpl.template_changed` and nothing is written.
+`store` checks the template hash again, as `jobInput` does. A template changed since the
+request gives `tpl.template_changed` and nothing is written. This check comes before the
+check of the media type, which reads the template's `output`: the file is judged against
+the template as it was requested, and for a changed template the answer is
+`tpl.template_changed`, whatever the media type.
 
 The caller must be able to read the job and must hold the right to create `tpl:Attempt`
 on it; otherwise the answer is 400 `tpl.not_a_renderer`. The module does not check the
@@ -958,7 +966,7 @@ and statuses and are not in this table.
 | `tpl.no_content` | 422 | The template has no file |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation of the rule is not in `dataOperations` of the tenant's `tpl:Settings` |
-| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, or `odt` to `pdf` is asked with `pdfRoute` `worker` |
+| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, `odt` to `pdf` is asked with `pdfRoute` `worker`, or its `pdfStandard` cannot be written on its route |
 | `tpl.result_too_large` | 422 | The file handed to `store` is larger than 16 MiB |
 | `tpl.data_too_large` | 422 | The data text is larger than 4 MiB |
 | `tpl.too_many_objects` | 422 | More than 50 objects for one document, or more than 100 at a followed end |

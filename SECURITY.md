@@ -76,8 +76,9 @@ listed under [ODT templates](#odt-templates).
 | Entry count limit (`Limits::max_entries`). | `read_archive` | `archive_limits` |
 | Decompression bombs. Each entry is read through a reader capped at `Limits::max_part_bytes` + 1, so the declared size is not trusted. The sum over all entries is capped by `Limits::max_total_bytes`. Error: `docx.too_large`. | `read_archive` | `zip_bomb_is_refused`, `archive_limits` |
 | Not an archive, or no `word/document.xml`: `docx.bad_archive`. | `read_archive` | `not_a_docx` |
+| No entry twice: `docx.bad_archive`. | `read_archive` | `duplicate_entries_are_refused` |
 | Entry names are plain relative paths. An entry whose name fails the asset name rule (`..`, a leading `/`, a backslash, …) is refused with `docx.bad_archive`. The filled archive is later unpacked by other programs, so no entry may point outside it. | `read_archive`, `check_asset_name` | `unsafe_entry_names_and_outside_links_are_refused` |
-| No outside links. A relationships part (`*.rels`) with a relationship of `TargetMode="External"` that is not a hyperlink is refused with `docx.external_link`. An office program that converts the document would otherwise fetch the target. The check ignores case and white space inside the attributes. A relationships part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `external_target` | `unsafe_entry_names_and_outside_links_are_refused` |
+| Only text, pictures and fonts, and no reference outside the package. See [What a template package may hold and refer to](#what-a-template-package-may-hold-and-refer-to). | `read_archive`, `allowed_entry`, `docx_outside` | see there |
 | No file system writes. Entries are read into memory and never extracted, so entry names cannot escape a directory. | `read_archive`, `fill` | n/a |
 | No DTDs. A part with a `<!DOCTYPE …>` is refused with `docx.bad_xml`. This rules out external entities (XXE) and entity expansion. Only the five predefined entities and numeric character references are resolved; any other entity is refused. | `parse_xml`, `resolve_entity` | `dtd_and_entities_are_refused` |
 | Strict nesting. An end tag that does not match its start tag is refused with `docx.bad_xml`. | `parse_xml` | `mismatched_end_tags_are_refused` |
@@ -85,6 +86,57 @@ listed under [ODT templates](#odt-templates).
 | Only valid XML characters. A character reference to a character XML 1.0 does not allow (`&#0;`) is refused with `docx.bad_xml`. | `resolve_entity`, `is_xml_char` | `invalid_xml_characters_are_dropped_or_refused` |
 | At most 64 template parts (document, headers, footers, footnotes, endnotes) per template, counted whether or not they carry tags (`docx.too_large`). Each part is rendered with its own fuel, so this bounds the total work. | `check_part_count` (`MAX_TEMPLATE_PARTS`) | `too_many_template_parts` |
 | Only known parts are treated as templates: `word/document.xml`, `word/headerN.xml`, `word/footerN.xml`, `word/footnotes.xml`, `word/endnotes.xml`. Other entries are copied byte for byte. | `is_template_part` | `untouched_parts_stay_byte_equal` |
+
+### What a template package may hold and refer to
+
+A filled DOCX or ODT is later opened by an office program, in the worker
+`templates-office` by LibreOffice. That program must not be led to read or fetch anything
+outside the document. The engine therefore refuses a template that could do so, before it
+fills anything. The rules are allow-lists: what is not named is refused. They apply to
+`fill` and `check`, for every entry of the archive, not only for the parts with tags.
+
+These checks are static: they read the template and do not watch what an office program
+does with it. They were reviewed several times, and each review found further ways to
+refer outside; the lists below are the result. They are not a proof that none is left. The
+deployment therefore has a duty of its own: the converting office program should run
+without network access and with only its working directory writable. See
+[What the host must add](#what-the-host-must-add).
+
+Entries of the package (both formats), enforced in `read_archive` and `allowed_entry`:
+
+| Rule | Error | Test |
+|---|---|---|
+| An entry may be XML (`.xml`, `.rels`, `.rdf`), a picture (`.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.emf`, `.wmf`) or a font (`.odttf`, `.ttf`, `.otf`), by its extension in any case. In ODT also `mimetype`, `layout-cache` and everything under `ObjectReplacements/`. Everything else is refused: SVG pictures, macros, embedded documents, OLE objects. | `docx.bad_archive` | `third_round_of_outside_checks`, `third_round_of_odf_checks` |
+| No entry may occur twice. | `docx.bad_archive` | `duplicate_entries_are_refused` |
+| Entry names are plain relative paths (the asset name rule: no `..`, no leading `/`, no backslash). | `docx.bad_archive` | `unsafe_entry_names_and_outside_links_are_refused` |
+| ODT: the entry `mimetype` must be exactly `application/vnd.oasis.opendocument.text`. Spreadsheets, presentations and other OpenDocument types are no templates. | `docx.bad_archive` | `only_text_documents_are_odt_templates` |
+
+DOCX, enforced in `docx_outside`, `resolve_target` and `walk_docx`. All of these give
+`docx.external_link`; the description names the part.
+
+| Rule | Test |
+|---|---|
+| Every relationship that is not external must stay in the package. Its target is resolved against the folder of its part; a target with a scheme (`:`), a backslash or a `%`, an empty target, or one that climbs above the root is refused. | `third_round_of_outside_checks` |
+| The main document named in `_rels/.rels` must be `word/document.xml`. | `third_round_of_outside_checks` |
+| An external relationship (`TargetMode="External"`, any case) is allowed only with the hyperlink type. Attributes are parsed, with entities decoded, not matched as text. | `unsafe_entry_names_and_outside_links_are_refused`, `relationship_check_reads_attributes_properly` |
+| The id of an external hyperlink relationship may be used only by hyperlink elements (`hyperlink`, `hlinkClick`, `hlinkHover`) of the part it belongs to. If any other element carries the id, for example a picture, the template is refused. | `outside_hyperlinks_only_on_hyperlinks` |
+| No part may contain the elements `altChunk`, `attachedTemplate`, `subDoc` or `mailMerge`. | `fetching_fields_split_over_runs_and_in_any_part` |
+| Outside hyperlink elements, an attribute named `src`, `href`, `url` or `link` (any prefix) may not hold an address: a value with `:`, `//` or a backslash. This covers VML. | `third_round_of_outside_checks` |
+| No field of the types `INCLUDEPICTURE`, `INCLUDETEXT`, `INCLUDE`, `LINK`, `DDE`, `DDEAUTO`, `IMPORT`. The type is the first word of the field's instruction. The instruction is gathered from all text between the field's `begin` and `separate`, whatever element holds it and however it is split over runs; from the attribute `instr` of `fldSimple`; and from an instruction element that stands outside any field. Nested fields are followed. Other fields, such as `HYPERLINK`, are allowed. | `fields_that_fetch_files_are_refused`, `fetching_fields_split_over_runs_and_in_any_part`, `third_round_of_outside_checks` |
+| A relationships part or another XML part that is not UTF-8 or not well-formed is refused the same way. A template part that does not parse is reported as `docx.bad_xml`. | n/a |
+
+The element and attribute rules hold in every `.xml` and `.rdf` entry: comments, settings,
+headers and all others.
+
+ODT, enforced in `odt_external_link`. All of these give `docx.external_link`.
+
+| Rule | Test |
+|---|---|
+| In every `.xml` and `.rdf` entry, an attribute with the local name `href`, `image-data`, `target-location`, `datasource`, `data-source`, `src`, `url` or `database-name` (any prefix, entities decoded) must name an existing entry of the package under `Pictures/`, under `ObjectReplacements/` or an embedded object `Object N`. A leading `./` is allowed. The value may not contain `%`, `?`, `#`, `:`, `&` or a backslash, and must be a plain relative path. | `outside_links_are_refused_hyperlinks_allowed`, `outside_links_by_traversal_and_in_other_parts`, `odf_exemptions_follow_the_namespace_and_more_link_attributes_count` |
+| Elements of dynamic data exchange are refused: `dde-source`, `dde-link`, `dde-connection-decl`, `dde-connection`. | `third_round_of_odf_checks` |
+| Hyperlinks are exempt: `a` in the text namespace and `a` in the drawing namespace (`text:a`, `draw:a`). They are told by namespace, not by prefix, so a prefix bound to another namespace gives no exemption. | `odf_exemptions_follow_the_namespace_and_more_link_attributes_count`, `third_round_of_odf_checks` |
+| `meta:template`, the note of the template a document was made from, is allowed only in a `meta.xml` (of the document or of an embedded object). When filling, it is removed from every `meta.xml`, told by namespace: it points into someone's file system and has no place in a generated document. | `the_template_note_is_removed_from_meta`, `third_round_of_odf_checks` |
+| A part that is not UTF-8 or not well-formed is refused the same way. | n/a |
 
 ### The tag language
 
@@ -125,7 +177,7 @@ and `locale`.
 |---|---|---|
 | Only `content.xml` and `styles.xml` are treated as templates. Other entries are copied unchanged. An archive without `content.xml` is `docx.bad_archive`. | `is_template_part`, `read_archive` | `not_an_odt`, `header_in_styles_and_conditions` |
 | Tags are evaluated only in the text of `text:p`, `text:h`, `text:span` and `text:a`. Attributes pass through literally, and values are escaped as in DOCX. | `to_template`, `write_value` | `values_and_tags_outside_text_stay_literal`, `placeholders_split_spans_escaping_and_spaces` |
-| No outside links. In `content.xml` and `styles.xml`, an `xlink:href` on any element other than `text:a` is refused with `docx.external_link` if its target contains `:`, starts with `/` or starts with `..`. This covers linked images, objects and sections. Hyperlinks (`text:a`) may point outside. A part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `odt_external_link` | `outside_links_are_refused_hyperlinks_allowed` |
+| Only text, pictures and fonts, the `mimetype` of a text document, and no reference outside the package. See [What a template package may hold and refer to](#what-a-template-package-may-hold-and-refer-to). | `read_archive`, `allowed_entry`, `odt_external_link`, `strip_meta_template` | see there |
 | Only `image()` emits markup: an inline `draw:frame` built from numbers and a generated file name under `Pictures/`. The manifest is edited as XML. | `odt_image_markup`, `add_manifest` | `images_go_to_pictures_and_the_manifest` |
 | The `mimetype` entry stays first and uncompressed. | `fill_with` | `images_go_to_pictures_and_the_manifest` |
 
@@ -157,8 +209,7 @@ conversion has no limits of its own beyond those applied by `fill` before it.
 - Engine and output must fit; an unknown engine or a combination that does not fit is
   `worker.bad_task`. Test: `engine_and_output_must_fit` (a combination that does not fit;
   an unknown engine is untested). Typst and DOCX run end to end in
-  `typst_and_docx_jobs_run`. The worker also fills ODT to ODT; that path has no test in
-  `worker/tests/task.rs`.
+  `typst_and_docx_jobs_run`. The worker also fills ODT to ODT; test: `odt_jobs_run`.
 - For DOCX to PDF the task may only ask for the standard `a-2b` or none; anything else is
   `worker.bad_task` instead of a silently different standard.
 - Fonts for DOCX to PDF are selected with the same rule as in the Typst engine
@@ -183,18 +234,19 @@ against a fake tool host; no test in this repository runs LibreOffice.
   limits as in the worker `templates`. Everything in the section on the DOCX engine
   applies before LibreOffice sees a byte. A template error ends the job without a tool call. Test:
   `failures_are_reported`.
-- Outside links are refused in the template (`docx.external_link`, see above, for DOCX
-  and for ODT), so the document handed to LibreOffice has no link the checks know of that
-  would make it fetch a file or a URL. Hyperlinks remain; they are link targets in the
-  text, not content to load.
+- The template has passed the package rules (see
+  [What a template package may hold and refer to](#what-a-template-package-may-hold-and-refer-to)):
+  it holds only text, pictures and fonts and refers to nothing outside itself, as far as
+  the static checks can tell. Hyperlinks remain; they are link targets in the text, not
+  content to load.
 - The command line is fixed. It is built from constants and from the PDF version number
   (0 to 3). No value from the template or the data becomes an argument. The file names in
   the working directory are fixed too: `document.docx` or `document.odt`, and
   `out/document.pdf`. Tests: `fills_then_converts_with_libreoffice`,
   `plain_pdf_without_standard`.
-- Font assets are placed as `profile/user/fonts/<asset path with / replaced by _>`. The
-  file name therefore contains no `/`, so the path has no further directory part. The
-  worker does not check the name beyond that.
+- Font assets are placed as `profile/user/fonts/<n>-<last segment of the asset name>`,
+  where `<n>` counts the font assets from 0. The file name therefore contains no `/`, and
+  no two fonts share a file name. The worker does not check the name beyond that.
 - LibreOffice gets its own profile inside the working directory of the tool run
   (`-env:UserInstallation=file://{cwd}/profile`), and runs with `--headless --norestore`.
 - One conversion has a time limit of 120 seconds (`TIMEOUT_S`), passed to the host with
@@ -230,9 +282,12 @@ host must:
    privileged context.
 
 For the worker `templates-office` the host also provides the runner and the container in
-which LibreOffice runs. This repository does not configure them. What the container may
-reach, how much memory and time it gets beyond the worker's 120 seconds, and whether its
-working directory is fresh for every run are the host's to decide and to enforce.
+which LibreOffice runs. This repository does not configure them. The deployment must:
+
+8. **Run the office program without network access.** The checks on templates are static.
+   A container that cannot reach anything makes a missed reference harmless.
+9. **Make only the working directory of the run writable**, and give each run a fresh one.
+10. **Limit its memory and time** beyond the worker's 120 seconds.
 
 When the library is used natively, without WebAssembly, items 1 and 2 need a separate
 process with operating-system limits. Do not run untrusted Typst templates in a
@@ -256,11 +311,13 @@ long-lived native process without them.
   contains. Scan or restrict templates on upload if recipients must be protected.
 - **LibreOffice.** The worker `templates-office` hands a tenant's filled DOCX to
   LibreOffice. The engine copies every part it does not treat as a template unchanged, so
-  LibreOffice parses tenant content: embedded objects, images, fonts. A bug there is
-  contained by the container the host runs it in, not by this crate or by the WebAssembly
-  sandbox. The check for outside links looks at relationships parts in DOCX, and at
-  `xlink:href` in `content.xml` and `styles.xml` in ODT. Other ways a document can refer
-  to outside content are not checked.
+  LibreOffice parses tenant content: XML parts, pictures, fonts. A bug there is contained
+  by the container the host runs it in, not by this crate or by the WebAssembly sandbox.
+- **Static checks on references.** The package rules are allow-lists, checked on the
+  template before filling, and were reviewed several times. They cannot prove that an
+  office program has no further way to reach outside a document. Entries are admitted by
+  their extension, not by their content. Run the office program without network and with
+  only its working directory writable.
 - **Fonts for LibreOffice.** That LibreOffice finds fonts under `profile/user/fonts/` is
   expected, not tested.
 - **`office2pdf`.** The DOCX-to-PDF path is a third-party converter with no limits of its

@@ -972,3 +972,27 @@ fn a_changed_template_wins_over_a_wrong_media_type() {
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.template_changed");
 }
+
+#[test]
+fn docx_to_pdf_in_the_worker_writes_only_a_2b() {
+    let mut t = template("active", None);
+    for (k, v) in [
+        ("engine", "docx"),
+        ("pdfRoute", "worker"),
+        ("pdfStandard", "a-3b"),
+    ] {
+        t["parts"][0]["attributes"][k] = json!(v);
+    }
+    assert_eq!(
+        err_id(
+            &request(
+                &caller().with("T", t),
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_template"
+    );
+}

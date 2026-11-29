@@ -908,8 +908,11 @@ pub(crate) fn read_archive(
         ));
     }
     let bad = |e: zip::result::ZipError| {
-        Error::new("docx.bad_archive", format!("not a DOCX archive: {e}"))
-            .hint("Save the template as Word document (.docx).")
+        Error::new(
+            "docx.bad_archive",
+            format!("not an office document archive: {e}"),
+        )
+        .hint("Save the template as Word document (.docx) or OpenDocument text (.odt).")
     };
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
     if archive.len() > limits.max_entries {
@@ -970,12 +973,12 @@ pub(crate) fn read_archive(
             )
             .hint("Save the template again in Word or LibreOffice."));
         }
-        // A relationship to an outside target would make an office program fetch it when the
-        // document is converted; only hyperlinks may point outside.
         if !allowed_entry(d, name) {
             return Err(Error::new("docx.bad_archive", format!("{name}: not a part a template may hold"))
                 .hint("Templates may contain text, pictures (PNG, JPEG, GIF, BMP, TIFF, EMF, WMF) and fonts; remove embedded objects, SVG pictures and macros."));
         }
+        // A link to anything outside the package would make the office program that converts the
+        // document fetch or read it; only hyperlinks may point outside.
         if d.odt
             && (name.ends_with(".xml") || name.ends_with(".rdf"))
             && odt_external_link(

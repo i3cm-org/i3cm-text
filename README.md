@@ -385,8 +385,8 @@ errors quote the tag in which they occurred.
 
 | Error id | Cause |
 |---|---|
-| `docx.bad_archive` | Not a ZIP archive, `word/document.xml` is missing, or an entry has a name that is not a plain relative path |
-| `docx.external_link` | A relationships part refers to a target outside the document (`TargetMode="External"`) that is not a hyperlink |
+| `docx.bad_archive` | Not a ZIP archive; `word/document.xml` is missing; an entry occurs twice, has a name that is not a plain relative path, or is not text, a picture or a font |
+| `docx.external_link` | The template refers to something outside the package; see [What a template may contain](#what-a-template-may-contain) |
 | `docx.too_large` | Template, an entry, the entry count, the unpacked total, the number of template parts, a filled part or the filled total exceeds a limit |
 | `docx.bad_xml` | A part is not well-formed UTF-8 XML, contains a DTD, an unknown entity or a reference to a character XML does not allow, or nests elements deeper than 256; or a relationship id needed for an image is already taken |
 | `docx.unclosed_tag` | A tag does not close in its paragraph |
@@ -394,6 +394,54 @@ errors quote the tag in which they occurred.
 | `docx.broken_structure` | The filled part is not well-formed: a block spans structural boundaries |
 | `docx.write_failed` | Writing the output archive failed |
 | `docx.pdf_failed` | `docx::to_pdf` failed |
+
+### What a template may contain
+
+A filled document is later opened by an office program. A template must not lead that
+program to read or fetch anything else. So the engine checks the whole package before it
+fills, for DOCX and for ODT. The rules are allow-lists.
+
+The package may hold:
+
+- XML parts (`.xml`, `.rels`, `.rdf`);
+- pictures: `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.emf`, `.wmf`;
+- fonts: `.odttf`, `.ttf`, `.otf`;
+- in ODT also `mimetype`, `layout-cache` and the entries under `ObjectReplacements/`.
+
+Everything else is `docx.bad_archive`: SVG pictures, macros, embedded documents and OLE
+objects. So is an entry that occurs twice, and an ODT whose `mimetype` is not that of a
+text document.
+
+A DOCX template is refused with `docx.external_link` if
+
+- a relationship that is not external points out of the package. The target is resolved
+  against the folder of its part and may have no scheme, backslash or `%`;
+- the main document is not `word/document.xml`;
+- an external relationship is not of the hyperlink type, or its id is used by an element
+  other than a hyperlink (`hyperlink`, `hlinkClick`, `hlinkHover`);
+- any part contains `altChunk`, `attachedTemplate`, `subDoc` or `mailMerge`;
+- an attribute `src`, `href`, `url` or `link` outside a hyperlink holds an address (a value
+  with `:`, `//` or a backslash);
+- it has a field of the type `INCLUDEPICTURE`, `INCLUDETEXT`, `INCLUDE`, `LINK`, `DDE`,
+  `DDEAUTO` or `IMPORT`. The type is the first word of the field's instruction, wherever
+  the instruction is written and however it is split.
+
+An ODT template is refused with `docx.external_link` if
+
+- a link attribute (`href`, `image-data`, `target-location`, `datasource`, `data-source`,
+  `src`, `url`, `database-name`, with any prefix) does not name an existing entry under
+  `Pictures/`, `ObjectReplacements/` or an embedded object `Object N`. A leading `./` is
+  allowed; `%`, `?`, `#`, `:`, `&` and backslashes are not;
+- it has an element of dynamic data exchange (DDE);
+- it has `meta:template` outside a `meta.xml`.
+
+Hyperlinks may point anywhere: external hyperlink relationships in DOCX, `text:a` and
+`draw:a` in ODT. In ODT, `meta:template` in a `meta.xml` is accepted and removed from the
+filled document.
+
+In practice: embed pictures instead of linking them, save vector pictures as EMF or as
+PNG, and remove fields that include files, an attached document template, mail merge
+settings and embedded objects. [SECURITY.md](SECURITY.md) has the rules in full.
 
 ### ODT templates
 
@@ -411,11 +459,11 @@ functions do for Word documents. The tag language is the same: `{{ … }}`, `{% 
 - `image()` writes an inline `draw:frame`, anchored as a character, with its size in
   millimetres. The file goes to `Pictures/` and is listed in `META-INF/manifest.xml`.
 - In the output, the entry `mimetype` stays first and uncompressed, as the format asks.
-- A link to a file outside the package is refused with `docx.external_link`. That is any
-  `xlink:href` on an element other than `text:a` whose target has a scheme, is an
-  absolute path or starts with `..`. This covers linked images, objects and sections.
-  Hyperlinks (`text:a`) are allowed.
-- An archive without `content.xml` is `docx.bad_archive`.
+- What the package may hold and refer to is described in
+  [What a template may contain](#what-a-template-may-contain).
+- An archive without `content.xml`, or with another `mimetype` than that of an
+  OpenDocument text, is `docx.bad_archive`.
+- `meta:template` is removed from every `meta.xml`.
 
 The errors share the ids of the DOCX engine (`docx.…`), also for ODT files. The limits are
 the same.
@@ -655,9 +703,9 @@ the last argument is `document.odt`; everything else is the same.
 ### Fonts
 
 Assets with a font name (`.otf`, `.ttf`, `.ttc`, `.otc`, any case) are also placed in the
-working directory, as `profile/user/fonts/<file name>`. The file name is the whole asset
-path with every `/` replaced by `_`: `fonts/Brand.otf` becomes `fonts_Brand.otf`. So two
-fonts of the same name in different folders do not clash. This is where LibreOffice is
+working directory, as `profile/user/fonts/<n>-<file name>`. `<n>` counts the font assets
+from 0 and the file name is the last segment of the asset name: `fonts/Brand.otf` as the
+first font becomes `0-Brand.otf`. So no two fonts share a file name. This is where LibreOffice is
 expected to find user fonts of a profile. It is untested: no test checks that LibreOffice
 uses a font placed there.
 
@@ -774,8 +822,10 @@ one input; `template=…` is the template.
   Word. Check the result for each template.
 - The worker `templates-office` cannot run as a preview, and its placement of font assets
   for LibreOffice is untested.
-- A DOCX template that links an image or another file from outside instead of embedding
-  it is refused (`docx.external_link`). Hyperlinks are allowed.
+- A DOCX or ODT template may hold only text, pictures and fonts and may refer to nothing
+  outside itself. SVG pictures, macros, embedded documents and OLE objects are refused
+  (`docx.bad_archive`), and so are linked pictures and fields that include files
+  (`docx.external_link`). Hyperlinks are allowed.
 - No Factur-X / ZUGFeRD embedding. PDF/A-3 output is available, but the engine does not
   attach an invoice XML.
 - No `{%tc %}` (table columns) or `{%r %}` (runs) tags as in docxtpl, and no Jinja

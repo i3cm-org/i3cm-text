@@ -155,6 +155,9 @@ pub(crate) fn usable_template(
     let standard = attr(&view, TEMPLATE, "pdfStandard").unwrap_or("");
     let standards: &[&str] = if worker == crate::WORKER_OFFICE {
         &["", "a-1b", "a-2b", "a-3b"]
+    } else if engine == "docx" && output == "pdf" {
+        // the built-in DOCX converter of the worker `templates` writes PDF/A-2b only
+        &["", "a-2b"]
     } else {
         &[
             "", "a-1b", "a-2b", "a-2u", "a-2a", "a-3b", "a-3u", "a-3a", "a-4", "ua-1",
