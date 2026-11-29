@@ -755,3 +755,51 @@ fn options_win_over_data_for_today_and_locale() {
     // `data` is always the whole data, so the data key `data` is `data.data`.
     assert_eq!(t.trim(), "2026-11-29 gestern eigen");
 }
+
+#[test]
+fn archive_limits() {
+    let small = |f: fn(&mut Limits)| {
+        let mut l = Limits::default();
+        f(&mut l);
+        Options { limits: l, ..opts() }
+    };
+    let d = doc(vec![pt("x")]);
+    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_template_bytes = 100)).unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_entries = 2)).unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_total_bytes = 500)).unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+}
+
+#[test]
+fn too_many_template_parts() {
+    let mut entries: Vec<(String, Vec<u8>)> = vec![("word/document.xml".into(), b"<w:document xmlns:w=\"w\"/>".to_vec())];
+    for i in 1..=64 {
+        entries.push((format!("word/header{i}.xml"), b"<w:hdr xmlns:w=\"w\"/>".to_vec()));
+    }
+    let refs: Vec<(&str, Vec<u8>)> = entries.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    let d = zip_with(&refs);
+    let e = fill(&d, &json!({}), &Assets::new(), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+    assert!(e.description.contains("at most 64"), "{}", e.description);
+}
+
+#[test]
+fn taken_relationship_id_is_refused() {
+    let doc_xml = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>{{ image(\"logo.png\") }}</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let rels = b"<Relationships xmlns=\"r\"><Relationship Id=\"rIdI3cm1\" Type=\"x\" Target=\"y\"/></Relationships>".to_vec();
+    let types = b"<Types xmlns=\"t\"></Types>".to_vec();
+    let d = zip_with(&[("[Content_Types].xml", types), ("word/document.xml", doc_xml), ("word/_rels/document.xml.rels", rels)]);
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    let e = fill(&d, &json!({}), &assets, &opts()).unwrap_err();
+    assert!(e.description.contains("already used"), "{}", e.description);
+}
+
+#[test]
+fn recursion_limit() {
+    let t = "{% macro f(n) %}{{ f(n + 1) }}{% endmacro %}{{ f(0) }}";
+    let e = fill(&doc(vec![pt(t)]), &json!({}), &Assets::new(), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.render_failed");
+}
