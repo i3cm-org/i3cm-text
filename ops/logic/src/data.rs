@@ -1,0 +1,206 @@
+//! The data rule of a template: how the data of a document are read. JSON in `dataRule`:
+//!
+//! * absent or `{}`: the object's readable attributes, all parts merged, plus `id`;
+//! * `{"follow": {"customer": "customer", "items": "items[]"}}`: as above, and for each key the
+//!   objects at a reference end, read the same way; `end[]` gives a list, a plain end the first
+//!   object (or null);
+//! * `{"op": "ns:op", "params": {...}}`: an operation of another module computes the data (for
+//!   invoices, where amounts must match the e-invoice); `"$id"` in the parameters stands for the
+//!   object, `"$ids"` for all objects of the job.
+//!
+//! Everything is read with the rights of the person asking: what they cannot read is not in the
+//! data. Several objects without an operation give `{"items": [...]}`.
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::view::{merged, refs, truncated};
+use crate::{Host, MAX_DATA_BYTES, error};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rule {
+    Object { follow: Vec<(String, String, bool)> },
+    Op { op: String, params: Value },
+}
+
+fn bad_rule(detail: &str) -> String {
+    error(
+        "tpl.bad_data_rule",
+        "the template's data rule is not valid",
+        json!({ "detail": detail, "hint": "fix dataRule of the template: {}, {\"follow\": {...}} or {\"op\": \"ns:op\"}" }),
+    )
+}
+
+pub fn parse_rule(text: Option<&str>) -> Result<Rule, String> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(Rule::Object { follow: vec![] });
+    };
+    let v: Value = serde_json::from_str(text).map_err(|e| bad_rule(&e.to_string()))?;
+    let o = v.as_object().ok_or_else(|| bad_rule("not a JSON object"))?;
+    if let Some(op) = o.get("op") {
+        let op = op
+            .as_str()
+            .filter(|s| s.contains(':'))
+            .ok_or_else(|| bad_rule("op must name ns:operation"))?;
+        let params = o.get("params").cloned().unwrap_or(json!({}));
+        if !params.is_object() {
+            return Err(bad_rule("params must be an object"));
+        }
+        return Ok(Rule::Op {
+            op: op.to_string(),
+            params,
+        });
+    }
+    let mut follow = vec![];
+    if let Some(f) = o.get("follow") {
+        let f = f
+            .as_object()
+            .ok_or_else(|| bad_rule("follow must be an object"))?;
+        for (key, end) in f {
+            let end = end
+                .as_str()
+                .ok_or_else(|| bad_rule("each follow entry names a reference end"))?;
+            let (end, many) = match end.strip_suffix("[]") {
+                Some(e) => (e, true),
+                None => (end, false),
+            };
+            if end.is_empty() || key.is_empty() {
+                return Err(bad_rule("empty key or end in follow"));
+            }
+            follow.push((key.clone(), end.to_string(), many));
+        }
+    }
+    if o.keys().any(|k| k != "follow") {
+        return Err(bad_rule("unknown key; use follow or op"));
+    }
+    Ok(Rule::Object { follow })
+}
+
+/// An object as data: `id` and its merged attributes.
+fn flat(view: &Value) -> Map<String, Value> {
+    let mut m = merged(view);
+    if let Some(id) = view.get("id") {
+        m.insert("id".into(), id.clone());
+    }
+    m
+}
+
+fn object_data(
+    host: &dyn Host,
+    id: &str,
+    follow: &[(String, String, bool)],
+) -> Result<Value, String> {
+    let view = host.get(id)?;
+    let mut m = flat(&view);
+    for (key, end, many) in follow {
+        if truncated(&view, end) {
+            return Err(error(
+                "tpl.too_many_objects",
+                "a reference end holds more objects than a document takes",
+                json!({ "end": end, "max": 100, "hint": "use an operation as data rule for long lists" }),
+            ));
+        }
+        let ids = refs(&view, end);
+        let mut items = vec![];
+        for rid in &ids {
+            // what the caller cannot read is left out, as in every listing
+            if let Ok(v) = host.get(rid) {
+                items.push(Value::Object(flat(&v)));
+            }
+        }
+        let value = if *many {
+            Value::Array(items)
+        } else {
+            items.into_iter().next().unwrap_or(Value::Null)
+        };
+        m.insert(key.clone(), value);
+    }
+    Ok(Value::Object(m))
+}
+
+fn substitute(v: &Value, ids: &[String]) -> Value {
+    match v {
+        Value::String(s) if s == "$id" => ids.first().map_or(Value::Null, |i| json!(i)),
+        Value::String(s) if s == "$ids" => json!(ids),
+        Value::Array(a) => Value::Array(a.iter().map(|x| substitute(x, ids)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), substitute(x, ids)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The data of a job about `ids`, read in the caller's identity.
+pub fn read(host: &dyn Host, rule: &Rule, ids: &[String]) -> Result<Value, String> {
+    let data = match rule {
+        Rule::Op { op, params } => host.call(op, &substitute(params, ids))?,
+        Rule::Object { follow } => match ids {
+            [] => json!({}),
+            [one] => object_data(host, one, follow)?,
+            many => {
+                let items = many
+                    .iter()
+                    .map(|id| object_data(host, id, follow))
+                    .collect::<Result<Vec<_>, _>>()?;
+                json!({ "items": items })
+            }
+        },
+    };
+    if !data.is_object() {
+        return Err(error(
+            "tpl.bad_data_rule",
+            "the data of a document must be a JSON object",
+            json!({ "hint": "let the data operation answer a JSON object" }),
+        ));
+    }
+    Ok(data)
+}
+
+/// The data as stored with the job (keys sorted, so equal data give equal text) and its hash.
+pub fn serialize(data: &Value) -> Result<(String, String), String> {
+    let text = data.to_string();
+    if text.len() > MAX_DATA_BYTES {
+        return Err(error(
+            "tpl.data_too_large",
+            "the data of the document are too large",
+            json!({ "bytes": text.len(), "max": MAX_DATA_BYTES, "hint": "narrow the data rule" }),
+        ));
+    }
+    let hash = Sha256::digest(text.as_bytes());
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    Ok((text, format!("sha256:{hex}")))
+}
+
+/// Fills `{name}` in a title pattern from top-level fields of the data; unknown names stay empty.
+pub fn title(pattern: &str, data: &Value) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('}') {
+            Some(end) => {
+                let key = after[..end].trim();
+                match data.get(key) {
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(Value::Number(n)) => out.push_str(&n.to_string()),
+                    _ => {}
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
+}

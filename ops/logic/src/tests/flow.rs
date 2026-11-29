@@ -1,0 +1,402 @@
+use serde_json::{Value, json};
+
+use super::fake::{Fake, invoice, job, template};
+use crate::data::{Rule, parse_rule, title};
+use crate::{fail, job_input, request, start_run, store};
+
+const NOW: &str = "2026-11-29T10:00:00Z";
+
+fn err_id(e: &str) -> String {
+    serde_json::from_str::<Value>(e).unwrap()["error_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn caller() -> Fake {
+    Fake::default()
+        .me("U")
+        .with("T", template("active", Some(r#"{"follow": {"customer": "customer", "items": "items[]"}}"#)))
+        .with("I", invoice())
+        .with("C", json!({ "id": "C", "parts": [{ "type": "base:Company", "attributes": { "name": "Beispiel AG" } }] }))
+        .with("L1", json!({ "id": "L1", "parts": [{ "type": "sales:Line", "attributes": { "text": "A" } }] }))
+        .with("L2", json!({ "id": "L2", "parts": [{ "type": "sales:Line", "attributes": { "text": "B" } }] }))
+        // L3 is not readable by the caller
+        .may("I", "create@dms:Document")
+}
+
+fn system() -> Fake {
+    let mut s = Fake::default()
+        .me("SYS")
+        .creating(json!({ "job": "J", "doc": "D", "run": "RUN", "job0": "J0", "job1": "J1" }));
+    s.rooms = json!({ "tpl": "R_TPL" });
+    s
+}
+
+#[test]
+fn request_reads_data_with_the_callers_rights() {
+    let (c, s) = (caller(), system());
+    let r = request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap();
+    assert_eq!(r["job"], "J");
+    assert_eq!(r["title"], "Rechnung R-1");
+    let ops = s.ops();
+    let create = &ops[0];
+    assert_eq!(create["op"], "create");
+    assert_eq!(create["room"], "tpl");
+    let values = &create["types"]["tpl:Job"];
+    assert_eq!(values["state"], "open");
+    assert_eq!(values["documentDate"], "2026-11-29");
+    assert_eq!(values["templateVersion"], 7);
+    assert_eq!(values["targetRoom"], "R_SALES");
+    assert!(values["dataHash"].as_str().unwrap().starts_with("sha256:"));
+    let text = ops.iter().find(|o| o["op"] == "text").unwrap();
+    let data: Value = serde_json::from_str(text["content"].as_str().unwrap()).unwrap();
+    assert_eq!(data["number"], "R-1", "first part wins");
+    assert_eq!(data["note"], "x");
+    assert_eq!(data["customer"]["name"], "Beispiel AG");
+    // L3 is left out: the caller cannot read it
+    assert_eq!(data["items"].as_array().unwrap().len(), 2);
+    let links: Vec<&Value> = ops.iter().filter(|o| o["op"] == "link").collect();
+    assert!(
+        links
+            .iter()
+            .any(|l| l["reference"] == "tpl:Job.requestedBy" && l["to"] == "U")
+    );
+    assert!(
+        links
+            .iter()
+            .any(|l| l["reference"] == "tpl:Job.subjects" && l["to"] == "I")
+    );
+}
+
+#[test]
+fn same_data_same_hash() {
+    let (c, s1, s2) = (caller(), system(), system());
+    let a = request(&c, &s1, &json!({ "template": "T", "object": "I" }), NOW).unwrap();
+    let b = request(
+        &c,
+        &s2,
+        &json!({ "template": "T", "object": "I" }),
+        "2026-12-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(a["dataHash"], b["dataHash"]);
+}
+
+#[test]
+fn request_checks_template_objects_and_target() {
+    let s = system();
+    // inactive template, caller may not write it
+    let c = caller().with("T", template("draft", None));
+    assert_eq!(
+        err_id(&request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap_err()),
+        "tpl.template_inactive"
+    );
+    // an author may use the draft
+    let c = caller()
+        .with("T", template("draft", None))
+        .may("T", "write");
+    assert!(request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).is_ok());
+    // unknown template, unreadable object
+    let c = caller();
+    assert_eq!(
+        err_id(&request(&c, &s, &json!({ "template": "X" }), NOW).unwrap_err()),
+        "tpl.not_found"
+    );
+    assert_eq!(
+        err_id(&request(&c, &s, &json!({ "template": "T", "object": "L3" }), NOW).unwrap_err()),
+        "tpl.not_found"
+    );
+    // no right to file a document where it would go
+    let mut c = caller();
+    c.may.clear();
+    assert_eq!(
+        err_id(&request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap_err()),
+        "tpl.no_target_rights"
+    );
+    // too many objects
+    let many: Vec<String> = (0..60).map(|i| format!("o{i}")).collect();
+    assert_eq!(
+        err_id(
+            &request(
+                &caller(),
+                &s,
+                &json!({ "template": "T", "objects": many }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.too_many_objects"
+    );
+}
+
+#[test]
+fn data_rule_with_operation() {
+    let mut c = caller().with(
+        "T",
+        template(
+            "active",
+            Some(r#"{"op": "sales:invoiceData", "params": {"invoice": "$id", "all": "$ids"}}"#),
+        ),
+    );
+    c.call_result = json!({ "number": "R-9", "gross": 10 });
+    let s = system();
+    let r = request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap();
+    assert_eq!(r["title"], "Rechnung R-9");
+    let calls = c.calls.borrow();
+    assert_eq!(calls[0].0, "sales:invoiceData");
+    assert_eq!(calls[0].1, json!({ "invoice": "I", "all": ["I"] }));
+}
+
+#[test]
+fn data_rules_are_checked() {
+    assert_eq!(parse_rule(None).unwrap(), Rule::Object { follow: vec![] });
+    for bad in [
+        "[]",
+        "{\"op\": \"x\"}",
+        "{\"follow\": {\"a\": 1}}",
+        "{\"what\": 1}",
+        "nope",
+    ] {
+        assert_eq!(
+            err_id(&parse_rule(Some(bad)).unwrap_err()),
+            "tpl.bad_data_rule",
+            "{bad}"
+        );
+    }
+    let mut c = caller().with("T", template("active", Some(r#"{"op": "x:y"}"#)));
+    c.call_result = json!([1, 2]);
+    assert_eq!(
+        err_id(
+            &request(
+                &c,
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_data_rule"
+    );
+}
+
+#[test]
+fn titles() {
+    let d = json!({ "number": "R-1", "n": 3, "o": {} });
+    assert_eq!(title("Rechnung {number}", &d), "Rechnung R-1");
+    assert_eq!(title("{n}. Mahnung {missing} {o}", &d), "3. Mahnung");
+    assert_eq!(title("offen {", &d), "offen {");
+}
+
+fn drone() -> Fake {
+    Fake::default()
+        .me("DRONE")
+        .with("J", job("open", 0, None))
+        .with("T", template("active", None))
+        .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
+        .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] }))
+        .text("J", "tpl:data", r#"{"number":"R-1"}"#)
+}
+
+#[test]
+fn job_input_is_stable_and_complete() {
+    let d = drone();
+    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    assert_eq!(a, job_input(&d, &json!({ "id": "J" })).unwrap());
+    assert_eq!(a["worker"], "templates");
+    assert_eq!(
+        a["task"],
+        json!({ "engine": "typst", "output": "pdf", "data": { "number": "R-1" }, "locale": "de-DE",
+        "today": "2026-11-29", "name": "Rechnung R-1", "pdfStandard": "a-3b" })
+    );
+    assert_eq!(
+        a["inputs"],
+        json!([{ "name": "template", "object": "T" }, { "name": "fonts/Brand.otf", "object": "A2" }, { "name": "logo.png", "object": "A1" }])
+    );
+    let d = drone().with("J", job("done", 0, None));
+    assert_eq!(
+        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
+        "tpl.job_closed"
+    );
+}
+
+fn sys_with_job(state: &str, run: Option<&str>) -> Fake {
+    let mut s = system()
+        .with("J", job(state, 0, run))
+        .with("T", template("active", None));
+    if state == "done" {
+        s.views.get_mut("J").unwrap()["references"]["result"] = json!(["D0"]);
+    }
+    s
+}
+
+#[test]
+fn store_files_the_document_and_is_idempotent() {
+    let mut d = drone();
+    d.uploads.insert("upl_d".into(), b"%PDF-1.7".to_vec());
+    let s = sys_with_job("open", None);
+    let r = store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf",
+        "toolVersion": "templates@0.1.0", "metrics": { "pages": 1 } }),
+    )
+    .unwrap();
+    assert_eq!(
+        r,
+        json!({ "job": "J", "document": "D", "metrics": { "pages": 1 } })
+    );
+    assert_eq!(s.put.borrow()[0], b"%PDF-1.7");
+    let ops = s.ops();
+    assert_eq!(ops[0]["room"], "R_SALES");
+    assert_eq!(
+        ops[0]["types"]["dms:Document"],
+        json!({ "title": "Rechnung R-1", "documentDate": "2026-11-29" })
+    );
+    assert_eq!(
+        ops[1],
+        json!({ "op": "content", "id": "doc", "mediaType": "application/pdf", "filename": "Rechnung R-1.pdf", "upload": "upl_sys_1" })
+    );
+    assert_eq!(
+        ops[2]["values"],
+        json!({ "templateVersion": 7, "dataHash": "sha256:ab", "engine": "templates@0.1.0" })
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["reference"] == "dms:Document.concerns" && o["to"] == "I")
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "update" && o["types"]["tpl:Job"]["state"] == "done")
+    );
+
+    // a second call for the done job answers the same document and writes nothing
+    let s = sys_with_job("done", None);
+    let r = store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" }),
+    )
+    .unwrap();
+    assert_eq!(r, json!({ "job": "J", "document": "D0" }));
+    assert!(s.ops().is_empty());
+    // failed job, wrong status
+    let s = sys_with_job("failed", None);
+    assert_eq!(
+        err_id(
+            &store(
+                &d,
+                &s,
+                &json!({ "id": "J", "upload": "upl_d", "mediaType": "application/pdf" })
+            )
+            .unwrap_err()
+        ),
+        "tpl.job_closed"
+    );
+    assert_eq!(
+        err_id(&store(&d, &s, &json!({ "id": "J", "status": "failed" })).unwrap_err()),
+        "tpl.bad_params"
+    );
+}
+
+#[test]
+fn fail_retries_until_the_third_attempt() {
+    let d = drone();
+    let s = sys_with_job("open", None);
+    let r = fail(&d, &s, &json!({ "id": "J", "status": "retry", "errorId": "worker.budget", "description": "too slow" })).unwrap();
+    assert_eq!(r, json!({ "job": "J", "state": "open", "attempts": 1 }));
+    let mut s = sys_with_job("open", None);
+    s.views.get_mut("J").unwrap()["parts"][0]["attributes"]["attempts"] = json!(2);
+    let r = fail(&d, &s, &json!({ "id": "J", "status": "retry", "errorId": "worker.budget", "description": "too slow" })).unwrap();
+    assert_eq!(r["state"], "failed");
+    let s = sys_with_job("open", None);
+    let r = fail(&d, &s, &json!({ "id": "J", "status": "failed", "errorId": "template.compile_failed", "description": "main.typ:3:1: unknown variable", "hint": "fix line 3" })).unwrap();
+    assert_eq!(r["state"], "failed");
+    let text = s.ops().into_iter().find(|o| o["op"] == "text").unwrap();
+    assert_eq!(
+        text["content"],
+        "template.compile_failed: main.typ:3:1: unknown variable\nfix line 3"
+    );
+    let s = sys_with_job("done", None);
+    assert_eq!(
+        err_id(
+            &fail(
+                &d,
+                &s,
+                &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" })
+            )
+            .unwrap_err()
+        ),
+        "tpl.job_closed"
+    );
+    assert_eq!(
+        err_id(
+            &fail(
+                &d,
+                &s,
+                &json!({ "id": "J", "status": "done", "errorId": "x", "description": "y" })
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_params"
+    );
+}
+
+#[test]
+fn runs_count_their_jobs() {
+    let mut d = drone();
+    d.uploads.insert("u".into(), b"x".to_vec());
+    let run = json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "total": 2, "done": 1, "failed": 0, "state": "open" } }] });
+    let s = sys_with_job("open", Some("RUN")).with("RUN", run);
+    store(
+        &d,
+        &s,
+        &json!({ "id": "J", "upload": "u", "mediaType": "application/pdf" }),
+    )
+    .unwrap();
+    let upd = s.ops().into_iter().find(|o| o["id"] == "RUN").unwrap();
+    assert_eq!(
+        upd["types"]["tpl:Run"],
+        json!({ "done": 2, "failed": 0, "state": "done" })
+    );
+}
+
+#[test]
+fn start_run_opens_one_job_per_readable_object() {
+    let mut c = caller().with("I2", json!({ "id": "I2", "room": "R_OTHER", "parts": [{ "type": "sales:Invoice", "attributes": { "number": "R-2" } }] }));
+    c.query_items = vec![json!({ "id": "I" }), json!({ "id": "I2" })];
+    // no right to file documents in I2's room: skipped
+    let s = system();
+    let r = start_run(
+        &c,
+        &s,
+        &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(r["run"], "RUN");
+    assert_eq!(r["jobs"], json!(["J0"]));
+    assert_eq!(
+        r["skipped"],
+        json!([{ "object": "I2", "errorId": "tpl.no_target_rights" }])
+    );
+    let ops = s.ops();
+    assert_eq!(ops[0]["types"]["tpl:Run"]["filter"], "@sales:overdue");
+    assert!(
+        ops.iter()
+            .any(|o| o["reference"] == "tpl:Job.run" && o["from"] == "job0" && o["to"] == "run")
+    );
+    assert_eq!(ops.last().unwrap()["types"]["tpl:Run"]["total"], 1);
+    assert_eq!(
+        err_id(
+            &start_run(
+                &c,
+                &s,
+                &json!({ "template": "T", "type": "sales:Invoice" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_params"
+    );
+}

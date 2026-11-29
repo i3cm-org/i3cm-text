@@ -1,0 +1,306 @@
+//! `request {template, object?, objects?, title?} -> {job, title, dataHash}`
+//! `startRun {template, type, filter? | where?, after?, limit?, run?} -> {run, jobs, skipped, next}`
+//!
+//! Both read the data with the caller's rights, as the template's data rule says, and open jobs
+//! for the drone. Checked first, in the caller's identity:
+//!
+//! * the template can be read and is active (a draft only for those who may write it) and has
+//!   content;
+//! * every object can be read;
+//! * the caller may create a document where the result will go (the room of the first object):
+//!   the document holds data read with the caller's rights and becomes visible to whoever reads
+//!   that room, so only someone who could file it there may ask for it.
+//!
+//! The job is written by the module's carrier: it holds the data as text `data`, its hash, the
+//! template's version, the date of the document and the target room.
+
+use serde_json::{Value, json};
+
+use crate::data::{self, Rule};
+use crate::view::{attr, has_content, part, room, version};
+use crate::{
+    DOCUMENT, Host, JOB, LINK_JOB_REQUESTER, LINK_JOB_RUN, LINK_JOB_SUBJECTS, LINK_JOB_TEMPLATE,
+    LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, MODULE_ROOM, RUN, TEMPLATE, TEXT_DATA,
+    bad_param, created, error, id_list, module_room, opt_str, required,
+};
+
+/// A template as the caller sees it, checked for use.
+pub(crate) struct TemplateInfo {
+    pub id: String,
+    pub rule: Rule,
+    pub version: i64,
+    pub title_pattern: String,
+}
+
+pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInfo, String> {
+    let not_found = || {
+        error(
+            "tpl.not_found",
+            "no such template",
+            json!({ "template": id, "hint": "give the id of a template you may read" }),
+        )
+    };
+    let view = caller.get(id).map_err(|_| not_found())?;
+    if part(&view, TEMPLATE).is_none() {
+        return Err(not_found());
+    }
+    let status = attr(&view, TEMPLATE, "status").unwrap_or("draft");
+    if status != "active" && !caller.may(id, "write")? {
+        return Err(error(
+            "tpl.template_inactive",
+            "the template is not active",
+            json!({ "status": status, "hint": "ask an author to activate the template" }),
+        ));
+    }
+    if !has_content(&view) {
+        return Err(error(
+            "tpl.no_content",
+            "the template has no file",
+            json!({ "hint": "upload the template file (.typ or .docx) first" }),
+        ));
+    }
+    let rule = data::parse_rule(attr(&view, TEMPLATE, "dataRule"))?;
+    let name = attr(&view, TEMPLATE, "name").unwrap_or("Document");
+    Ok(TemplateInfo {
+        id: id.to_string(),
+        rule,
+        version: version(&view),
+        title_pattern: attr(&view, TEMPLATE, "titlePattern")
+            .unwrap_or(name)
+            .to_string(),
+    })
+}
+
+/// The room the document will go to, after checking that the caller could file it there.
+fn target_room(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Result<String, String> {
+    let Some(first) = ids.first() else {
+        let room = module_room(system)?;
+        if caller.may(&room, &format!("create@{DOCUMENT}"))? {
+            return Ok(room);
+        }
+        return Err(no_target());
+    };
+    let view = caller.get(first).map_err(|_| unreadable(first))?;
+    if !caller.may(first, &format!("create@{DOCUMENT}"))? {
+        return Err(no_target());
+    }
+    room(&view)
+        .map(String::from)
+        .ok_or_else(|| unreadable(first))
+}
+
+fn no_target() -> String {
+    error(
+        "tpl.no_target_rights",
+        "you may not file documents where this document would go",
+        json!({ "hint": "the document goes to the room of the first object; ask for the right to create documents there" }),
+    )
+}
+
+fn unreadable(id: &str) -> String {
+    error(
+        "tpl.not_found",
+        "an object of the job cannot be read",
+        json!({ "object": id, "hint": "name only objects you may read" }),
+    )
+}
+
+/// The operations that open one job (local name `local`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn job_ops(
+    local: &str,
+    template: &TemplateInfo,
+    ids: &[String],
+    data: &Value,
+    me: &str,
+    now: &str,
+    target: &str,
+    run: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let (text, hash) = data::serialize(data)?;
+    let title = data::title(&template.title_pattern, data);
+    let mut values = json!({
+        "state": "open",
+        "requestedAt": now,
+        "documentDate": &now[..10.min(now.len())],
+        "templateVersion": template.version,
+        "dataHash": hash,
+        "attempts": 0,
+        "targetRoom": target,
+    });
+    if !title.is_empty() {
+        values["title"] = json!(title);
+    }
+    let mut ops = vec![
+        json!({ "op": "create", "ref": local, "room": MODULE_ROOM, "types": { JOB: values } }),
+        json!({ "op": "link", "reference": LINK_JOB_TEMPLATE, "from": local, "to": template.id }),
+        json!({ "op": "link", "reference": LINK_JOB_REQUESTER, "from": local, "to": me }),
+        json!({ "op": "text", "id": local, "textType": TEXT_DATA, "content": text }),
+    ];
+    for id in ids {
+        ops.push(json!({ "op": "link", "reference": LINK_JOB_SUBJECTS, "from": local, "to": id }));
+    }
+    if let Some(run) = run {
+        ops.push(json!({ "op": "link", "reference": LINK_JOB_RUN, "from": local, "to": run }));
+    }
+    Ok(ops)
+}
+
+pub fn request(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+    now: &str,
+) -> Result<Value, String> {
+    let template = usable_template(
+        caller,
+        required(params, "template", "give the id of the template")?,
+    )?;
+    let mut ids = id_list(params, "objects", MAX_OBJECTS)?;
+    if let Some(one) = opt_str(params, "object")?
+        && !ids.iter().any(|i| i == one) {
+            ids.insert(0, one.to_string());
+        }
+    for id in &ids {
+        caller.get(id).map_err(|_| unreadable(id))?;
+    }
+    let target = target_room(caller, system, &ids)?;
+    let data = data::read(caller, &template.rule, &ids)?;
+    let mut ops = job_ops(
+        "job",
+        &template,
+        &ids,
+        &data,
+        &caller.me(),
+        now,
+        &target,
+        None,
+    )?;
+    if let Some(t) = opt_str(params, "title")?
+        && let Some(values) = ops[0].pointer_mut(&format!("/types/{JOB}")) {
+            values["title"] = json!(t.chars().take(200).collect::<String>());
+        }
+    let result = system.order(&Value::Array(ops.clone()))?;
+    let job = created(&result, "job")?;
+    let values = &ops[0]["types"][JOB];
+    Ok(json!({ "job": job, "title": values.get("title"), "dataHash": values["dataHash"] }))
+}
+
+pub fn start_run(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+    now: &str,
+) -> Result<Value, String> {
+    let template = usable_template(
+        caller,
+        required(params, "template", "give the id of the template")?,
+    )?;
+    let type_ = required(
+        params,
+        "type",
+        "give the type of the objects, e.g. sales:Invoice",
+    )?;
+    let condition = match (opt_str(params, "filter")?, opt_str(params, "where")?) {
+        (Some(f), None) => format!("@{}", f.trim_start_matches('@')),
+        (None, Some(w)) => w.to_string(),
+        _ => {
+            return Err(bad_param(
+                "filter",
+                "give either filter or where",
+                "name a filter (ns:name) or give a where expression",
+            ));
+        }
+    };
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => MAX_OBJECTS,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=MAX_OBJECTS as u64).contains(n))
+            .map(|n| n as usize)
+            .ok_or_else(|| bad_param("limit", "limit must be 1 to 50", "give a smaller limit"))?,
+    };
+    let mut query = json!({ "where": condition, "limit": limit });
+    if let Some(after) = opt_str(params, "after")? {
+        query["after"] = json!(after);
+    }
+    let page = caller.query(type_, &query)?;
+    let items: Vec<String> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = page.get("next").cloned().unwrap_or(Value::Null);
+
+    let me = caller.me();
+    // The run: a new one, or one this caller started earlier.
+    let (run_id, mut ops, done_before) = match opt_str(params, "run")? {
+        Some(run) => {
+            let view = caller.get(run).map_err(|_| {
+                error(
+                    "tpl.not_found",
+                    "no such run",
+                    json!({ "run": run, "hint": "continue a run you started" }),
+                )
+            })?;
+            let total = crate::view::attr_i64(&view, RUN, "total").unwrap_or(0);
+            (run.to_string(), vec![], total)
+        }
+        None => {
+            let ops = vec![
+                json!({ "op": "create", "ref": "run", "room": MODULE_ROOM, "types": { RUN: {
+                    "filter": condition, "state": "open", "requestedAt": now, "total": 0, "done": 0, "failed": 0 } } }),
+                json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": "run", "to": template.id }),
+                json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": "run", "to": me }),
+            ];
+            ("run".to_string(), ops, 0)
+        }
+    };
+    let mut skipped = vec![];
+    let mut locals = vec![];
+    for (i, id) in items.iter().enumerate() {
+        let ids = vec![id.clone()];
+        let prepared = target_room(caller, system, &ids).and_then(|target| {
+            let data = data::read(caller, &template.rule, &ids)?;
+            job_ops(
+                &format!("job{i}"),
+                &template,
+                &ids,
+                &data,
+                &me,
+                now,
+                &target,
+                Some(&run_id),
+            )
+        });
+        match prepared {
+            Ok(job) => {
+                ops.extend(job);
+                locals.push(format!("job{i}"));
+            }
+            Err(e) => {
+                let id_ = serde_json::from_str::<Value>(&e)
+                    .ok()
+                    .and_then(|v| v["error_id"].as_str().map(String::from));
+                skipped.push(json!({ "object": id, "errorId": id_ }));
+            }
+        }
+    }
+    let total = done_before + locals.len() as i64;
+    ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total } } }));
+    let result = system.order(&Value::Array(ops))?;
+    let run = if run_id == "run" {
+        created(&result, "run")?
+    } else {
+        run_id
+    };
+    let jobs = locals
+        .iter()
+        .map(|l| created(&result, l))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "run": run, "jobs": jobs, "skipped": skipped, "next": next }))
+}

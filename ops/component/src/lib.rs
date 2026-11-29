@@ -1,0 +1,111 @@
+//! The tpl module's code as a WebAssembly component (world `i3cm:module`): dispatches operations by
+//! name to `tpl-logic`, with the kernel's connection as host.
+
+wit_bindgen::generate!({ path: "../wit", world: "module" });
+
+use serde_json::Value;
+use tpl_logic::CARRIER_SYSTEM;
+
+struct Tpl;
+
+struct Kernel<'a>(&'a Connection);
+
+fn parse(text: String) -> Result<Value, String> {
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+impl tpl_logic::Host for Kernel<'_> {
+    fn me(&self) -> String {
+        self.0.me()
+    }
+    fn get(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.get(id)?)
+    }
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        parse(self.0.ends(id, end, offset, limit)?)
+    }
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        parse(self.0.query(type_, &filter.to_string())?)
+    }
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        parse(self.0.order(&ops.to_string())?)
+    }
+    fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
+        parse(self.0.call(op, &params.to_string())?)
+    }
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.0.text(id, text_type)
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        parse(self.0.rooms()?)
+    }
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may(id, art)
+    }
+    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
+        self.0.upload(handle)
+    }
+    fn put_upload(&self, data: &[u8]) -> Result<String, String> {
+        self.0.put_upload(data)
+    }
+}
+
+/// The current time as RFC 3339 (WASI wall clock), whole seconds.
+fn now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // civil from days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+impl Guest for Tpl {
+    fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
+        let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
+        let caller = Kernel(conn);
+        let result = match op.as_str() {
+            "request" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::request(&caller, &Kernel(&system), &params, &now())
+            }
+            "startRun" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::start_run(&caller, &Kernel(&system), &params, &now())
+            }
+            "jobInput" => tpl_logic::job_input(&caller, &params),
+            "store" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::store(&caller, &Kernel(&system), &params)
+            }
+            "fail" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::fail(&caller, &Kernel(&system), &params)
+            }
+            other => Err(tpl_logic::error(
+                "tpl.unknown_operation",
+                "no such operation",
+                serde_json::json!({ "op": other, "hint": "use request, startRun, jobInput, store or fail" }),
+            )),
+        }?;
+        Ok(result.to_string())
+    }
+}
+
+export!(Tpl);
