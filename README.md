@@ -819,7 +819,9 @@ not of PDF/A conformance:
 
 PDF/A conformance was checked on sample outputs with the free Mustang validator
 (Mustang-CLI 2.26.0). It validates PDF/A with veraPDF and the embedded XML with the
-Factur-X and EN 16931 Schematron. The PDFs were produced by this code with Typst 0.15.1.
+Factur-X and EN 16931 Schematron. The Typst samples were produced by this code with Typst
+0.15.1. The DOCX sample was filled by this code and converted to PDF/A-2b by LibreOffice
+(the Collabora Online image; its version was not recorded).
 
 | Sample | Result |
 |---|---|
@@ -842,8 +844,8 @@ guarantee for every template. A template brings its own content, for example fon
 images, and can still lead to a PDF that does not conform. `check_pdf` remains the only
 check that runs with every render.
 
-To repeat the check for your own templates, run Mustang-CLI on a result. It needs Java 21
-and no network:
+To repeat the check for your own templates, run Mustang-CLI on a result. The check
+described here was run with Java 21 in a container without network:
 
 ```sh
 java -jar <Mustang-CLI jar> --action validate --source <pdf>
