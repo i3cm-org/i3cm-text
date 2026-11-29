@@ -5,7 +5,7 @@ import { Document } from "@i3cm/dms";
 /**
  * A document template. Its content is the template file: a Typst source (`engine` typst, output
  * PDF) or a Word document with tags (`engine` docx, output DOCX or PDF). Each save is a version;
- * a generated document records the version it was made from.
+ * a job records the template's state (`templateHash`) and is made only from that state.
  * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
  * - `forType`: offered on objects of this type;
  * - `titlePattern`: title and file name of generated documents, e.g. `Rechnung {number}`

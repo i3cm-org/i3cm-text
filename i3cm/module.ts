@@ -15,7 +15,7 @@ export const profiles: ProfileDef[] = [
     selfService: "authors decide which templates are active and which assets belong to them; that is what makes a template usable",
     rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
-    /** where documents were made from templates: which template, version and data */
+    /** where documents were made from templates: which template, its state (hash) and the data */
     { sign: "+", art: ["read"], types: ["tpl:Generated"], room: "root" } ] },
   /**
    * For the drone that renders: reads jobs, templates and assets. Creating `tpl:Attempt` lets it
