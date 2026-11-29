@@ -627,3 +627,36 @@ fn not_subject_to_vat() {
         "einvoice.bad_data"
     );
 }
+
+#[test]
+fn the_example_template_needs_only_the_required_fields() {
+    // a club invoice: not subject to VAT, no VAT identifier, no account, address by country only
+    let d = json!({
+        "invoice": { "number": "B-2027-001", "date": "2026-11-29", "currency": "EUR", "dueDate": "2026-12-31",
+                     "exemptionReasons": { "O": "Nicht steuerbarer Mitgliedsbeitrag" } },
+        "seller": { "name": "Sportverein Muster e. V.", "country": "DE", "registration": "VR 1234" },
+        "buyer": { "name": "Erika Mustermann", "country": "DE" },
+        "lines": [{ "name": "Mitgliedsbeitrag 2027", "quantity": "1", "unit": "C62", "unitPrice": "60.00", "vatCategory": "O", "vatRate": "0" }]
+    });
+    for profile in ["factur-x-en16931", "factur-x-basic"] {
+        let r = typst_engine::render(TEMPLATE, &d, &logo(), &opts(profile)).unwrap();
+        assert!(r.pdf.starts_with(b"%PDF-"));
+    }
+    let shown = typst_engine::render_text(
+        TEMPLATE,
+        &einvoice::prepare(&d, Profile::En16931).unwrap().0,
+        &logo(),
+        &Options {
+            today: "2026-11-29".into(),
+            ..Options::default()
+        },
+    )
+    .unwrap()
+    .join(" ");
+    assert!(
+        shown.contains("60,00")
+            && shown.contains("Nicht steuerbarer Mitgliedsbeitrag")
+            && !shown.contains("IBAN"),
+        "{shown}"
+    );
+}
