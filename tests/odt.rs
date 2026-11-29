@@ -419,3 +419,67 @@ fn the_template_note_is_removed_from_meta() {
         "{m}"
     );
 }
+
+#[test]
+fn third_round_of_odf_checks() {
+    // a prefix starting with xmlns bound to xlink
+    let t = odt(
+        "<text:p><draw:image xmlns:xmlnsx=\"http://www.w3.org/1999/xlink\" xmlnsx:href=\"file:///etc/passwd\"/></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // dynamic data exchange
+    let t = odt(
+        "<text:p><text:dde-connection-decl text:name=\"x\"/></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // meta:template only in meta.xml
+    let t = odt(
+        "<text:p><meta:template xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xlink:href=\"../x.ott\"/></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // a rebound prefix in meta.xml is still stripped, also in an embedded object
+    let meta = b"<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><office:meta><m:template xmlns:m=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xlink:href=\"../../x.ott\"/></office:meta></office:document-meta>";
+    let t = with_entries(
+        &odt("<text:p>x</text:p>", ""),
+        &[("meta.xml", meta), ("Object 1/meta.xml", meta)],
+    );
+    let out = fill(&t, &json!({}), &Assets::new(), &opts()).unwrap();
+    assert!(
+        !part(&out, "meta.xml").contains("template")
+            && !part(&out, "Object 1/meta.xml").contains("template")
+    );
+    // parts that are not text, pictures or fonts
+    for name in [
+        "Pictures/x.svg",
+        "Object 2",
+        "Basic/Standard/Module1.xba",
+        "x.bin",
+    ] {
+        let t = with_entries(&odt("<text:p>x</text:p>", ""), &[(name, b"x")]);
+        assert_eq!(
+            fill(&t, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.bad_archive",
+            "{name}"
+        );
+    }
+}

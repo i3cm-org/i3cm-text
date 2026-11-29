@@ -1102,3 +1102,96 @@ fn fetching_fields_split_over_runs_and_in_any_part() {
         .is_ok()
     );
 }
+
+#[test]
+fn third_round_of_outside_checks() {
+    let doc = |body: &str| {
+        format!("<w:document xmlns:w=\"w\" xmlns:v=\"v\" xmlns:r=\"r\"><w:body>{body}</w:body></w:document>").into_bytes()
+    };
+    let refused = |entries: &[(&str, Vec<u8>)]| {
+        fill(&zip_with(entries), &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id
+    };
+    // internal relationships that leave the package
+    for target in [
+        "../../outside.png",
+        "/../x.png",
+        "file:///etc/passwd",
+        "media\\x.png",
+        "%2e%2e/x",
+    ] {
+        let rels = format!(
+            "<Relationships xmlns=\"r\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{target}\"/></Relationships>"
+        );
+        assert_eq!(
+            refused(&[
+                ("word/document.xml", doc("")),
+                ("word/_rels/document.xml.rels", rels.into_bytes())
+            ]),
+            "docx.external_link",
+            "{target}"
+        );
+    }
+    // a relationship into a neighbouring folder of the package is fine
+    let rels = "<Relationships xmlns=\"r\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/></Relationships>";
+    assert!(
+        fill(
+            &zip_with(&[
+                ("word/document.xml", doc("")),
+                ("word/_rels/document.xml.rels", rels.as_bytes().to_vec())
+            ]),
+            &json!({}),
+            &Assets::new(),
+            &opts()
+        )
+        .is_ok()
+    );
+    // the main document must be word/document.xml
+    let root = "<Relationships xmlns=\"r\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/h.xml\"/></Relationships>";
+    assert_eq!(
+        refused(&[
+            ("word/document.xml", doc("")),
+            ("_rels/.rels", root.as_bytes().to_vec())
+        ]),
+        "docx.external_link"
+    );
+    // parts that are not text, pictures or fonts
+    for name in [
+        "word/h.dat",
+        "word/media/x.svg",
+        "word/vbaProject.bin",
+        "word/embeddings/x.docx",
+    ] {
+        assert_eq!(
+            refused(&[("word/document.xml", doc("")), (name, b"x".to_vec())]),
+            "docx.bad_archive",
+            "{name}"
+        );
+    }
+    // field instruction in ordinary text between begin and separate
+    let field = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:t>INCLUDETEXT \"c:/x\"</w:t></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    assert_eq!(
+        refused(&[("word/document.xml", doc(field))]),
+        "docx.external_link"
+    );
+    // bookmarks named like field types are no fields of that type
+    let fine = "<w:p><w:r><w:instrText> HYPERLINK \\l \"Link\" </w:instrText></w:r><w:r><w:instrText> REF Import </w:instrText></w:r></w:p>";
+    assert!(
+        fill(
+            &zip_with(&[("word/document.xml", doc(fine))]),
+            &json!({}),
+            &Assets::new(),
+            &opts()
+        )
+        .is_ok()
+    );
+    // VML addresses
+    assert_eq!(
+        refused(&[(
+            "word/document.xml",
+            doc("<w:p><w:r><v:imagedata src=\"http://example.invalid/x.png\"/></w:r></w:p>")
+        )]),
+        "docx.external_link"
+    );
+}
