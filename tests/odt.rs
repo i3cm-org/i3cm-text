@@ -483,3 +483,17 @@ fn third_round_of_odf_checks() {
         );
     }
 }
+
+#[test]
+fn meta_template_outside_meta_xml_is_refused_even_without_a_link() {
+    let t = odt(
+        "<text:p><meta:template xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"/></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+}

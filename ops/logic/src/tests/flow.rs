@@ -998,3 +998,12 @@ fn docx_to_pdf_in_the_worker_writes_only_a_2b() {
         "tpl.bad_template"
     );
 }
+
+#[test]
+fn a_blank_pdf_standard_is_not_sent() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["pdfStandard"] = json!(" ");
+    let d = with_hash(drone().with("T", t));
+    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    assert!(a["task"].get("pdfStandard").is_none());
+}

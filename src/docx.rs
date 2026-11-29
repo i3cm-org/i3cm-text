@@ -1113,7 +1113,12 @@ fn allowed_entry(d: &Dialect, name: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(ext.as_str(), "xml" | "rels" | "rdf") || MEDIA.contains(&ext.as_str()) {
+    // parts that are parsed and checked must carry their extension in lower case, as office
+    // programs write it; otherwise a part could escape the checks by its spelling
+    if matches!(ext.as_str(), "xml" | "rels" | "rdf") {
+        return file.ends_with(&format!(".{ext}"));
+    }
+    if MEDIA.contains(&ext.as_str()) {
         return true;
     }
     // ODF: the type of the package, LibreOffice's layout cache, and the metafile pictures that
@@ -1440,6 +1445,9 @@ fn odt_external_link(
             let scope = scope_of(scope, &attrs);
             let (uri, name) = expanded(&scope, &e.name);
             if ODF_DDE.contains(&name) {
+                return true;
+            }
+            if !is_meta && name == "template" && uri == ODF_META {
                 return true;
             }
             let exempt = (name == "a" && (uri == ODF_TEXT || uri == ODF_DRAW))

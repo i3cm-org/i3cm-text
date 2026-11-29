@@ -1195,3 +1195,24 @@ fn third_round_of_outside_checks() {
         "docx.external_link"
     );
 }
+
+#[test]
+fn parsed_parts_need_lower_case_extensions() {
+    let doc = b"<w:document xmlns:w=\"w\"><w:body/></w:document>".to_vec();
+    for name in ["word/x.XML", "word/_rels/document.xml.RELS"] {
+        let z = zip_with(&[("word/document.xml", doc.clone()), (name, b"<x/>".to_vec())]);
+        assert_eq!(
+            fill(&z, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.bad_archive",
+            "{name}"
+        );
+    }
+    // pictures may have any case
+    let z = zip_with(&[
+        ("word/document.xml", doc),
+        ("word/media/A.PNG", b"x".to_vec()),
+    ]);
+    assert!(fill(&z, &json!({}), &Assets::new(), &opts()).is_ok());
+}

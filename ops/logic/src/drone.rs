@@ -158,7 +158,7 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
         "today": attr(&job, JOB, "documentDate").ok_or_else(|| error("tpl.broken_job", "the job has no document date", json!({ "hint": "request the document again" })))?,
         "name": attr(&job, JOB, "title").unwrap_or("document"),
     });
-    if let Some(s) = attr(&template, TEMPLATE, "pdfStandard") {
+    if let Some(s) = attr(&template, TEMPLATE, "pdfStandard").filter(|s| !s.trim().is_empty()) {
         task["pdfStandard"] = json!(s);
     }
     // each input with the sha256 of its content, so that the drone can check what it fetched
