@@ -506,9 +506,12 @@ caller's identity before anything is written:
    | Worker `templates`, `docx` to `pdf` (`pdfRoute` `worker`) | none, `a-2b` |
    | Worker `templates`, every other job | none, `a-1b`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `ua-1` |
 
+   The value is compared exactly, in lower case. `A-3b` is refused here, although the
+   Typst engine itself reads standards in any case.
+
 10. `eInvoice`, if set, names a known profile (`factur-x-en16931` or `factur-x-basic`),
     the template has `engine` `typst` and `output` `pdf`, and its `pdfStandard` is empty or
-    `a-3b`. Otherwise `tpl.bad_template`.
+    exactly `a-3b` in lower case. Otherwise `tpl.bad_template`.
 11. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
 12. Every object can be read. Otherwise `tpl.not_found`.
 13. If the template has a `forType`, every object carries that type. Otherwise

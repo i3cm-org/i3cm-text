@@ -174,8 +174,9 @@ or code. `datetime.today()` returns `Options::today`.
 - Templates larger than `Limits::max_template_bytes` (`template.too_large`; checked by
   `render`, `render_text` and `count_images`).
 - Documents with more pages than `Limits::max_pages` (`template.too_many_pages`).
-- Attachments: a template that calls `pdf.attach` is refused with `template.attachment`.
-  See [E-invoices](#e-invoices-factur-x--zugferd).
+- Attachments: a template that calls `pdf.attach` is refused with `template.attachment`,
+  by `render`, `render_text` and `count_images` alike. See
+  [E-invoices](#e-invoices-factur-x--zugferd).
 
 ### PDF standards
 
@@ -183,6 +184,10 @@ or code. `datetime.today()` returns `Options::today`.
 `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `ua-1`. `None` writes a plain PDF.
 An unknown name is `template.bad_option`. If the export fails, for example because the
 document does not meet the standard, the error is `template.pdf_failed`.
+
+With an e-invoice the only accepted standard is `a-3b`, also in any case here. The module
+`tpl` is stricter about spelling: its request check compares the template's `pdfStandard`
+exactly, in lower case (see [MODULE.md](MODULE.md)).
 
 The PDF's timestamp is `Options::today` and its document identifier is fixed, so the output
 is reproducible.
@@ -205,9 +210,13 @@ main.typ:2:2: unknown variable: data
 | `template.pdf_failed` | PDF export failed, for example a violated PDF standard |
 | `template.too_large` | Template larger than `max_template_bytes` |
 | `template.too_many_pages` | More pages than `max_pages` |
-| `template.bad_option` | `today` is not a date, or unknown PDF standard |
+| `template.bad_option` | `today` is not a date, or unknown PDF standard; with an e-invoice, a standard other than `a-3b` |
+| `template.attachment` | The template attaches files (`pdf.attach`) |
 | `template.bad_asset` | Reserved or invalid asset name, a `.typ` asset that is not UTF-8, or a WebAssembly asset |
 | `template.bad_font` | A font asset that is not a font |
+
+A render with an e-invoice can also give the ids `einvoice.…`; see the errors in
+[E-invoices](#e-invoices-factur-x--zugferd).
 
 ## The DOCX tag language
 
@@ -512,8 +521,8 @@ Any other value is `einvoice.bad_profile`. The fields BASIC leaves out may still
 data and can be shown by the template; they are only not written to the XML.
 
 Only the Typst engine embeds an e-invoice, and only in PDF/A-3b. With a profile set, the
-PDF is written as `a-3b`; `Options::pdf_standard` may be `None` or `a-3b`, anything else
-is `template.bad_option`. There is no XRechnung syntax (UBL or plain CII without PDF), and
+PDF is written as `a-3b`; `Options::pdf_standard` may be `None` or `a-3b` (in any case),
+anything else is `template.bad_option`. There is no XRechnung syntax (UBL or plain CII without PDF), and
 nothing is sent anywhere: the result is a PDF.
 
 ### The data
@@ -551,7 +560,7 @@ alone and reach the template unchanged (the example uses `lines[].unitName`).
 | `period` | optional | object with `start` and `end`, both required dates; the end may not lie before the start |
 | `deliveryDate` | optional | date |
 | `buyerReference`, `orderReference`, `note` | optional | text |
-| `exemptionReasons` | optional | object: a text per VAT category (`S`, `Z`, `E`, `AE`, `G`); another key is refused |
+| `exemptionReasons` | optional | object: a text per VAT category. Every key must be one of `S`, `Z`, `E`, `AE`, `G`; another key is refused. Reasons are written to the XML only for `E`, `AE` and `G` |
 
 `seller` and `buyer` (both required):
 
@@ -560,7 +569,7 @@ alone and reach the template unchanged (the example uses `lines[].unitName`).
 | `name` | required | text |
 | `country` | required | ISO 3166 code: two capital letters |
 | `street`, `postcode`, `city` | optional | text |
-| `vatId` | optional | VAT identifier: begins with two capital letters, 4 to 20 letters and digits; white space is removed |
+| `vatId` | optional | VAT identifier: 4 to 20 ASCII letters and digits, the first two capital letters; white space is removed. The first two letters are not compared with `country` |
 | `email` | optional | text |
 | `taxNumber`, `registration` | optional, seller only | text |
 | `contact` | optional, seller only | object with `name`, `phone`, `email`, all optional |
@@ -592,10 +601,16 @@ for now. `K` needs a delivery address and `O` excludes every other category; the
 writes neither.
 
 Texts are trimmed, at most 1000 characters long and may hold no control characters except
-line feeds, and no character XML forbids. A number may be given as a JSON number or as a
-text. It is a decimal number with at most 6 decimals and an absolute value of at most
-10^12; exponent notation is refused. A line total beyond that bound is refused too. The unit code is checked for its form only, not
-against the code list; the same holds for country and currency codes.
+line feeds, and no character XML forbids. A blank text counts as absent: a required field
+that is blank gives `einvoice.missing`. A JSON number is accepted for a text field and is
+written as its text.
+
+A number may be given as a JSON number or as a text. It is a decimal number with at most
+6 decimals and an absolute value of at most 10^12; exponent notation is refused. A line
+total beyond that bound is refused too.
+
+The unit code is checked for its form only, not against the code list; the same holds for
+country and currency codes.
 
 ### What the engine computes
 
@@ -634,7 +649,7 @@ Beyond the form of the data, these rules of EN 16931 are checked. A breach is
 |---|---|
 | BR-16 | An invoice has at least one line |
 | BR-27 | The net price of a line is not negative |
-| BR-CO-9 | A VAT identifier begins with the country code |
+| BR-CO-9 | A VAT identifier begins with two capital letters. Only this form is checked; the prefix is not compared with the party's `country` |
 | BR-S-02, BR-Z-02, BR-E-02 | With category `S`, `Z` or `E` the seller has `vatId` or `taxNumber` |
 | BR-AE-02 | With `AE` the seller has `vatId` or `taxNumber` and the buyer has `vatId` |
 | BR-G-02 | With `G` the seller has `vatId` |
@@ -655,7 +670,8 @@ The template shows the invoice from `data`, including the computed `lines[i].tot
 - The engine appends the attachment of `factur-x.xml` to the template, with the
   relationship `alternative` and the media type `text/xml`.
 - A template may not call `pdf.attach`, with or without an e-invoice. A document with any
-  other attachment than the engine's own is refused with `template.attachment`.
+  other attachment than the engine's own is refused with `template.attachment`. The rule
+  holds in `render`, `render_text` and `count_images`.
 - The asset name `factur-x.xml` is reserved, in any case (`template.bad_asset`).
 
 After the export the engine adds the Factur-X schema and values to the XMP metadata of
