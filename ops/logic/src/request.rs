@@ -34,7 +34,38 @@ pub(crate) struct TemplateInfo {
     pub title_pattern: String,
 }
 
-pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInfo, String> {
+/// The data operations the tenant allows in data rules (`dataOperations` of `tpl:Settings`).
+fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
+    let page = system.query(
+        crate::SETTINGS,
+        &json!({ "where": "dataOperations.exists()", "limit": 10 }),
+    )?;
+    let mut out = vec![];
+    for item in page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = system.get(id)?;
+        if let Some(list) = part(&view, crate::SETTINGS)
+            .and_then(|p| p.get("dataOperations"))
+            .and_then(Value::as_array)
+        {
+            out.extend(list.iter().filter_map(Value::as_str).map(String::from));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn usable_template(
+    caller: &dyn Host,
+    system: &dyn Host,
+    id: &str,
+) -> Result<TemplateInfo, String> {
     let not_found = || {
         error(
             "tpl.not_found",
@@ -62,6 +93,17 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
         ));
     }
     let rule = data::parse_rule(attr(&view, TEMPLATE, "dataRule"))?;
+    // A data operation runs with the rights of whoever asks for a document; the template's author
+    // chooses it. Only operations the tenant's administrators listed are allowed.
+    if let Rule::Op { op, .. } = &rule
+        && !allowed_operations(system)?.iter().any(|a| a == op)
+    {
+        return Err(error(
+            "tpl.operation_not_allowed",
+            "the data operation of the template is not allowed in this tenant",
+            json!({ "op": op, "hint": "an administrator adds it to dataOperations of the tpl settings" }),
+        ));
+    }
     let name = attr(&view, TEMPLATE, "name").unwrap_or("Document");
     // Asset names must be usable by the worker: unique and not `template`. Checked here so that
     // a drone never takes a job it cannot run.
@@ -87,6 +129,16 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
     }
     let engine = attr(&view, TEMPLATE, "engine").unwrap_or("typst");
     let output = attr(&view, TEMPLATE, "output").unwrap_or("pdf");
+    if !matches!(
+        (engine, output),
+        ("typst", "pdf") | ("docx", "docx") | ("docx", "pdf")
+    ) {
+        return Err(error(
+            "tpl.bad_template",
+            "the template's engine cannot write its output",
+            json!({ "engine": engine, "output": output, "hint": "typst writes pdf; docx writes docx or pdf" }),
+        ));
+    }
     let route = attr(&view, TEMPLATE, "pdfRoute").unwrap_or("office");
     let worker = if engine == "docx" && output == "pdf" && route != "worker" {
         crate::WORKER_OFFICE
@@ -182,6 +234,7 @@ pub(crate) fn job_ops(
     data: &Value,
     me: &str,
     now: &str,
+    date: &str,
     target: &str,
     run: Option<&str>,
 ) -> Result<Vec<Value>, String> {
@@ -191,7 +244,7 @@ pub(crate) fn job_ops(
         "state": "open",
         "worker": template.worker,
         "requestedAt": now,
-        "documentDate": &now[..10.min(now.len())],
+        "documentDate": date,
         "templateHash": template.hash,
         "dataHash": hash,
         "attempts": 0,
@@ -215,6 +268,19 @@ pub(crate) fn job_ops(
     Ok(ops)
 }
 
+/// The date of the document: the parameter `documentDate` (YYYY-MM-DD), else the UTC day of `now`.
+fn document_date(params: &Value, now: &str) -> Result<String, String> {
+    match opt_str(params, "documentDate")? {
+        Some(d) if data::is_date(d) => Ok(d.to_string()),
+        Some(_) => Err(bad_param(
+            "documentDate",
+            "not a date",
+            "give the date as YYYY-MM-DD",
+        )),
+        None => Ok(now.get(..10).unwrap_or(now).to_string()),
+    }
+}
+
 pub fn request(
     caller: &dyn Host,
     system: &dyn Host,
@@ -223,8 +289,10 @@ pub fn request(
 ) -> Result<Value, String> {
     let template = usable_template(
         caller,
+        system,
         required(params, "template", "give the id of the template")?,
     )?;
+    let date = document_date(params, now)?;
     let mut ids = id_list(params, "objects", MAX_OBJECTS)?;
     if let Some(one) = opt_str(params, "object")?
         && !ids.iter().any(|i| i == one)
@@ -251,6 +319,7 @@ pub fn request(
         &data,
         &caller.me(),
         now,
+        &date,
         &target,
         None,
     )?;
@@ -273,8 +342,10 @@ pub fn start_run(
 ) -> Result<Value, String> {
     let template = usable_template(
         caller,
+        system,
         required(params, "template", "give the id of the template")?,
     )?;
+    let date = document_date(params, now)?;
     let type_ = required(
         params,
         "type",
@@ -299,8 +370,9 @@ pub fn start_run(
             .map(|n| n as usize)
             .ok_or_else(|| bad_param("limit", "limit must be 1 to 50", "give a smaller limit"))?,
     };
+    let after = opt_str(params, "after")?;
     let mut query = json!({ "where": condition, "limit": limit });
-    if let Some(after) = opt_str(params, "after")? {
+    if let Some(after) = after {
         query["after"] = json!(after);
     }
     let page = caller.query(type_, &query)?;
@@ -337,6 +409,14 @@ pub fn start_run(
             if !same {
                 return Err(not_yours());
             }
+            // Each page is taken once: the call must continue where the last one ended.
+            if attr(&view, RUN, "cursor") != after {
+                return Err(error(
+                    "tpl.run_cursor",
+                    "this page of the run was taken already, or is not the next one",
+                    json!({ "cursor": attr(&view, RUN, "cursor"), "hint": "continue with after = the run's cursor (the next of the last call)" }),
+                ));
+            }
             guard = Some((run.to_string(), version(&view)));
             (
                 run.to_string(),
@@ -347,7 +427,7 @@ pub fn start_run(
         None => {
             let ops = vec![
                 json!({ "op": "create", "ref": "run", "room": MODULE_ROOM, "types": { RUN: {
-                    "filter": condition, "requestedAt": now, "total": 0 } } }),
+                    "filter": condition, "requestedAt": now, "total": 0, "cursor": null } } }),
                 json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": "run", "to": template.id }),
                 json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": "run", "to": me }),
             ];
@@ -364,7 +444,12 @@ pub fn start_run(
             .and_then(|v| check_type(&template, &v, id))
             .and_then(|_| target_room(caller, system, &ids))
             .and_then(|target| {
-                let data = data::read(caller, &template.rule, &ids)?;
+                let data = match data::read(caller, &template.rule, &ids) {
+                    // A failed call of a data operation aborts the whole order in the kernel,
+                    // even if caught here: no object can be skipped, the call fails.
+                    Err(e) if matches!(template.rule, Rule::Op { .. }) => return Ok(Err(e)),
+                    other => other?,
+                };
                 job_ops(
                     &format!("job{i}"),
                     &template,
@@ -372,10 +457,17 @@ pub fn start_run(
                     &data,
                     &me,
                     now,
+                    &date,
                     &target,
                     Some(&run_id),
                 )
+                .map(Ok)
             });
+        let prepared = match prepared {
+            Ok(Err(fatal)) => return Err(fatal),
+            Ok(Ok(job)) => Ok(job),
+            Err(e) => Err(e),
+        };
         match prepared {
             Ok(job) => {
                 ops.extend(job);
@@ -389,17 +481,13 @@ pub fn start_run(
             }
         }
     }
-    if locals.is_empty() {
-        // nothing to do on this page: no empty run is left behind, a continued one stays as it is
-        let run = if run_id == "run" {
-            Value::Null
-        } else {
-            json!(run_id)
-        };
-        return Ok(json!({ "run": run, "jobs": [], "skipped": skipped, "next": next }));
+    if locals.is_empty() && run_id == "run" {
+        // nothing to do on this page: no empty run is left behind
+        return Ok(json!({ "run": null, "jobs": [], "skipped": skipped, "next": next }));
     }
     let total = done_before + locals.len() as i64;
-    ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total } } }));
+    // the cursor moves on even for a page without jobs, so that it is not taken again
+    ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total, "cursor": next } } }));
     let order = match &guard {
         Some((id, v)) => json!({ "ops": ops, "expectVersions": { id.as_str(): v } }),
         None => Value::Array(ops),

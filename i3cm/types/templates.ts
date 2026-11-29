@@ -91,6 +91,18 @@ export class Run {
   filter!: string;
   requestedAt!: DateTime;
   total!: Int;
+  /** where the next page starts (`next` of the last call); a page is taken only once */
+  cursor?: string;
+}
+
+/**
+ * Settings of the module in a tenant, kept by its administrators. `dataOperations` lists the
+ * operations (`ns:…Data`) that data rules of templates may call: such an operation runs with
+ * the rights of whoever asks for a document, so the tenant decides which ones are fit for that.
+ */
+@ns("tpl")
+export class Settings {
+  dataOperations?: string[];
 }
 
 /** Attached to a document made from a template: what made it, so that it can be checked and made again. */

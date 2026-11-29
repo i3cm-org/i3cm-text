@@ -53,6 +53,14 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
         }
     }
     let mut options = Options::default();
+    // Inside the worker's memory (256 MiB in a preview) and the 16 MiB a module reads or hands
+    // over: smaller archive limits than the library's defaults.
+    options.limits = i3cm_templates::Limits {
+        max_template_bytes: 16 << 20,
+        max_part_bytes: 32 << 20,
+        max_total_bytes: 64 << 20,
+        ..i3cm_templates::Limits::default()
+    };
     if let Some(l) = t["locale"].as_str() {
         options.locale = l.into();
     }

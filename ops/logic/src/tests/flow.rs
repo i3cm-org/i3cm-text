@@ -32,6 +32,8 @@ fn system() -> Fake {
         .me("SYS")
         .creating(json!({ "job": "J", "doc": "D", "run": "RUN", "job0": "J0", "job1": "J1" }));
     s.rooms = json!({ "tpl": "R_TPL" });
+    s.query_items = vec![json!({ "id": "SET" })];
+    s.views.insert("SET".into(), json!({ "id": "SET", "parts": [{ "type": "tpl:Settings", "attributes": { "dataOperations": ["sales:invoiceData"] } }] }));
     s
 }
 
@@ -219,7 +221,7 @@ fn job_input_is_stable_and_complete() {
     );
     assert_eq!(
         a["inputs"],
-        json!([{ "name": "template", "object": "T" }, { "name": "fonts/Brand.otf", "object": "A2" }, { "name": "logo.png", "object": "A1" }])
+        json!([{ "name": "template", "object": "T", "sha256": null }, { "name": "fonts/Brand.otf", "object": "A2", "sha256": null }, { "name": "logo.png", "object": "A1", "sha256": null }])
     );
     let d = drone().with("J", job("done", 0, None));
     assert_eq!(
@@ -546,7 +548,7 @@ fn object_list_limit_counts_the_single_object_too() {
 fn a_template_changed_since_the_request_is_refused() {
     let d = drone().with("T", {
         let mut t = template("active", None);
-        t["parts"][0]["attributes"]["titlePattern"] = json!("Anders {number}");
+        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
         t
     });
     assert_eq!(
@@ -557,7 +559,7 @@ fn a_template_changed_since_the_request_is_refused() {
     d.uploads.insert("u".into(), b"x".to_vec());
     let s = sys_with_job("open", None).with("T", {
         let mut t = template("active", None);
-        t["parts"][0]["attributes"]["titlePattern"] = json!("Anders {number}");
+        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
         t
     });
     let e = store(
@@ -638,7 +640,10 @@ fn review_round_three() {
     let s = system();
     let r = start_run(&c, &s, &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" }), NOW).unwrap();
     assert_eq!(r["run"], "RUN");
-    assert!(s.ops().is_empty());
+    // no job, only the cursor moves on
+    let ops = s.ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0]["id"], "RUN");
 }
 
 #[test]
@@ -678,4 +683,194 @@ fn the_worker_is_chosen_at_request() {
         job_input(&d, &json!({ "id": "J" })).unwrap()["worker"],
         "templates-office"
     );
+}
+
+#[test]
+fn data_operations_must_be_allowed_by_the_tenant() {
+    let c = caller().with(
+        "T",
+        template("active", Some(r#"{"op": "crm:contactData"}"#)),
+    );
+    let e = request(
+        &c,
+        &system(),
+        &json!({ "template": "T", "object": "I" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.operation_not_allowed");
+    let mut s = system();
+    s.query_items.clear();
+    let c = caller().with(
+        "T",
+        template("active", Some(r#"{"op": "sales:invoiceData"}"#)),
+    );
+    assert_eq!(
+        err_id(&request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap_err()),
+        "tpl.operation_not_allowed"
+    );
+}
+
+#[test]
+fn a_failing_data_operation_fails_the_whole_run_page() {
+    let mut c = caller().with(
+        "T",
+        template("active", Some(r#"{"op": "sales:invoiceData"}"#)),
+    );
+    c.query_items = vec![json!({ "id": "I" })];
+    c.call_error = Some(r#"{"error_id": "sales.broken", "description": "x"}"#.into());
+    let s = system();
+    let e = start_run(
+        &c,
+        &s,
+        &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "sales.broken");
+    assert!(s.ops().is_empty());
+}
+
+#[test]
+fn run_pages_are_taken_once() {
+    let run = |cursor: Value| {
+        json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "filter": "@sales:overdue", "total": 3, "cursor": cursor } }],
+        "references": { "requestedBy": ["U"], "template": ["T"] } })
+    };
+    let params = |after: Option<&str>| {
+        let mut p = json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" });
+        if let Some(a) = after {
+            p["after"] = json!(a);
+        }
+        p
+    };
+    let mut c = caller().with("RUN", run(json!("I0")));
+    c.query_items = vec![json!({ "id": "I" })];
+    // the right page
+    let s = system();
+    start_run(&c, &s, &params(Some("I0")), NOW).unwrap();
+    assert!(
+        s.ops().last().unwrap()["types"]["tpl:Run"]
+            .get("cursor")
+            .is_some()
+    );
+    // the same page again, or no after
+    assert_eq!(
+        err_id(&start_run(&c, &system(), &params(Some("X")), NOW).unwrap_err()),
+        "tpl.run_cursor"
+    );
+    assert_eq!(
+        err_id(&start_run(&c, &system(), &params(None), NOW).unwrap_err()),
+        "tpl.run_cursor"
+    );
+}
+
+#[test]
+fn document_date_can_be_given() {
+    let s = system();
+    request(
+        &caller(),
+        &s,
+        &json!({ "template": "T", "object": "I", "documentDate": "2026-12-01" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(s.ops()[0]["types"]["tpl:Job"]["documentDate"], "2026-12-01");
+    let e = request(
+        &caller(),
+        &system(),
+        &json!({ "template": "T", "object": "I", "documentDate": "2026-02-30" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.bad_params");
+}
+
+#[test]
+fn templates_must_have_a_possible_engine_and_output() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["output"] = json!("docx");
+    assert_eq!(
+        err_id(
+            &request(
+                &caller().with("T", t),
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_template"
+    );
+}
+
+#[test]
+fn store_checks_the_media_type_and_clears_the_data() {
+    let mut d = drone();
+    d.uploads.insert("u".into(), b"x".to_vec());
+    let s = sys_with_job("open", None);
+    let e = store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.bad_params");
+    store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+    )
+    .unwrap();
+    assert!(
+        s.ops()
+            .iter()
+            .any(|o| o["op"] == "text" && o["textType"] == "tpl:data" && o["content"].is_null())
+    );
+    // a final failure clears them too, a retry keeps them
+    let s = sys_with_job("open", None);
+    fail(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "retry", "errorId": "x", "description": "y" }),
+    )
+    .unwrap();
+    assert!(!s.ops().iter().any(|o| o["textType"] == "tpl:data"));
+    let s = sys_with_job("open", None);
+    fail(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
+    )
+    .unwrap();
+    assert!(
+        s.ops()
+            .iter()
+            .any(|o| o["textType"] == "tpl:data" && o["content"].is_null())
+    );
+}
+
+#[test]
+fn job_input_names_the_sha256_of_each_input() {
+    let mut d = drone();
+    d.views.get_mut("T").unwrap()["content"]["sha256"] = json!("aa");
+    d.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "bb" });
+    let d = with_hash(d);
+    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    assert_eq!(a["inputs"][0]["sha256"], "aa");
+    assert!(
+        a["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "logo.png" && i["sha256"] == "bb")
+    );
+}
+
+#[test]
+fn renaming_or_retiring_a_template_does_not_change_its_state() {
+    let mut d = drone();
+    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["name"] = json!("Neu");
+    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["status"] = json!("retired");
+    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
 }

@@ -217,25 +217,68 @@ pub fn title(pattern: &str, data: &Value) -> String {
         .collect()
 }
 
-/// The state of a template as one hash: its file (as the kernel describes the content), its
-/// attributes and the name and file of each asset. The object version cannot serve: it also
-/// moves when a job is linked to the template.
+/// Whether `s` is a calendar date `YYYY-MM-DD`.
+pub fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return false;
+    }
+    let (y, m, d): (i32, u32, u32) = (
+        s[0..4].parse().unwrap_or(0),
+        s[5..7].parse().unwrap_or(0),
+        s[8..10].parse().unwrap_or(0),
+    );
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&d)
+}
+
+/// The state of a template that decides what a drone renders, as one hash: the sha256 of its
+/// file, the attributes `engine`, `output`, `pdfRoute`, `pdfStandard` and `locale`, and the name
+/// and sha256 of each asset (sorted by name). Written as lines in this fixed order, so the hash
+/// does not depend on how JSON keys are ordered. Other attributes (name, status, title pattern,
+/// data rule) do not change the rendering and do not count. The object version cannot serve: it
+/// also moves when a job is linked to the template.
 pub fn template_hash(host: &dyn Host, template: &Value) -> Result<String, String> {
-    let mut assets: Vec<(String, Value)> = vec![];
+    let text = |v: Option<&Value>| match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    let attrs = crate::view::part(template, crate::TEMPLATE);
+    let mut lines = vec![
+        "tpl-template-v1".to_string(),
+        format!("file {}", text(template.pointer("/content/sha256"))),
+    ];
+    for key in ["engine", "output", "pdfRoute", "pdfStandard", "locale"] {
+        lines.push(format!("{key} {}", text(attrs.and_then(|a| a.get(key)))));
+    }
+    let mut assets: Vec<(String, String)> = vec![];
     for aid in refs(template, "assets") {
         let a = host.get(&aid)?;
         let name = crate::view::attr(&a, crate::ASSET, "name")
             .unwrap_or("")
             .to_string();
-        assets.push((name, a.get("content").cloned().unwrap_or(Value::Null)));
+        assets.push((name, text(a.pointer("/content/sha256"))));
     }
-    assets.sort_by(|x, y| x.0.cmp(&y.0));
-    let state = json!({
-        "content": template.get("content").cloned().unwrap_or(Value::Null),
-        "attributes": crate::view::part(template, crate::TEMPLATE).cloned().unwrap_or_default(),
-        "assets": assets,
-    });
-    let hash = Sha256::digest(state.to_string().as_bytes());
+    assets.sort();
+    for (name, sum) in assets {
+        lines.push(format!("asset {name:?} {sum}"));
+    }
+    let hash = Sha256::digest(lines.join("\n").as_bytes());
     Ok(format!(
         "sha256:{}",
         hash.iter().map(|b| format!("{b:02x}")).collect::<String>()

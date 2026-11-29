@@ -17,6 +17,8 @@ pub struct Fake {
     pub orders: RefCell<Vec<Value>>,
     pub calls: RefCell<Vec<(String, Value)>>,
     pub call_result: Value,
+    /// When set, every `call` fails with this error.
+    pub call_error: Option<String>,
     pub rooms: Value,
     /// `id art` pairs `may` answers true for.
     pub may: Vec<String>,
@@ -90,7 +92,10 @@ impl Host for Fake {
     }
     fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
         self.calls.borrow_mut().push((op.into(), params.clone()));
-        Ok(self.call_result.clone())
+        match &self.call_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.call_result.clone()),
+        }
     }
     fn text(&self, id: &str, t: &str) -> Result<String, String> {
         self.texts

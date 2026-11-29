@@ -9,14 +9,17 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["tpl:Template"], room: "tpl", when: "status = 'active'" },
     { sign: "+", art: ["read"], types: ["tpl:Asset"], room: "tpl", when: "template.status = 'active'" },
     { sign: "+", art: ["read"], types: ["tpl:Job"], room: "tpl", when: "requestedBy = %me" },
-    { sign: "+", art: ["read"], types: ["tpl:Run"], room: "tpl", when: "requestedBy = %me" } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Run"], room: "tpl", when: "requestedBy = %me" },
+    /** own finished jobs may go */
+    { sign: "+", art: ["delete"], types: ["tpl:Job"], room: "tpl", when: "requestedBy = %me and state in ('done', 'failed')" } ] },
   /** Writes templates and their assets, in every status. */
   { name: "author", includes: ["tpl:user"],
     selfService: "authors decide which templates are active and which assets belong to them; that is what makes a template usable",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
-    /** where documents were made from templates: which template, its state (hash) and the data */
-    { sign: "+", art: ["read"], types: ["tpl:Generated"], room: "root" } ] },
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" } ] },
+  /** Keeps the module's settings: which data operations templates may call. */
+  { name: "admin", rights: [
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Settings"], room: "tpl" } ] },
   /**
    * For the drone that renders: reads jobs, templates and assets. Creating `tpl:Attempt` lets it
    * lock open jobs without writing them; `store` and `fail` check for this right.

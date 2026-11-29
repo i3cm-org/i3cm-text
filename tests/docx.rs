@@ -923,3 +923,35 @@ fn image_names_are_checked() {
         );
     }
 }
+
+#[test]
+fn unsafe_entry_names_and_outside_links_are_refused() {
+    let doc_xml = b"<w:document xmlns:w=\"w\"><w:body/></w:document>".to_vec();
+    let d = zip_with(&[
+        ("word/document.xml", doc_xml.clone()),
+        ("../evil.xml", b"x".to_vec()),
+    ]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
+    let rels = b"<Relationships xmlns=\"r\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"http://example.invalid/x.png\" TargetMode=\"External\"/></Relationships>".to_vec();
+    let d = zip_with(&[
+        ("word/document.xml", doc_xml.clone()),
+        ("word/_rels/document.xml.rels", rels),
+    ]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    let rels = b"<Relationships xmlns=\"r\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://example.invalid\" TargetMode=\"External\"/></Relationships>".to_vec();
+    let d = zip_with(&[
+        ("word/document.xml", doc_xml),
+        ("word/_rels/document.xml.rels", rels),
+    ]);
+    assert!(fill(&d, &json!({}), &Assets::new(), &opts()).is_ok());
+}

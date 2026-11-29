@@ -854,6 +854,25 @@ fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>>
         }
         entries.push((name, buf));
     }
+    for (name, bytes) in &entries {
+        // Names are plain relative paths: no `..`, no absolute paths, no backslashes.
+        if crate::check_asset_name(name).is_err() {
+            return Err(Error::new(
+                "docx.bad_archive",
+                format!("entry with an unsafe name: {name:?}"),
+            )
+            .hint("Save the template again in Word or LibreOffice."));
+        }
+        // A relationship to an outside target would make an office program fetch it when the
+        // document is converted; only hyperlinks may point outside.
+        if name.ends_with(".rels") && external_target(bytes) {
+            return Err(Error::new(
+                "docx.external_link",
+                format!("{name}: the template refers to an outside file"),
+            )
+            .hint("Embed linked images and objects in the document instead of linking them."));
+        }
+    }
     if !entries.iter().any(|(n, _)| n == "word/document.xml") {
         return Err(
             Error::new("docx.bad_archive", "word/document.xml is missing")
@@ -896,6 +915,30 @@ impl Write for CappedWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Whether a relationships part has a target outside the package that is not a hyperlink.
+fn external_target(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    let Ok(nodes) = parse_xml("rels", text) else {
+        return true;
+    };
+    fn walk(nodes: &[Node]) -> bool {
+        nodes.iter().any(|n| match n {
+            Node::Elem(e) => {
+                let a = e.attrs.to_ascii_lowercase();
+                let external =
+                    a.contains("targetmode=\"external\"") || a.contains("targetmode='external'");
+                let hyperlink = a.contains("/relationships/hyperlink\"")
+                    || a.contains("/relationships/hyperlink'");
+                (external && !hyperlink) || walk(&e.children)
+            }
+            _ => false,
+        })
+    }
+    walk(&nodes)
 }
 
 fn rels_path(part: &str) -> String {

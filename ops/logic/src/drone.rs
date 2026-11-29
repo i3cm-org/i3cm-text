@@ -161,17 +161,20 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(s) = attr(&template, TEMPLATE, "pdfStandard") {
         task["pdfStandard"] = json!(s);
     }
-    let mut inputs = vec![json!({ "name": "template", "object": template_id })];
-    let mut assets: Vec<(String, String)> = vec![];
+    // each input with the sha256 of its content, so that the drone can check what it fetched
+    let sha = |v: &Value| v.pointer("/content/sha256").cloned().unwrap_or(Value::Null);
+    let mut inputs =
+        vec![json!({ "name": "template", "object": template_id, "sha256": sha(&template) })];
+    let mut assets: Vec<(String, String, Value)> = vec![];
     for aid in refs(&template, "assets") {
         let a = caller.get(&aid)?;
         if let Some(name) = attr(&a, ASSET, "name") {
-            assets.push((name.to_string(), aid));
+            assets.push((name.to_string(), aid, sha(&a)));
         }
     }
     // stable order: by name
-    assets.sort();
-    for (name, aid) in assets {
+    assets.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    for (name, aid, sum) in assets {
         if name == "template" {
             return Err(error(
                 "tpl.bad_asset",
@@ -179,7 +182,7 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
                 json!({ "hint": "rename the asset" }),
             ));
         }
-        inputs.push(json!({ "name": name, "object": aid }));
+        inputs.push(json!({ "name": name, "object": aid, "sha256": sum }));
     }
     let worker = attr(&job, JOB, "worker").unwrap_or(WORKER);
     Ok(json!({ "worker": worker, "task": task, "inputs": inputs }))
@@ -225,6 +228,20 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         "mediaType",
         "give the media type, e.g. application/pdf",
     )?;
+    // the file must be what the template promises
+    let template_id = single(&job, "template", "template")?;
+    let template = system.get(&template_id)?;
+    let expected = match attr(&template, TEMPLATE, "output").unwrap_or("pdf") {
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/pdf",
+    };
+    if media_type != expected {
+        return Err(bad_param(
+            "mediaType",
+            "the file is not of the template's output type",
+            "send the worker's file with its media type",
+        ));
+    }
     let title = attr(&job, JOB, "title").unwrap_or("Document").to_string();
     let filename = clean_filename(
         opt_str(params, "filename")?.unwrap_or(&title),
@@ -235,9 +252,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         .to_string();
     let bytes = caller.upload(handle)?;
     let own = system.put_upload(&bytes)?;
-    let template_id = single(&job, "template", "template")?;
-    // jobInput and store both hold the template to the version of the request.
-    let template = system.get(&template_id)?;
+    // jobInput and store both hold the template to the state of the request.
     let template_hash = same_template(system, &job, &template)?;
     let engine = format!(
         "{} ({tool_version})",
@@ -261,6 +276,8 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": "doc", "to": template_id }),
         json!({ "op": "update", "id": id, "types": { JOB: { "state": "done", "toolVersion": tool_version, "errorId": null } } }),
         json!({ "op": "link", "reference": LINK_JOB_RESULT, "from": id, "to": "doc" }),
+        // the data served their purpose; only their hash stays with the job and the document
+        json!({ "op": "text", "id": id, "textType": TEXT_DATA, "content": null }),
     ];
     for subject in refs(&job, "subjects") {
         ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": "doc", "to": subject }));
@@ -301,10 +318,13 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     if let Some(h) = hint {
         text.push_str(&format!("\n{h}"));
     }
-    let ops = vec![
+    let mut ops = vec![
         json!({ "op": "update", "id": id, "types": { JOB: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
         json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": text }),
     ];
+    if final_ {
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_DATA, "content": null }));
+    }
     system.order(&guarded(ops, id, &job))?;
     Ok(json!({ "job": id, "state": new_state, "attempts": attempts }))
 }
