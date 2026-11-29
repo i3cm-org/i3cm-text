@@ -43,7 +43,7 @@ Enforced in `src/typst_engine.rs`. Tests are in `tests/typst.rs`.
 | Page limit. A document with more than `Limits::max_pages` pages is refused with `template.too_many_pages`. | `compile` | `page_limit` |
 | Template size limit. A source larger than `Limits::max_template_bytes` is refused with `template.too_large` on every entry point (`render`, `render_text`, `count_images`). | `SandboxWorld::new` | `template_size_limit_holds_for_every_entry_point` |
 | Asset names are plain relative paths: no leading `/`, no empty, `.` or `..` segment, no backslash, no control characters, at most 255 bytes. Two names cannot point to the same file. Error: `template.bad_asset`. | `check_asset_name` in `src/lib.rs`, called from `SandboxWorld::new` | `asset_names_must_be_plain_relative_paths` |
-| Reserved names. An asset cannot replace `/main.typ`, `/data.json` or `/i3cm.typ`. | `SandboxWorld::new` | `asset_names_must_be_plain_relative_paths` |
+| Reserved names. An asset cannot replace `/main.typ`, `/data.json` or `/i3cm.typ`, nor `/factur-x.xml` (any case). | `SandboxWorld::new` | `asset_names_must_be_plain_relative_paths`, `templates_cannot_attach_files` |
 | Options are validated. A `today` that is not a calendar date is `template.bad_option`, not a panic. Only the Typst engine validates `today`; the DOCX engine passes it into the context as a string, and the worker validates it for both. | `SandboxWorld::new`, `format::parse_date` | `impossible_today_is_an_error_not_a_panic` |
 | Bounded number formatting. The helper `number` accepts 0 to 10 decimals, so a template cannot ask for a string of arbitrary length. | `src/i3cm.typ` | `number_decimals_are_bounded` |
 | Helpers validate their input. `date` accepts only real calendar dates written as exactly `YYYY-MM-DD` in digits; locale tags are read as in the Rust formatter. | `src/i3cm.typ` | `date_helper_checks_the_date`, `locale_tags_are_read_like_in_rust` |
@@ -56,6 +56,22 @@ Notes:
   not the layout work itself.
 - The Typst compiler has no instruction budget. A template such as `#while true {}` runs
   until the host stops it.
+
+### Attachments and e-invoices
+
+Enforced in `src/typst_engine.rs` and `src/einvoice.rs`. Tests are in `tests/einvoice.rs`.
+
+| Protection | Where enforced | Test |
+|---|---|---|
+| Templates may not attach files. An attached file would travel with the document unseen, and a second or forged `factur-x.xml` could pass for the e-invoice. A template that calls `pdf.attach` is refused with `template.attachment`, with or without an e-invoice. | `check_attachments` | `templates_cannot_attach_files` |
+| The engine's own attachment is checked by introspection, after layout. The document's attachment elements are queried: without an e-invoice there must be none; with one there must be exactly one, named `factur-x.xml`, whose bytes equal the XML the engine wrote. A template that suppresses or replaces the engine's attachment fails, it does not yield a PDF without the invoice. | `check_attachments` | `templates_cannot_attach_files` |
+| The file name is reserved. An asset called `factur-x.xml` (any case) is refused with `template.bad_asset`, so a template cannot supply the file. | `SandboxWorld::new` | `templates_cannot_attach_files` |
+| Amounts come from one computation. The engine computes line totals, the VAT breakdown and the totals in decimal arithmetic and gives the same values to the template and to the XML. Amounts given in the data must agree (`einvoice.amount_mismatch`). The picture and the XML cannot be made to differ through the data. A template can still print other figures than `data` holds; that is the template author's doing. | `einvoice::prepare` | `amounts_are_computed_once_and_shown_as_written`, `given_amounts_must_agree` |
+| Bounded numbers. A number has at most 13 digits before the point and 6 decimals, no exponent, and an absolute value of at most 10^12. A line amount beyond that and a VAT rate outside 0 to 100 are refused. An invoice has at most 1000 lines. Arithmetic is in 128-bit integers. | `Dec::parse`, `read` | `findings_of_the_first_review`, `decimals` (unit test) |
+| Bounded, clean texts. Every text is at most 1000 characters and holds no control character except line feeds and no character XML 1.0 forbids (U+FFFE, U+FFFF); exemption reasons included. Texts are escaped when written to the XML. Codes (country, currency, unit, VAT category, type, payment means) and dates are checked for their form. | `check_text`, `esc`, `read` | `the_data_must_meet_the_rules`, `findings_of_the_first_review` |
+| The PDF post-processing reads only structure. To add the Factur-X metadata, the engine finds the XMP stream through `startxref` in the last 64 bytes, the trailer's `/Root`, the catalog's `/Metadata` and the stream's `/Length`. It never searches the file for a marker, so no text of the document can be taken for a PDF object. | `parse_xref`, `catalog`, `metadata`, `add_xmp` | `marker_texts_in_the_data_do_not_disturb_the_pdf`, `the_xref_table_still_points_at_every_object` |
+| Other layouts are refused, not guessed at. The post-processing expects what the Typst version in use writes: one classic cross-reference table (no `/Prev`, no `/XRefStm`), every object at its offset, an uncompressed metadata stream, exactly one `rdf:Description`, no Factur-X metadata yet. Anything else is `einvoice.pdf_layout`. | `parse_xref`, `object_dict`, `metadata`, `add_xmp` | n/a |
+| The result is checked. After the metadata are added, the structure is checked by following the objects from the catalog: output intent, exactly one associated file, its file specification, relationship and media type, the name tree, and the XMP values. | `check_pdf` | `the_pdf_carries_the_invoice`, `marker_texts_in_the_data_do_not_disturb_the_pdf` |
 
 ## DOCX engine
 
@@ -295,6 +311,13 @@ long-lived native process without them.
 
 ## Residual risks
 
+- **No PDF/A validation.** An e-invoice PDF is written as PDF/A-3b by Typst and then
+  changed by this crate (XMP metadata, cross-reference offsets). `check_pdf` checks the
+  structure only. No PDF/A validator (veraPDF, Mustang) was run on the result, so
+  conformance to PDF/A-3 is not established. The XML can be validated with
+  `tools/einvoice-check/check.py`; that is not part of the normal tests.
+- **E-invoice rules.** The engine checks the form of the data and a list of EN 16931
+  rules, not all of them. Codes are checked for their form, not against code lists.
 - **Typst CPU and memory.** Loops, recursion and large layouts in Typst are bounded only by
   the host's time and memory limits. `max_pages` is checked after layout.
 - **Memory of the tag engine.** Fuel bounds instructions and the output of each part is

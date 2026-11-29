@@ -76,11 +76,12 @@ with tags (`engine` `odt`).
 | `engine` | `typst`, `docx`, `odt` | The engine that fills the template |
 | `output` | `pdf`, `docx`, `odt` | Format of the result |
 | `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only and only in a worker build with the feature `docx-pdf` |
+| `eInvoice` | `factur-x-en16931`, `factur-x-basic`; optional | Embeds an electronic invoice (EN 16931, CII) in the PDF as Factur-X / ZUGFeRD, in this profile. Only with `engine` `typst` and `output` `pdf`; the PDF is PDF/A-3b. See [E-invoices](#e-invoices) |
 | `pdfStandard` | string, optional | PDF standard, passed to the worker as it is. It must be one the job's worker can write, see the checks of `request` |
 | `locale` | string, optional | Locale for numbers, money and dates |
 | `dataRule` | string, optional | JSON: how the data are read, see [The data of a document](#the-data-of-a-document) |
 | `forType` | string, optional, indexed | The template is made for objects of this type; `request` and `startRun` refuse others. Empty means any type |
-| `titlePattern` | string, optional | Title and file name of generated documents |
+| `titlePattern` | string, optional | Title and file name of generated documents; `{field}` or `{a.b.c}` takes a value from the data, see [The title pattern](#the-title-pattern) |
 | `status` | `draft`, `active`, `retired`; indexed | A template that is not `active` can be used only by someone who may write it |
 
 Texts:
@@ -390,7 +391,8 @@ A job is made from the template as it was at the request. The job records that s
 decides the rendering:
 
 - the `sha256` of the template's file, as the kernel gives it in the object view;
-- the attributes `engine`, `output`, `pdfRoute`, `pdfStandard` and `locale`;
+- the attributes `engine`, `output`, `pdfRoute`, `pdfStandard` and `locale`, and
+  `eInvoice` when it is set;
 - for each asset: its `name` and the `sha256` of its file.
 
 The text is written as lines in a fixed order, joined by line feeds, so the hash does not
@@ -404,8 +406,12 @@ output <value>
 pdfRoute <value>
 pdfStandard <value>
 locale <value>
+eInvoice <value>
 asset "<name>" <sha256 of the asset file>
 ```
+
+The `eInvoice` line is written only when the attribute is set and not blank. So the hash
+of a template without it is the same as before the attribute existed.
 
 There is one `asset` line per asset, sorted by name. An asset without a name counts with
 the name `""`.
@@ -425,11 +431,31 @@ Everything else does not count. Renaming or retiring a template, or changing its
 The object version of the template cannot be used for this. The kernel moves the version
 also when a job is linked to the template, so every request would look like a change.
 
+### E-invoices
+
+A template with `eInvoice` makes invoices with an embedded electronic invoice. The worker
+`templates` then reads the invoice from the job's data, computes its amounts and writes
+the XML. So the data of such a template are not free: the data rule must deliver the
+fixed invoice form, with `invoice`, `seller`, `buyer`, `lines` and optionally `payment`.
+The form, the computed fields (`lines[].total`, `totals`) and the rules are described in
+[README.md](README.md#e-invoices-factur-x--zugferd).
+
+- The default rule and `follow` give the attributes of objects under their own names.
+  They fit only if the objects happen to have that form. In general an operation (`op`)
+  of the module that owns the invoices builds it.
+- The amounts are computed by the worker, not taken from the data. Amounts the data give
+  must agree with the computed ones.
+- The module does not check the data against the invoice form at the request. Data that
+  do not fit fail at the drone, with an error id `einvoice.…` reported through `fail`.
+- The invoice number is at `invoice.number`. A `titlePattern` reaches it with a path, for
+  example `Rechnung {invoice.number}`.
+
 ### The title pattern
 
 `titlePattern` gives the title of the job and of the document. `{field}` is replaced by
-the top-level field of the data with that name. Any top-level field can be used; white
-space around the name inside the braces is ignored:
+the top-level field of the data with that name. `{a.b}` and `{a.b.c}` follow a path of
+object keys, for example `{invoice.number}`. A path has at most three keys; a deeper one
+gives nothing. White space around the whole name inside the braces is ignored:
 
 - a string or a number is inserted;
 - a missing field or any other value gives nothing;
@@ -447,6 +473,8 @@ document `Document`.
 | `Rechnung {number}` | `{"number": "R-1"}` | `Rechnung R-1` |
 | `{n}. Mahnung {missing} {o}` | `{"n": 3, "o": {}}` | `3. Mahnung` |
 | `offen {` | any | `offen {` |
+| `Rechnung {invoice.number}` | `{"invoice": {"number": "R-1"}}` | `Rechnung R-1` |
+| `{a.b.c.d}` | `{"a": {"b": {"c": {"d": "x"}}}}` | empty: the path is too deep |
 
 ## Operations for people
 
@@ -478,11 +506,14 @@ caller's identity before anything is written:
    | Worker `templates`, `docx` to `pdf` (`pdfRoute` `worker`) | none, `a-2b` |
    | Worker `templates`, every other job | none, `a-1b`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `ua-1` |
 
-10. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
-11. Every object can be read. Otherwise `tpl.not_found`.
-12. If the template has a `forType`, every object carries that type. Otherwise
+10. `eInvoice`, if set, names a known profile (`factur-x-en16931` or `factur-x-basic`),
+    the template has `engine` `typst` and `output` `pdf`, and its `pdfStandard` is empty or
+    `a-3b`. Otherwise `tpl.bad_template`.
+11. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
+12. Every object can be read. Otherwise `tpl.not_found`.
+13. If the template has a `forType`, every object carries that type. Otherwise
     `tpl.wrong_type`. An empty or blank `forType` means any type.
-13. The caller may create a `dms:Document` in the room of the first object. Otherwise
+14. The caller may create a `dms:Document` in the room of the first object. Otherwise
     `tpl.no_target_rights`.
 
 Both operations also choose the job's worker here. A template with `engine` `docx` or
@@ -504,7 +535,7 @@ other template gets `templates`.
 and accepts the template; a drone with the default build then fails every such job with
 `worker.bad_task`.
 
-Check 13 exists because of where the document goes. The document is filed in the room of
+Check 14 exists because of where the document goes. The document is filed in the room of
 the first object. It holds data read with the caller's rights, and everyone who reads that
 room can see it. So only someone who could file a document there may ask for one. A
 request without objects targets the module room `tpl`, with the same check.
@@ -731,6 +762,7 @@ Answer:
   | `today` | the job's `documentDate` | error `tpl.broken_job` |
   | `name` | the job's `title` | `document` |
   | `pdfStandard` | the template's `pdfStandard` | field left out when the attribute is absent or blank |
+  | `eInvoice` | the template's `eInvoice`, trimmed | field left out when the attribute is absent or blank |
 
 - `inputs`: a list of `{name, object, sha256}`. `object` is the id of an object whose
   content the drone reads. The first entry is always `template`: the template itself. The
@@ -982,7 +1014,7 @@ and statuses and are not in this table.
 | `tpl.no_content` | 422 | The template has no file |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation of the rule is not in `dataOperations` of the tenant's `tpl:Settings` |
-| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, `odt` to `pdf` is asked with `pdfRoute` `worker`, or its `pdfStandard` cannot be written on its route |
+| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, `odt` to `pdf` is asked with `pdfRoute` `worker`, its `pdfStandard` cannot be written on its route, or its `eInvoice` is unknown or set without `typst`, `pdf` and an empty or `a-3b` `pdfStandard` |
 | `tpl.result_too_large` | 422 | The file handed to `store` is larger than 16 MiB |
 | `tpl.data_too_large` | 422 | The data text is larger than 4 MiB |
 | `tpl.too_many_objects` | 422 | More than 50 objects for one document, or more than 100 at a followed end |

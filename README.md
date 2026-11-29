@@ -156,6 +156,7 @@ or code. `datetime.today()` returns `Options::today`.
   font and is then available by its family name in `set text(font: …)`. A font file that
   does not parse is refused with `template.bad_font`.
 - The names `main.typ`, `data.json` and `i3cm.typ` are reserved (`template.bad_asset`).
+  So is `factur-x.xml`, in any case.
 - An asset whose content is WebAssembly is refused, whatever its name
   (`template.bad_asset`).
 
@@ -173,6 +174,8 @@ or code. `datetime.today()` returns `Options::today`.
 - Templates larger than `Limits::max_template_bytes` (`template.too_large`; checked by
   `render`, `render_text` and `count_images`).
 - Documents with more pages than `Limits::max_pages` (`template.too_many_pages`).
+- Attachments: a template that calls `pdf.attach` is refused with `template.attachment`.
+  See [E-invoices](#e-invoices-factur-x--zugferd).
 
 ### PDF standards
 
@@ -490,6 +493,251 @@ Word's for letters and invoices, not identical.
 The other way from DOCX to PDF is LibreOffice. It is not part of the library; see
 [The worker `templates-office`](#the-worker-templates-office).
 
+## E-invoices (Factur-X / ZUGFeRD)
+
+The Typst engine can embed an electronic invoice in the PDF it writes. The invoice follows
+EN 16931 in the syntax UN/CEFACT CII D16B and is embedded as Factur-X 1.0 (ZUGFeRD 2.x).
+The picture and the XML come from the same data: the engine reads the invoice from the
+data, checks it, computes every amount, hands the data with the computed amounts to the
+template and writes the XML from them. Code: `src/einvoice.rs`; tests: `tests/einvoice.rs`.
+
+Set `Options::e_invoice` to a profile:
+
+| Profile | Value | What it leaves out |
+|---|---|---|
+| EN16931 | `factur-x-en16931` | nothing |
+| BASIC | `factur-x-basic` | the seller's `contact`, `lines[].sellerId`, `lines[].description`, `payment.accountName`, `payment.bic` |
+
+Any other value is `einvoice.bad_profile`. The fields BASIC leaves out may still be in the
+data and can be shown by the template; they are only not written to the XML.
+
+Only the Typst engine embeds an e-invoice, and only in PDF/A-3b. With a profile set, the
+PDF is written as `a-3b`; `Options::pdf_standard` may be `None` or `a-3b`, anything else
+is `template.bad_option`. There is no XRechnung syntax (UBL or plain CII without PDF), and
+nothing is sent anywhere: the result is a PDF.
+
+### The data
+
+The data of the template must hold an invoice in this fixed form. Other keys are left
+alone and reach the template unchanged (the example uses `lines[].unitName`).
+
+```json
+{ "invoice": { "number": "R-2026-0815", "date": "2026-11-29", "currency": "EUR",
+               "type": "380", "dueDate": "2026-12-13", "paymentTerms": "…",
+               "period": { "start": "2026-11-01", "end": "2026-11-30" },
+               "deliveryDate": "2026-11-30", "buyerReference": "…", "orderReference": "…",
+               "note": "…", "exemptionReasons": { "E": "…" } },
+  "seller": { "name": "…", "street": "…", "postcode": "…", "city": "…", "country": "DE",
+              "vatId": "DE123456789", "taxNumber": "…", "registration": "HRB …",
+              "email": "…", "contact": { "name": "…", "phone": "…", "email": "…" } },
+  "buyer":  { "name": "…", "street": "…", "postcode": "…", "city": "…", "country": "DE",
+              "vatId": "…", "number": "…", "email": "…" },
+  "payment": { "means": "58", "iban": "…", "bic": "…", "accountName": "…" },
+  "lines": [ { "id": "1", "name": "…", "description": "…", "sellerId": "…",
+               "quantity": 4, "unit": "H87", "unitPrice": 62.5,
+               "vatCategory": "S", "vatRate": 19 } ] }
+```
+
+`invoice` (required):
+
+| Field | | Rule |
+|---|---|---|
+| `number` | required | text |
+| `date` | required | `YYYY-MM-DD`, a calendar date, exactly ten characters |
+| `currency` | required | ISO 4217 code: three capital letters |
+| `type` | optional, default `380` | `380` invoice, `381` credit note, `384`, `389` or `326` |
+| `dueDate` | optional | date |
+| `paymentTerms` | optional | text |
+| `period` | optional | object with `start` and `end`, both required dates; the end may not lie before the start |
+| `deliveryDate` | optional | date |
+| `buyerReference`, `orderReference`, `note` | optional | text |
+| `exemptionReasons` | optional | object: a text per VAT category (`S`, `Z`, `E`, `AE`, `G`); another key is refused |
+
+`seller` and `buyer` (both required):
+
+| Field | | Rule |
+|---|---|---|
+| `name` | required | text |
+| `country` | required | ISO 3166 code: two capital letters |
+| `street`, `postcode`, `city` | optional | text |
+| `vatId` | optional | VAT identifier: begins with two capital letters, 4 to 20 letters and digits; white space is removed |
+| `email` | optional | text |
+| `taxNumber`, `registration` | optional, seller only | text |
+| `contact` | optional, seller only | object with `name`, `phone`, `email`, all optional |
+| `number` | optional, buyer only | the buyer's number at the seller |
+
+`payment` (optional):
+
+| Field | | Rule |
+|---|---|---|
+| `means` | optional, default `58` | payment means code (UNTDID 4461): `10`, `30`, `42`, `48`, `57` or `58` |
+| `iban` | required for `30` and `58` | 5 to 34 letters and digits; white space is removed |
+| `bic`, `accountName` | optional | text |
+
+`lines` (required, 1 to 1000 entries):
+
+| Field | | Rule |
+|---|---|---|
+| `name` | required | text |
+| `quantity` | required | number; may be negative (a returned item) |
+| `unit` | required | unit code of UN/ECE Recommendation 20: one to three capital letters or digits, for example `C62`, `H87`, `HUR`, `DAY`, `LS` |
+| `unitPrice` | required | net price, number, not negative |
+| `vatRate` | required | percent, 0 to 100; above 0 for `S`, exactly 0 for `Z`, `E`, `AE`, `G` |
+| `vatCategory` | optional, default `S` | `S` standard rate, `Z` zero rate, `E` exempt, `AE` reverse charge, `G` export outside the EU |
+| `id` | optional, default the position from 1 | text |
+| `description`, `sellerId` | optional | text |
+
+The VAT categories `K` (intra-community supply) and `O` (not subject to VAT) are refused
+for now. `K` needs a delivery address and `O` excludes every other category; the engine
+writes neither.
+
+Texts are trimmed, at most 1000 characters long and may hold no control characters except
+line feeds, and no character XML forbids. A number may be given as a JSON number or as a
+text. It is a decimal number with at most 6 decimals and an absolute value of at most
+10^12; exponent notation is refused. A line total beyond that bound is refused too. The unit code is checked for its form only, not
+against the code list; the same holds for country and currency codes.
+
+### What the engine computes
+
+The amounts are computed, not taken from the data. The engine adds them to the data the
+template sees, all as numbers:
+
+- `lines[i].total`: quantity times unit price;
+- `totals.net`: the sum of the line totals;
+- `totals.taxes`: one entry per VAT category and rate, with `category`, `rate`, `base`
+  (the sum of the line totals of that category and rate) and `amount` (the VAT);
+- `totals.tax`: the sum of the VAT amounts;
+- `totals.gross`: net plus tax;
+- `totals.due`: equal to `gross`.
+
+The same values go into the XML. If the data already give `lines[i].total`, or `totals`
+with `net`, `tax`, `gross` or `due`, each given amount must agree with the computed one
+after rounding to two decimals. Otherwise the error is `einvoice.amount_mismatch`, which
+names the field, the given and the computed amount. Leave the amounts out of the data.
+
+Arithmetic is decimal, in whole millionths, never in floating point. Each amount is
+rounded once, from the exact product, to two decimals, half away from zero:
+
+- a line total from quantity times price;
+- the VAT of a category and rate from its base times the rate. VAT is computed per
+  category and rate on the summed base, not per line.
+
+Sums add rounded amounts and are not rounded again. Example: 1216.00 at 19 % gives 231.04;
+3 times 0.333333 gives 1.00.
+
+### Rules enforced
+
+Beyond the form of the data, these rules of EN 16931 are checked. A breach is
+`einvoice.bad_data`, with the rule in the description.
+
+| Rule | What is checked |
+|---|---|
+| BR-16 | An invoice has at least one line |
+| BR-27 | The net price of a line is not negative |
+| BR-CO-9 | A VAT identifier begins with the country code |
+| BR-S-02, BR-Z-02, BR-E-02 | With category `S`, `Z` or `E` the seller has `vatId` or `taxNumber` |
+| BR-AE-02 | With `AE` the seller has `vatId` or `taxNumber` and the buyer has `vatId` |
+| BR-G-02 | With `G` the seller has `vatId` |
+| BR-E-10, BR-AE-10, BR-G-10 | With `E`, `AE` or `G`, `invoice.exemptionReasons` gives the reason for that category |
+| BR-CO-26 | The seller has `vatId` or `registration` |
+| BR-CO-25 | An amount due above 0 needs `dueDate` or `paymentTerms` |
+
+Also refused: an invoice whose total or VAT is negative. Write a credit note (type `381`)
+with positive amounts instead. A single line with a negative quantity is fine.
+
+The engine does not check every rule of EN 16931. Use the validators below for that.
+
+### Templates
+
+The template shows the invoice from `data`, including the computed `lines[i].total` and
+`totals`. It does not attach anything itself:
+
+- The engine appends the attachment of `factur-x.xml` to the template, with the
+  relationship `alternative` and the media type `text/xml`.
+- A template may not call `pdf.attach`, with or without an e-invoice. A document with any
+  other attachment than the engine's own is refused with `template.attachment`.
+- The asset name `factur-x.xml` is reserved, in any case (`template.bad_asset`).
+
+After the export the engine adds the Factur-X schema and values to the XMP metadata of
+the PDF and checks the structure of the result.
+
+### Errors
+
+| Error id | Cause |
+|---|---|
+| `einvoice.bad_profile` | The profile is not `factur-x-en16931` or `factur-x-basic` |
+| `einvoice.missing` | A required field is missing; the description names it, for example `lines[0].unit` |
+| `einvoice.bad_data` | A field has the wrong form or breaks one of the rules above |
+| `einvoice.amount_mismatch` | An amount given in the data differs from the computed one |
+| `einvoice.pdf_layout` | The PDF does not have the layout the post-processing expects. This is a fault of the renderer, not of the template |
+| `template.attachment` | The template attaches files |
+| `template.bad_option` | A PDF standard other than `a-3b` was asked together with an e-invoice |
+
+### Example
+
+`examples/typst/einvoice.typ` with `examples/data/einvoice.json` is an invoice with four
+lines at two VAT rates. The tests in `tests/einvoice.rs` render it; the worker test
+`worker/tests/task.rs` runs it as a job. From code:
+
+```rust
+let options = Options {
+    today: "2026-11-29".into(),
+    e_invoice: Some("factur-x-en16931".into()),
+    ..Options::default()
+};
+let r = typst_engine::render(&template, &data, &assets, &options)?;
+```
+
+`einvoice::prepare(data, profile)` gives the data with the computed amounts and the XML
+without rendering. `einvoice::check_pdf(pdf, profile)` checks the structure of a result.
+
+### Validating
+
+The XML can be validated with free tools. `tools/einvoice-check/check.py` checks each
+given file against
+
+- the Factur-X XSD of its profile. The script expects the schemas in the folders
+  `facturx-en16931/` and `facturx-basic/`, as the `factur-x` Python package ships them;
+- the EN 16931 Schematron for CII, as the compiled XSLT `EN16931-CII-validation.xslt` of
+  the CEN validation artefacts (release `en16931-cii-1.3.17` was used).
+
+It needs the Python packages `lxml` and `saxonche`. Neither the schemas nor the artefacts
+are part of this repository.
+
+```sh
+python3 tools/einvoice-check/check.py --xsd-root <dir with the schema folders> \
+  --xslt <EN16931-CII-validation.xslt> invoice.xml
+```
+
+The script prints each finding and ends with status 0 when every file passes. Schematron
+findings flagged as warnings do not fail a file.
+
+The test `external_validation` runs such a command over generated invoices when the
+environment variable `I3CM_EINVOICE_CHECK` holds it; the files are appended as arguments.
+Without the variable the test passes without validating anything.
+
+```sh
+I3CM_EINVOICE_CHECK="python3 tools/einvoice-check/check.py --xsd-root <dir> --xslt <xslt>" \
+  cargo test --test einvoice external_validation
+```
+
+It covers six cases, each in both profiles: the example; reverse charge (`AE`); a credit
+note (`381`); parties with a country only; a line with a negative quantity; and a rounding
+case with one line and payment means `30`.
+
+What is not validated: **PDF/A-3 conformance.** No PDF/A validator was run on the result,
+neither veraPDF nor Mustang. `check_pdf` checks only the structure of the PDF:
+
+- the catalog has an output intent and exactly one associated file (`/AF`);
+- that file specification is `factur-x.xml` with the relationship `Alternative`, and its
+  embedded file has the type `text/xml`;
+- it is the only embedded file in the name tree;
+- the XMP metadata identify PDF/A part 3 (`pdfaid:part`) and carry the Factur-X extension
+  schema (prefix `fx`) with file name, document type `INVOICE`, version `1.0` and the
+  conformance level of the profile.
+
+Validate the PDFs of your templates with a PDF/A validator before you rely on them.
+
 ## Locale formatting
 
 The rules live in `src/format.rs` (DOCX filters) and `src/i3cm.typ` (Typst helpers). A test
@@ -536,6 +784,7 @@ pub struct Options {
     pub locale: String,               // default "de-DE"
     pub today: String,                // default "2026-01-01"
     pub pdf_standard: Option<String>, // default None; Typst engine only
+    pub e_invoice: Option<String>,    // default None; Typst engine only
     pub limits: Limits,
 }
 ```
@@ -595,6 +844,7 @@ The task is a JSON object:
 | `locale` | locale tag | `"de-DE"` |
 | `today` | `YYYY-MM-DD`, a real calendar date | required |
 | `pdfStandard` | see [PDF standards](#pdf-standards) | none |
+| `eInvoice` | `"factur-x-en16931"` or `"factur-x-basic"`; only with `typst` → `pdf`, else `worker.bad_task`. See [E-invoices](#e-invoices-factur-x--zugferd) | none |
 | `name` | base name of the output file | `"document"` |
 
 ```json
@@ -832,8 +1082,9 @@ one input; `template=…` is the template.
   outside itself. SVG pictures, macros, OLE objects and other binary embeddings are refused
   (`docx.bad_archive`), and so are linked pictures and fields that include files
   (`docx.external_link`). Hyperlinks are allowed.
-- No Factur-X / ZUGFeRD embedding. PDF/A-3 output is available, but the engine does not
-  attach an invoice XML.
+- E-invoices: profiles EN16931 and BASIC only, VAT categories `K` and `O` not yet, no
+  XRechnung syntax, no sending. The PDF/A-3 conformance of the result was not validated
+  with a PDF/A validator.
 - No `{%tc %}` (table columns) or `{%r %}` (runs) tags as in docxtpl, and no Jinja
   comments (`{# … #}`).
 - Tags work only in document text. A tag in an attribute, for example a hyperlink target
