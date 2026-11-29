@@ -12,7 +12,7 @@
 //!   that room, so only someone who could file it there may ask for it.
 //!
 //! The job is written by the module's carrier: it holds the data as text `data`, its hash, the
-//! template's version, the date of the document and the target room.
+//! template's state (hash), the date of the document and the target room.
 
 use serde_json::{Value, json};
 
