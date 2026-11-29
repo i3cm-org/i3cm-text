@@ -673,7 +673,9 @@ fn the_worker_is_chosen_at_request() {
         "templates-office"
     );
     assert_eq!(
-        worker_of(json!({ "engine": "docx", "output": "pdf", "pdfRoute": "worker" })),
+        worker_of(
+            json!({ "engine": "docx", "output": "pdf", "pdfRoute": "worker", "pdfStandard": "a-2b" })
+        ),
         "templates"
     );
     // jobInput names the job's worker
