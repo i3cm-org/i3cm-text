@@ -192,6 +192,11 @@ exactly, in lower case (see [MODULE.md](MODULE.md)).
 The PDF's timestamp is `Options::today` and its document identifier is fixed, so the output
 is reproducible.
 
+Sample outputs were checked with a PDF/A validator: a letter written as PDF/A-3b and as
+PDF/A-2b was found compliant. See
+[Validating the PDF](#validating-the-pdf) for the tool, the samples and what this does
+and does not show.
+
 ### Errors
 
 Compile errors come back as `template.compile_failed`. The description has one line per
@@ -799,8 +804,10 @@ note (`381`); parties with a country only; a line with a negative quantity; cash
 invoice not subject to VAT (`O`); and a rounding case with one line and payment means
 `30`.
 
-What is not validated: **PDF/A-3 conformance.** No PDF/A validator was run on the result,
-neither veraPDF nor Mustang. `check_pdf` checks only the structure of the PDF:
+### Validating the PDF
+
+The engine has one built-in check of the PDF, `check_pdf`. It is a check of the structure,
+not of PDF/A conformance:
 
 - the catalog has an output intent and exactly one associated file (`/AF`);
 - that file specification is `factur-x.xml` with the relationship `Alternative`, and its
@@ -810,7 +817,37 @@ neither veraPDF nor Mustang. `check_pdf` checks only the structure of the PDF:
   schema (prefix `fx`) with file name, document type `INVOICE`, version `1.0` and the
   conformance level of the profile.
 
-Validate the PDFs of your templates with a PDF/A validator before you rely on them.
+PDF/A conformance was checked on sample outputs with the free Mustang validator
+(Mustang-CLI 2.26.0). It validates PDF/A with veraPDF and the embedded XML with the
+Factur-X and EN 16931 Schematron. The PDFs were produced by this code with Typst 0.15.1.
+
+| Sample | Result |
+|---|---|
+| The e-invoice example, profile EN16931 | PDF/A-3b compliant, XML valid, valid overall |
+| The e-invoice example, profile BASIC | PDF/A-3b compliant, XML valid, valid overall |
+| A minimal invoice with VAT category `O` | PDF/A-3b compliant, XML valid, valid overall |
+| A letter from a Typst template as PDF/A-3b | PDF/A compliant |
+| A letter from a Typst template as PDF/A-2b | PDF/A compliant |
+| A DOCX template to PDF/A-2b through LibreOffice | PDF/A compliant |
+
+- For the three e-invoices veraPDF reported no failed assertion.
+- Each of the three XML files has one warning, `PEPPOL-EN16931-R008` ("no empty
+  elements"), for `ApplicableHeaderTradeDelivery`. The CII schema requires that element,
+  and it stays empty when the invoice has no delivery date.
+- Mustang reports the three documents without an e-invoice as "invalid" overall, only
+  because they carry no e-invoice. Their PDF/A check passed.
+
+This is a check of sample outputs with one version of one validator. It is not a
+guarantee for every template. A template brings its own content, for example fonts and
+images, and can still lead to a PDF that does not conform. `check_pdf` remains the only
+check that runs with every render.
+
+To repeat the check for your own templates, run Mustang-CLI on a result. It needs Java 21
+and no network:
+
+```sh
+java -jar <Mustang-CLI jar> --action validate --source <pdf>
+```
 
 ## Locale formatting
 
@@ -1158,7 +1195,8 @@ one input; `template=…` is the template.
   (`docx.external_link`). Hyperlinks are allowed.
 - E-invoices: profiles EN16931 and BASIC only, VAT category `K` not yet, no allowances,
   charges or prepaid amounts (see [Limits](#limits)), no XRechnung syntax, no sending.
-  The PDF/A-3 conformance of the result was not validated with a PDF/A validator.
+  PDF/A conformance was checked on sample outputs only; see
+  [Validating the PDF](#validating-the-pdf).
 - No `{%tc %}` (table columns) or `{%r %}` (runs) tags as in docxtpl, and no Jinja
   comments (`{# … #}`).
 - Tags work only in document text. A tag in an attribute, for example a hyperlink target

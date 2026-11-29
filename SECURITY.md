@@ -311,11 +311,18 @@ long-lived native process without them.
 
 ## Residual risks
 
-- **No PDF/A validation.** An e-invoice PDF is written as PDF/A-3b by Typst and then
-  changed by this crate (XMP metadata, cross-reference offsets). `check_pdf` checks the
-  structure only. No PDF/A validator (veraPDF, Mustang) was run on the result, so
-  conformance to PDF/A-3 is not established. The XML can be validated with
-  `tools/einvoice-check/check.py`; that is not part of the normal tests.
+- **PDF/A conformance is checked on samples only.** An e-invoice PDF is written as
+  PDF/A-3b by Typst and then changed by this crate (XMP metadata, cross-reference
+  offsets). The built-in `check_pdf` checks the structure only. Sample outputs were
+  validated with Mustang-CLI 2.26.0 (veraPDF for PDF/A, Schematron for the XML): the
+  e-invoice example in both profiles and a minimal invoice with VAT category `O` were
+  PDF/A-3b compliant with valid XML; a Typst letter as PDF/A-3b and PDF/A-2b and a DOCX
+  to PDF/A-2b through LibreOffice were PDF/A compliant. That is one validator version on
+  a few samples, not a guarantee for every template: content a template brings, such as
+  fonts or images, can still make a PDF non-conforming. No validator runs in the normal
+  tests or at render time. Validate the PDFs of your own templates; the README says how.
+  The XML alone can be validated with `tools/einvoice-check/check.py`, which is not part
+  of the normal tests either.
 - **E-invoice rules.** The engine checks the form of the data and a list of EN 16931
   rules, not all of them. Currency, country and unit codes are checked against the code
   lists of the validation artefacts, release 1.3.17; the lists are fixed in the source and
