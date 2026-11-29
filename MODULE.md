@@ -459,6 +459,7 @@ error of the call. It is listed in `skipped` with the error id, and no job is op
 it. Any error for one object ends there: `tpl.not_found`, `tpl.wrong_type`,
 `tpl.no_target_rights`, `tpl.bad_data_rule`, `tpl.data_too_large`,
 `tpl.too_many_objects`, and also an error of the kernel or of the data operation.
+`errorId` is `null` if the error has no id.
 
 Request and answer (from the tests: the caller may not file documents in the room of
 `I2`):
@@ -484,9 +485,9 @@ call creates a new run.
 A run can be continued only by the caller who started it, with the same template and the
 same condition. The condition must be exactly the text stored in the run's `filter`: a
 `where` expression is compared literally, character by character. Any other call with
-`run` answers `tpl.not_found`. The order of a
-continuation is valid only if the run still has the version the operation read
-(`expectVersions`), so two continuations at the same time cannot lose a `total`.
+`run` answers `tpl.not_found`. The order of a continuation is valid only if the run still
+has the version the operation read (`expectVersions`), so two continuations at the same
+time cannot lose a `total`.
 
 A new run is created in the room `tpl` with the condition in `filter` (a filter name is
 stored with a leading `@`). Each call adds the number of jobs it opened to `total`.
@@ -849,16 +850,16 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 # result: target/wasm32-wasip2/release/tpl_ops.wasm
 ```
 
-The script `pack.mjs` of the i3cm base repository packs the module: the catalog part built
-from `i3cm/`, the component, the files in `i3cm/i18n/` and the sources. The module requires `dms`, so the
-packer needs the `dms` module repository to resolve `dms:Document`. Pass it with
-`--module`:
+The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module: the
+catalog part built from `i3cm/`, the component, the files in `i3cm/i18n/` and the sources.
+The module requires `dms`, so the packer needs the `dms` module repository to resolve
+`dms:Document`. Pass it with `--module`:
 
 ```sh
-node <i3cm base repository>/…/pack.mjs <types dir> . \
+node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module <dms repo>
+  --module <dms repository>
 ```
 
 The tests of the operations run natively, without a kernel. They use a fake `Host` that
