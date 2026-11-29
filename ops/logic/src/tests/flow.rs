@@ -195,6 +195,9 @@ fn titles() {
     assert_eq!(title("Rechnung {number}", &d), "Rechnung R-1");
     assert_eq!(title("{n}. Mahnung {missing} {o}", &d), "3. Mahnung");
     assert_eq!(title("offen {", &d), "offen {");
+    let inv = json!({ "invoice": { "number": "R-7" }, "a": { "b": { "c": { "d": 1 } } } });
+    assert_eq!(title("Rechnung {invoice.number}", &inv), "Rechnung R-7");
+    assert_eq!(title("{a.b.c.d}|{invoice}|{x.y}", &inv), "||");
 }
 
 fn drone() -> Fake {

@@ -195,7 +195,16 @@ pub fn title(pattern: &str, data: &Value) -> String {
         match after.find('}') {
             Some(end) => {
                 let key = after[..end].trim();
-                match data.get(key) {
+                // a field of the data, or a path of at most 3 object keys (`invoice.number`)
+                let mut v = Some(data);
+                for (i, k) in key.split('.').enumerate() {
+                    v = if i < 3 {
+                        v.and_then(|v| v.get(k))
+                    } else {
+                        None
+                    };
+                }
+                match v {
                     Some(Value::String(s)) => out.push_str(s),
                     Some(Value::Number(n)) => out.push_str(&n.to_string()),
                     _ => {}

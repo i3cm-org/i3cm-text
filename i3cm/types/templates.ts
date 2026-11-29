@@ -9,7 +9,7 @@ import { Document } from "@i3cm/dms";
  * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
  * - `forType`: offered on objects of this type;
  * - `titlePattern`: title and file name of generated documents, e.g. `Rechnung {number}`
- *   (`{name}` takes a top-level field of the data);
+ *   (`{name}` takes a field of the data, `{invoice.number}` a path of up to three keys);
  * - texts `description` (for people) and `sample` (example data, JSON, for previews and checks).
  */
 @ns("tpl") @hasContent()
@@ -28,7 +28,7 @@ export class Template {
   /**
    * An electronic invoice (EN 16931, CII) embedded in the PDF as Factur-X / ZUGFeRD: profile
    * `factur-x-en16931` or `factur-x-basic`. Only with engine typst and output pdf; the PDF is
-   * PDF/A-3b. The data must then be an invoice in the fixed form (see MODULE.md); its amounts
+   * PDF/A-3b. The data must then be an invoice in the fixed form (see the README); its amounts
    * are computed by the worker, not taken from the data.
    */
   eInvoice?: Enum<"factur-x-en16931" | "factur-x-basic">;

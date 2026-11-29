@@ -5,7 +5,7 @@ usage: check.py --xsd-root DIR --xslt EN16931-CII-validation.xslt FILE.xml [...]
 
 DIR holds the Factur-X schemas in folders facturx-en16931/ and facturx-basic/ (as in the
 factur-x Python package); the XSLT is the compiled Schematron of the CEN validation artefacts
-(release en16931-cii-1.3.x). Needs lxml and saxonche. Exit status 0 when every file passes.
+(tested with release en16931-cii-1.3.17). Needs lxml and saxonche. Exit status 0 when every file passes.
 """
 import argparse, os, sys
 
