@@ -5,7 +5,7 @@
 //! ```json
 //! { "engine": "typst" | "docx", "output": "pdf" | "docx",
 //!   "data": { … }, "locale": "de-DE", "today": "2026-11-29",
-//!   "pdfStandard": "a-3b", "name": "invoice-R-2026-0815" }
+//!   "pdfStandard": "a-3b", "eInvoice": "factur-x-en16931", "name": "invoice-R-2026-0815" }
 //! ```
 //!
 //! Inputs: `template` (the template's content) and any number of assets, each by the name
@@ -83,6 +83,14 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
         .hint("Send the date as YYYY-MM-DD."));
     }
     options.pdf_standard = t["pdfStandard"].as_str().map(str::to_owned);
+    options.e_invoice = t["eInvoice"].as_str().map(str::to_owned);
+    if options.e_invoice.is_some() && (engine != "typst" || output != "pdf") {
+        return Err(Error::new(
+            "worker.bad_task",
+            "an e-invoice is embedded only by the Typst engine into PDF",
+        )
+        .hint("Send eInvoice only with engine typst and output pdf."));
+    }
     if engine == "docx"
         && output == "pdf"
         && !matches!(options.pdf_standard.as_deref(), None | Some("a-2b"))

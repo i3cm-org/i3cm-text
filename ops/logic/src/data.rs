@@ -277,6 +277,11 @@ pub fn template_hash(host: &dyn Host, template: &Value) -> Result<String, String
             if v.is_empty() { default.to_string() } else { v }
         ));
     }
+    // added only when set, so that the hash of templates without it stays as it was
+    let e_invoice = text(attrs.and_then(|a| a.get("eInvoice")));
+    if !e_invoice.trim().is_empty() {
+        lines.push(format!("eInvoice {}", e_invoice.trim()));
+    }
     let mut assets: Vec<(String, String)> = vec![];
     for aid in refs(template, "assets") {
         let a = host.get(&aid)?;

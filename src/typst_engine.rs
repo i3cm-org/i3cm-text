@@ -67,7 +67,13 @@ fn project_id(path: &str) -> Option<FileId> {
 }
 
 impl SandboxWorld {
-    fn new(template: &str, data: &Value, assets: &Assets, options: &Options) -> Result<Self> {
+    fn new(
+        template: &str,
+        data: &Value,
+        assets: &Assets,
+        options: &Options,
+        invoice_xml: Option<&str>,
+    ) -> Result<Self> {
         if template.len() > options.limits.max_template_bytes {
             return Err(Error::new(
                 "template.too_large",
@@ -111,7 +117,20 @@ impl SandboxWorld {
         };
 
         let main = id("/main.typ")?;
-        sources.insert(main, Source::new(main, template.to_owned()));
+        let mut text = template.to_owned();
+        if let Some(xml) = invoice_xml {
+            // The e-invoice is attached by the engine, after the template's own content; the
+            // template cannot reach or replace the file (reserved name, checked after layout).
+            files.insert(
+                id(&format!("/{}", crate::einvoice::FILE_NAME))?,
+                Bytes::new(xml.as_bytes().to_vec()),
+            );
+            text.push_str(&format!(
+                "\n#std.pdf.attach(\"/{}\", relationship: \"alternative\", mime-type: \"text/xml\", description: \"Factur-X invoice\")\n",
+                crate::einvoice::FILE_NAME
+            ));
+        }
+        sources.insert(main, Source::new(main, text));
         let helpers = id("/i3cm.typ")?;
         sources.insert(helpers, Source::new(helpers, HELPERS.to_owned()));
         let data_bytes = serde_json::to_vec(data).expect("JSON value serialises");
@@ -120,7 +139,9 @@ impl SandboxWorld {
         for (name, bytes) in assets {
             crate::check_asset_name(name)?;
             let path = format!("/{name}");
-            if matches!(path.as_str(), "/main.typ" | "/data.json" | "/i3cm.typ") {
+            if matches!(path.as_str(), "/main.typ" | "/data.json" | "/i3cm.typ")
+                || path.eq_ignore_ascii_case(&format!("/{}", crate::einvoice::FILE_NAME))
+            {
                 return Err(Error::new(
                     "template.bad_asset",
                     format!("reserved name: {name}"),
@@ -292,6 +313,31 @@ fn compile(world: &SandboxWorld, limits: &crate::Limits) -> Result<(PagedDocumen
     Ok((doc, warnings))
 }
 
+/// Templates may not attach files: an attached file would travel with the document unseen, and
+/// a second or forged `factur-x.xml` could pass for the e-invoice. With an e-invoice, the only
+/// attachment is the one the engine adds, with exactly its content.
+fn check_attachments(doc: &PagedDocument, xml: Option<&str>) -> Result<()> {
+    use typst::foundations::NativeElement;
+    use typst::introspection::Introspector;
+    use typst::pdf::AttachElem;
+    let found = doc.introspector().query(&AttachElem::ELEM.select());
+    let ours = |c: &typst::foundations::Content| {
+        c.to_packed::<AttachElem>().is_some_and(|a| {
+            xml.is_some_and(|x| a.data.as_slice() == x.as_bytes())
+                && a.path.derived.trim_start_matches('/') == crate::einvoice::FILE_NAME
+        })
+    };
+    let expected = usize::from(xml.is_some());
+    if found.len() != expected || (expected == 1 && !ours(&found[0])) {
+        return Err(Error::new(
+            "template.attachment",
+            "the template attaches files",
+        )
+        .hint("Remove pdf.attach from the template; an e-invoice is attached by the template's settings."));
+    }
+    Ok(())
+}
+
 /// Renders a Typst template with data into a PDF.
 pub fn render(
     template: &str,
@@ -299,9 +345,34 @@ pub fn render(
     assets: &Assets,
     options: &Options,
 ) -> Result<Rendered> {
-    let world = SandboxWorld::new(template, data, assets, options)?;
+    let profile = options
+        .e_invoice
+        .as_deref()
+        .map(crate::einvoice::Profile::parse)
+        .transpose()?;
+    let (data, xml) = match profile {
+        Some(p) => {
+            if !matches!(options.pdf_standard.as_deref(), None | Some("a-3b")) {
+                return Err(Error::new(
+                    "template.bad_option",
+                    "an e-invoice is embedded only in PDF/A-3b",
+                )
+                .hint("Leave pdfStandard out or set it to a-3b."));
+            }
+            let (d, x) = crate::einvoice::prepare(data, p)?;
+            (d, Some(x))
+        }
+        None => (data.clone(), None),
+    };
+    let world = SandboxWorld::new(template, &data, assets, options, xml.as_deref())?;
     let (doc, warnings) = compile(&world, &options.limits)?;
-    let standards = pdf_standards(options.pdf_standard.as_deref())?;
+    check_attachments(&doc, xml.as_deref())?;
+    let standard = if profile.is_some() {
+        Some("a-3b")
+    } else {
+        options.pdf_standard.as_deref()
+    };
+    let standards = pdf_standards(standard)?;
     let pdf_options = PdfOptions {
         ident: typst::foundations::Smart::Custom("i3cm-template".into()),
         creator: typst::foundations::Smart::Custom(Some("i3cm".into())),
@@ -315,6 +386,14 @@ pub fn render(
             describe_all(&world, &errors, Severity::Error).join("\n"),
         )
     })?;
+    let pdf = match profile {
+        Some(p) => {
+            let pdf = crate::einvoice::add_xmp(&pdf, p)?;
+            crate::einvoice::check_pdf(&pdf, p)?;
+            pdf
+        }
+        None => pdf,
+    };
     Ok(Rendered {
         pdf,
         pages: doc.pages().len(),
@@ -330,7 +409,7 @@ pub fn render_text(
     assets: &Assets,
     options: &Options,
 ) -> Result<Vec<String>> {
-    let world = SandboxWorld::new(template, data, assets, options)?;
+    let world = SandboxWorld::new(template, data, assets, options, None)?;
     let (doc, _) = compile(&world, &options.limits)?;
     Ok(doc.pages().iter().map(|p| frame_text(&p.frame)).collect())
 }
@@ -342,7 +421,7 @@ pub fn count_images(
     assets: &Assets,
     options: &Options,
 ) -> Result<usize> {
-    let world = SandboxWorld::new(template, data, assets, options)?;
+    let world = SandboxWorld::new(template, data, assets, options, None)?;
     let (doc, _) = compile(&world, &options.limits)?;
     fn count(frame: &typst::layout::Frame) -> usize {
         frame

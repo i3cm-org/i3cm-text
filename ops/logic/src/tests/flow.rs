@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::fake::{Fake, invoice, job, template, with_hash};
-use crate::data::{Rule, parse_rule, title};
+use crate::data::{Rule, parse_rule, template_hash, title};
 use crate::{fail, job_input, request, start_run, store};
 
 const NOW: &str = "2026-11-29T10:00:00Z";
@@ -1006,4 +1006,52 @@ fn a_blank_pdf_standard_is_not_sent() {
     let d = with_hash(drone().with("T", t));
     let a = job_input(&d, &json!({ "id": "J" })).unwrap();
     assert!(a["task"].get("pdfStandard").is_none());
+}
+
+#[test]
+fn e_invoices_need_typst_pdf_and_pdf_a_3b() {
+    let req = |attrs: &[(&str, &str)]| {
+        let mut t = template("active", None);
+        for (k, v) in attrs {
+            t["parts"][0]["attributes"][*k] = json!(v);
+        }
+        request(
+            &caller().with("T", t),
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW,
+        )
+    };
+    assert!(req(&[("eInvoice", "factur-x-en16931")]).is_ok());
+    assert!(req(&[("eInvoice", "factur-x-basic"), ("pdfStandard", "a-3b")]).is_ok());
+    for bad in [
+        vec![("eInvoice", "factur-x-en16931"), ("pdfStandard", "a-2b")],
+        vec![("eInvoice", "factur-x-en16931"), ("engine", "docx")],
+        vec![
+            ("eInvoice", "factur-x-en16931"),
+            ("engine", "docx"),
+            ("output", "docx"),
+        ],
+    ] {
+        assert_eq!(
+            err_id(&req(&bad).unwrap_err()),
+            "tpl.bad_template",
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_e_invoice_profile_reaches_the_worker_and_the_hash() {
+    let d = drone();
+    let plain = job_input(&d, &json!({ "id": "J" })).unwrap();
+    assert!(plain["task"].get("eInvoice").is_none());
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["eInvoice"] = json!("factur-x-basic");
+    let before = template_hash(&d, &d.views["T"]).unwrap();
+    let after = template_hash(&d, &t).unwrap();
+    assert_ne!(before, after);
+    let d = with_hash(drone().with("T", t));
+    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    assert_eq!(a["task"]["eInvoice"], "factur-x-basic");
 }

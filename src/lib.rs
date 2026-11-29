@@ -14,6 +14,7 @@
 //! limit. See `SECURITY.md`.
 
 pub mod docx;
+pub mod einvoice;
 pub mod format;
 pub mod minidocx;
 pub mod odt;
@@ -35,6 +36,9 @@ pub struct Options {
     pub today: String,
     /// PDF standard for Typst output: `None`, or `a-2b`, `a-3b`, `ua-1`, …
     pub pdf_standard: Option<String>,
+    /// An electronic invoice to embed (Typst only): `factur-x-en16931` or `factur-x-basic`.
+    /// The data must then hold an invoice in the form of [`einvoice`]; the PDF is PDF/A-3b.
+    pub e_invoice: Option<String>,
     /// Limits against hostile templates and data.
     pub limits: Limits,
 }
@@ -45,6 +49,7 @@ impl Default for Options {
             locale: "de-DE".into(),
             today: "2026-01-01".into(),
             pdf_standard: None,
+            e_invoice: None,
             limits: Limits::default(),
         }
     }

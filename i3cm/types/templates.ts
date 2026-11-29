@@ -25,6 +25,13 @@ export class Template {
    */
   pdfRoute?: Enum<"office" | "worker">;
   pdfStandard?: string;
+  /**
+   * An electronic invoice (EN 16931, CII) embedded in the PDF as Factur-X / ZUGFeRD: profile
+   * `factur-x-en16931` or `factur-x-basic`. Only with engine typst and output pdf; the PDF is
+   * PDF/A-3b. The data must then be an invoice in the fixed form (see MODULE.md); its amounts
+   * are computed by the worker, not taken from the data.
+   */
+  eInvoice?: Enum<"factur-x-en16931" | "factur-x-basic">;
   locale?: string;
   dataRule?: string;
   @indexed forType?: string;

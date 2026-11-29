@@ -102,3 +102,27 @@ fn odt_jobs_run() {
             .contains("X & Y")
     );
 }
+
+#[test]
+fn e_invoice_jobs_run() {
+    let data = std::fs::read_to_string("../examples/data/einvoice.json").unwrap();
+    let template = std::fs::read("../examples/typst/einvoice.typ").unwrap();
+    let mut assets = Assets::new();
+    assets.insert(
+        "logo.png".into(),
+        std::fs::read("../examples/assets/logo.png").unwrap(),
+    );
+    let task = format!(
+        r#"{{"engine": "typst", "today": "2026-11-29", "eInvoice": "factur-x-en16931", "data": {data}}}"#
+    );
+    let done = run_job(&parse_task(&task).unwrap(), &template, &assets).unwrap();
+    i3cm_templates::einvoice::check_pdf(&done.bytes, i3cm_templates::einvoice::Profile::En16931)
+        .unwrap();
+    let bad = format!(
+        r#"{{"engine": "docx", "today": "2026-11-29", "eInvoice": "factur-x-en16931", "data": {data}}}"#
+    );
+    assert_eq!(
+        parse_task(&bad).err().map(|e| e.id),
+        Some("worker.bad_task")
+    );
+}

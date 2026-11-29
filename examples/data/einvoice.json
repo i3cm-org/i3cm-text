@@ -1,0 +1,45 @@
+{
+  "invoice": {
+    "number": "R-2026-0815",
+    "date": "2026-11-29",
+    "currency": "EUR",
+    "dueDate": "2026-12-13",
+    "paymentTerms": "Zahlbar bis 13.12.2026 ohne Abzug. Bei Zahlung bis 06.12.2026 2 % Skonto.",
+    "period": { "start": "2026-11-01", "end": "2026-11-30" },
+    "buyerReference": "04011000-12345-34",
+    "orderReference": "B-7781",
+    "note": "Bitte geben Sie bei der Zahlung die Rechnungsnummer an."
+  },
+  "seller": {
+    "name": "Muster & Partner GmbH",
+    "street": "Hafenstraße 12",
+    "postcode": "20457",
+    "city": "Hamburg",
+    "country": "DE",
+    "vatId": "DE123456789",
+    "registration": "HRB 123456",
+    "email": "rechnung@muster-partner.example",
+    "contact": { "name": "Jan Muster", "phone": "+49 40 1234567", "email": "jan.muster@muster-partner.example" }
+  },
+  "buyer": {
+    "number": "K-10042",
+    "name": "Beispiel AG",
+    "street": "Ringstraße 3",
+    "postcode": "50667",
+    "city": "Köln",
+    "country": "DE",
+    "vatId": "DE987654321"
+  },
+  "payment": {
+    "means": "58",
+    "iban": "DE02 1203 0000 0000 2020 51",
+    "bic": "BYLADEM1001",
+    "accountName": "Muster & Partner GmbH"
+  },
+  "lines": [
+    { "name": "Wartung Lüftungsanlage", "description": "Gebäude A", "quantity": 1, "unit": "LS", "unitName": "pauschal", "unitPrice": 850, "vatRate": 19 },
+    { "name": "Austausch Filtersatz F7", "description": "Material und Einbau", "quantity": 4, "unit": "H87", "unitName": "Stück", "unitPrice": 62.5, "vatRate": 19 },
+    { "name": "Anfahrt", "quantity": 2, "unit": "C62", "unitName": "Fahrt", "unitPrice": 58, "vatRate": 19 },
+    { "name": "Fachbuch Lüftungstechnik", "quantity": 1, "unit": "H87", "unitName": "Stück", "unitPrice": 39.9, "vatRate": 7 }
+  ]
+}

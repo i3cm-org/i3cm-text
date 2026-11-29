@@ -172,6 +172,16 @@ pub(crate) fn usable_template(
             json!({ "pdfStandard": standard, "hint": "LibreOffice writes a-1b, a-2b, a-3b; Typst also a-2u, a-2a, a-3u, a-3a, a-4, ua-1" }),
         ));
     }
+    let e_invoice = attr(&view, TEMPLATE, "eInvoice").unwrap_or("").trim();
+    if !e_invoice.is_empty()
+        && (engine != "typst" || output != "pdf" || !matches!(standard, "" | "a-3b"))
+    {
+        return Err(error(
+            "tpl.bad_template",
+            "an e-invoice is embedded only by the Typst engine in PDF/A-3b",
+            json!({ "eInvoice": e_invoice, "hint": "set engine typst, output pdf and leave pdfStandard empty or a-3b" }),
+        ));
+    }
     Ok(TemplateInfo {
         id: id.to_string(),
         worker,

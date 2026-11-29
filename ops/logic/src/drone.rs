@@ -161,6 +161,12 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(s) = attr(&template, TEMPLATE, "pdfStandard").filter(|s| !s.trim().is_empty()) {
         task["pdfStandard"] = json!(s);
     }
+    if let Some(e) = attr(&template, TEMPLATE, "eInvoice")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        task["eInvoice"] = json!(e);
+    }
     // each input with the sha256 of its content, so that the drone can check what it fetched
     let sha = |v: &Value| v.pointer("/content/sha256").cloned().unwrap_or(Value::Null);
     let mut inputs =
