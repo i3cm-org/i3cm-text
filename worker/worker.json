@@ -1,7 +1,7 @@
 {
   "name": "templates",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "world": "i3cm:worker@0.1.0",
-  "description": "Fills a Typst, DOCX or ODT template with data and writes PDF, DOCX or ODT",
+  "description": "Fills a Typst, DOCX or ODT template with data and writes PDF (also with a Factur-X e-invoice), DOCX or ODT",
   "tools": []
 }
