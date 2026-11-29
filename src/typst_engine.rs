@@ -352,7 +352,11 @@ pub fn render(
         .transpose()?;
     let (data, xml) = match profile {
         Some(p) => {
-            if !matches!(options.pdf_standard.as_deref(), None | Some("a-3b")) {
+            if !options
+                .pdf_standard
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case("a-3b"))
+            {
                 return Err(Error::new(
                     "template.bad_option",
                     "an e-invoice is embedded only in PDF/A-3b",
@@ -411,6 +415,7 @@ pub fn render_text(
 ) -> Result<Vec<String>> {
     let world = SandboxWorld::new(template, data, assets, options, None)?;
     let (doc, _) = compile(&world, &options.limits)?;
+    check_attachments(&doc, None)?;
     Ok(doc.pages().iter().map(|p| frame_text(&p.frame)).collect())
 }
 
@@ -423,6 +428,7 @@ pub fn count_images(
 ) -> Result<usize> {
     let world = SandboxWorld::new(template, data, assets, options, None)?;
     let (doc, _) = compile(&world, &options.limits)?;
+    check_attachments(&doc, None)?;
     fn count(frame: &typst::layout::Frame) -> usize {
         frame
             .items()

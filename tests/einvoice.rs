@@ -279,6 +279,15 @@ fn templates_cannot_attach_files() {
         )),
         "template.attachment"
     );
+    assert_eq!(
+        err(typst_engine::render_text(
+            attach,
+            &json!({}),
+            &Assets::new(),
+            &plain
+        )),
+        "template.attachment"
+    );
     let fake = format!(
         "{TEMPLATE}\n#pdf.attach(\"factur-x.xml\", bytes(\"<forged/>\"), relationship: \"alternative\")"
     );
@@ -316,7 +325,7 @@ fn options_of_an_e_invoice() {
         err(typst_engine::render(TEMPLATE, &data(), &logo(), &o)),
         "template.bad_option"
     );
-    o.pdf_standard = Some("a-3b".into());
+    o.pdf_standard = Some("A-3B".into());
     assert!(typst_engine::render(TEMPLATE, &data(), &logo(), &o).is_ok());
     assert_eq!(
         err(typst_engine::render(
@@ -386,7 +395,7 @@ fn external_validation() {
 }
 
 #[test]
-fn findings_of_the_first_review() {
+fn numbers_texts_dates_and_totals_are_bounded() {
     let case = |f: &dyn Fn(&mut Value)| {
         let mut d = data();
         f(&mut d);
