@@ -51,6 +51,9 @@ pub fn parse_rule(text: Option<&str>) -> Result<Rule, String> {
                 "op must be a data operation of another module, named ns:…Data",
             ));
         }
+        if o.keys().any(|k| k != "op" && k != "params") {
+            return Err(bad_rule("with op, only params may be given"));
+        }
         let params = o.get("params").cloned().unwrap_or(json!({}));
         if !params.is_object() {
             return Err(bad_rule("params must be an object"));

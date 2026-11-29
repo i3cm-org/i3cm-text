@@ -608,3 +608,35 @@ fn linking_jobs_to_a_template_does_not_count_as_a_change() {
         "tpl.template_changed"
     );
 }
+
+#[test]
+fn review_round_three() {
+    // too many assets are refused at request
+    let mut t = template("active", None);
+    t["referencesTruncated"] = json!(["assets"]);
+    assert_eq!(
+        err_id(
+            &request(
+                &caller().with("T", t),
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.too_many_assets"
+    );
+    // op with other keys
+    assert_eq!(
+        err_id(&parse_rule(Some(r#"{"op": "sales:invoiceData", "follow": {}}"#)).unwrap_err()),
+        "tpl.bad_data_rule"
+    );
+    // continuing a run with an empty page writes nothing
+    let run = json!({ "id": "RUN", "parts": [{ "type": "tpl:Run", "attributes": { "filter": "@sales:overdue", "total": 3 } }],
+        "references": { "requestedBy": ["U"], "template": ["T"] } });
+    let c = caller().with("RUN", run);
+    let s = system();
+    let r = start_run(&c, &s, &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" }), NOW).unwrap();
+    assert_eq!(r["run"], "RUN");
+    assert!(s.ops().is_empty());
+}

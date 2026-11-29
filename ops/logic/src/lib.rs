@@ -116,6 +116,7 @@ pub fn status_of(error_id: &str) -> u16 {
         "tpl.no_target_rights"
         | "tpl.wrong_type"
         | "tpl.bad_asset"
+        | "tpl.too_many_assets"
         | "tpl.template_inactive"
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"

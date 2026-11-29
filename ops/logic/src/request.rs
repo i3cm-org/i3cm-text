@@ -64,6 +64,13 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
     let name = attr(&view, TEMPLATE, "name").unwrap_or("Document");
     // Asset names must be usable by the worker: unique and not `template`. Checked here so that
     // a drone never takes a job it cannot run.
+    if crate::view::truncated(&view, "assets") {
+        return Err(error(
+            "tpl.too_many_assets",
+            "the template has more than 100 assets",
+            json!({ "hint": "remove assets the template does not use" }),
+        ));
+    }
     let mut names: Vec<String> = vec![];
     for aid in refs(&view, "assets") {
         let a = caller
@@ -371,9 +378,14 @@ pub fn start_run(
             }
         }
     }
-    if run_id == "run" && locals.is_empty() {
-        // nothing to do on this page: no empty run is left behind
-        return Ok(json!({ "run": null, "jobs": [], "skipped": skipped, "next": next }));
+    if locals.is_empty() {
+        // nothing to do on this page: no empty run is left behind, a continued one stays as it is
+        let run = if run_id == "run" {
+            Value::Null
+        } else {
+            json!(run_id)
+        };
+        return Ok(json!({ "run": run, "jobs": [], "skipped": skipped, "next": next }));
     }
     let total = done_before + locals.len() as i64;
     ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total } } }));
