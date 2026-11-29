@@ -56,10 +56,22 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
     if let Some(l) = t["locale"].as_str() {
         options.locale = l.into();
     }
-    if let Some(d) = t["today"].as_str() {
-        options.today = d.into();
-    }
+    // The date of the document comes from the caller; the worker has no clock to fall back on.
+    options.today = t["today"].as_str().map(str::to_owned).ok_or_else(|| {
+        Error::new("worker.bad_task", "the task has no `today`")
+            .hint("Send the date of the document as \"today\": \"YYYY-MM-DD\".")
+    })?;
     options.pdf_standard = t["pdfStandard"].as_str().map(str::to_owned);
+    if engine == "docx"
+        && output == "pdf"
+        && !matches!(options.pdf_standard.as_deref(), None | Some("a-2b"))
+    {
+        return Err(Error::new(
+            "worker.bad_task",
+            "PDF from DOCX supports only the standard a-2b",
+        )
+        .hint("Leave pdfStandard out or send \"a-2b\"."));
+    }
     Ok(Job {
         engine,
         output,
@@ -71,7 +83,8 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
 
 pub fn run_job(job: &Job, template: &[u8], assets: &Assets) -> Result<Done, i3cm_templates::Error> {
     use i3cm_templates::{Error, docx, typst_engine};
-    let safe_name: String = job
+    // A plain file name: letters, digits, "-", "_", "."; no leading dot; at most 100 characters.
+    let cleaned: String = job
         .name
         .chars()
         .map(|c| {
@@ -81,7 +94,14 @@ pub fn run_job(job: &Job, template: &[u8], assets: &Assets) -> Result<Done, i3cm
                 '_'
             }
         })
+        .take(100)
         .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    let safe_name = if trimmed.is_empty() {
+        "document"
+    } else {
+        trimmed
+    };
     match job.engine.as_str() {
         "typst" => {
             let src = std::str::from_utf8(template)
@@ -102,7 +122,7 @@ pub fn run_job(job: &Job, template: &[u8], assets: &Assets) -> Result<Done, i3cm
                 {
                     let fonts: Vec<Vec<u8>> = assets
                         .iter()
-                        .filter(|(n, _)| n.ends_with(".ttf") || n.ends_with(".otf"))
+                        .filter(|(n, _)| i3cm_templates::is_font_name(n))
                         .map(|(_, b)| b.clone())
                         .collect();
                     let pdf = docx::to_pdf(&filled, &fonts, job.options.pdf_standard.is_some())?;

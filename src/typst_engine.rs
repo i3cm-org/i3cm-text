@@ -34,7 +34,7 @@ const HELPERS: &str = include_str!("i3cm.typ");
 pub struct Rendered {
     pub pdf: Vec<u8>,
     pub pages: usize,
-    /// Warnings of the compiler, one line each (`line:column: message`).
+    /// Warnings of the compiler, one line each (`file:line:column: message`).
     pub warnings: Vec<String>,
 }
 
@@ -66,15 +66,14 @@ fn project_id(path: &str) -> Option<FileId> {
     Some(RootedPath::new(VirtualRoot::Project, vpath).intern())
 }
 
-fn is_font(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [".otf", ".ttf", ".ttc", ".otc"]
-        .iter()
-        .any(|e| lower.ends_with(e))
-}
-
 impl SandboxWorld {
     fn new(template: &str, data: &Value, assets: &Assets, options: &Options) -> Result<Self> {
+        if template.len() > options.limits.max_template_bytes {
+            return Err(Error::new(
+                "template.too_large",
+                "template exceeds the size limit",
+            ));
+        }
         let (y, m, d) = crate::format::parse_date(&options.today).ok_or_else(|| {
             Error::new(
                 "template.bad_option",
@@ -82,7 +81,12 @@ impl SandboxWorld {
             )
             .hint("Pass the date as YYYY-MM-DD.")
         })?;
-        let today = Datetime::from_ymd(y, m, d).expect("validated date");
+        let today = Datetime::from_ymd(y, m, d).ok_or_else(|| {
+            Error::new(
+                "template.bad_option",
+                format!("today is not a date: {}", options.today),
+            )
+        })?;
 
         let mut inputs = Dict::new();
         inputs.insert("locale".into(), options.locale.as_str().into_value());
@@ -107,14 +111,15 @@ impl SandboxWorld {
         files.insert(id("/data.json")?, Bytes::new(data_bytes));
 
         for (name, bytes) in assets {
-            let path = format!("/{}", name.trim_start_matches('/'));
+            crate::check_asset_name(name)?;
+            let path = format!("/{name}");
             if matches!(path.as_str(), "/main.typ" | "/data.json" | "/i3cm.typ") {
                 return Err(Error::new(
                     "template.bad_asset",
                     format!("reserved name: {name}"),
                 ));
             }
-            if is_font(name) {
+            if crate::is_font_name(name) {
                 let before = fonts.len();
                 fonts.extend(Font::iter(Bytes::new(bytes.clone())));
                 if fonts.len() == before {
@@ -124,6 +129,15 @@ impl SandboxWorld {
                     ));
                 }
                 continue;
+            }
+            // Plugins would run foreign code in the host. `plugin()` does not look at the file
+            // name, so WebAssembly is refused by its content, whatever the asset is called.
+            if bytes.starts_with(b"\0asm") {
+                return Err(Error::new(
+                    "template.bad_asset",
+                    format!("{name}: WebAssembly is not allowed"),
+                )
+                .hint("Templates cannot use plugins."));
             }
             let fid = id(&path)?;
             if path.ends_with(".typ") {
@@ -152,7 +166,11 @@ impl SandboxWorld {
         if let VirtualRoot::Package(spec) = id.root() {
             return Err(FileError::Package(PackageError::NotFound(spec.clone())));
         }
-        if id.vpath().extension() == Some("wasm") {
+        if id
+            .vpath()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
+        {
             // Plugins would run foreign code; not for tenant templates.
             return Err(FileError::AccessDenied);
         }
@@ -242,7 +260,7 @@ fn pdf_standards(name: Option<&str>) -> Result<PdfStandards> {
                 "template.bad_option",
                 format!("unknown PDF standard: {other}"),
             )
-            .hint("Use a-2b, a-3b, a-3u, a-4 or ua-1."));
+            .hint("Use one of a-1b, a-2b, a-2u, a-2a, a-3b, a-3u, a-3a, a-4, ua-1."));
         }
     };
     PdfStandards::new(&[standard])
@@ -274,12 +292,6 @@ pub fn render(
     assets: &Assets,
     options: &Options,
 ) -> Result<Rendered> {
-    if template.len() > options.limits.max_template_bytes {
-        return Err(Error::new(
-            "template.too_large",
-            "template exceeds the size limit",
-        ));
-    }
     let world = SandboxWorld::new(template, data, assets, options)?;
     let (doc, warnings) = compile(&world, &options.limits)?;
     let standards = pdf_standards(options.pdf_standard.as_deref())?;

@@ -104,3 +104,33 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Whether an asset is a font by its name: `.otf`, `.ttf`, `.ttc` or `.otc`, any case.
+pub fn is_font_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".otf", ".ttf", ".ttc", ".otc"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+/// Checks that an asset name is a plain relative path: segments of visible characters
+/// separated by `/`, no empty, `.` or `..` segment, no backslash, at most 255 bytes.
+/// Names are compared as given, so two names cannot point to the same file.
+pub fn check_asset_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 255
+        && !name.contains('\\')
+        && !name.chars().any(char::is_control)
+        && name
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "template.bad_asset",
+            format!("not a valid asset name: {name:?}"),
+        )
+        .hint("Use a relative path such as logo.png or fonts/Brand.otf, without . or .. parts."))
+    }
+}

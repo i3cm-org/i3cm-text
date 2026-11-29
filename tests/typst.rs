@@ -90,7 +90,20 @@ fn helpers_match_the_rust_formatter() {
     use i3cm_templates::format::{Locale, money, number};
     for loc in ["de-DE", "en-US", "de-CH", "fr-FR"] {
         let l = Locale::parse(loc);
-        for v in [0.0, 0.005, 1.005, 12.5, -1234.567, 999999.995, 1e9] {
+        for v in [
+            0.0,
+            0.005,
+            1.005,
+            1.004999999,
+            2.675,
+            9.995,
+            12.5,
+            -1234.567,
+            999999.995,
+            1e9,
+            1e21,
+            0.00005,
+        ] {
             let tpl = format!(
                 "#import \"/i3cm.typ\": *\n#money({v:?}, currency: \"EUR\") | #number({v:?}, decimals: 3)"
             );
@@ -183,13 +196,75 @@ fn no_packages() {
 
 #[test]
 fn no_plugins() {
-    let mut a = Assets::new();
-    a.insert("evil.wasm".into(), b"\0asm\x01\0\0\0".to_vec());
-    let e = render("#let p = plugin(\"evil.wasm\")", &json!({}), &a, &opts()).unwrap_err();
-    assert!(
-        e.description.to_lowercase().contains("denied"),
-        "{}",
-        e.description
+    // Refused by content, whatever the asset is called.
+    for name in ["evil.wasm", "evil.WASM", "x.bin", "logo.png"] {
+        let mut a = Assets::new();
+        a.insert(name.into(), b"\0asm\x01\0\0\0".to_vec());
+        let tpl = format!("#let p = plugin(\"{name}\")");
+        let e = render(&tpl, &json!({}), &a, &opts()).unwrap_err();
+        assert_eq!(e.id, "template.bad_asset", "{name}");
+    }
+}
+
+#[test]
+fn date_helper_checks_the_date() {
+    let e = render(
+        "#import \"/i3cm.typ\": date\n#date(\"2026-02-31\")",
+        &json!({}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert!(e.description.contains("no such day"), "{}", e.description);
+}
+
+#[test]
+fn locale_tags_are_read_like_in_rust() {
+    use i3cm_templates::format::{Locale, number};
+    for loc in ["de-CH-1996", "den", "de_AT", "fr-CA"] {
+        let o = Options {
+            locale: loc.into(),
+            ..opts()
+        };
+        let got = render_text(
+            "#import \"/i3cm.typ\": number\n#number(1234.5)",
+            &json!({}),
+            &Assets::new(),
+            &o,
+        )
+        .unwrap()
+        .join("");
+        let want = number(1234.5, 2, &Locale::parse(loc));
+        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert_eq!(squash(&got), squash(&want), "{loc}");
+    }
+}
+
+#[test]
+fn template_size_limit_holds_for_every_entry_point() {
+    let o = Options {
+        limits: i3cm_templates::Limits {
+            max_template_bytes: 10,
+            ..Default::default()
+        },
+        ..opts()
+    };
+    let big = "x".repeat(100);
+    assert_eq!(
+        render(&big, &json!({}), &Assets::new(), &o).unwrap_err().id,
+        "template.too_large"
+    );
+    assert_eq!(
+        render_text(&big, &json!({}), &Assets::new(), &o)
+            .unwrap_err()
+            .id,
+        "template.too_large"
+    );
+    assert_eq!(
+        count_images(&big, &json!({}), &Assets::new(), &o)
+            .unwrap_err()
+            .id,
+        "template.too_large"
     );
 }
 
@@ -265,4 +340,57 @@ fn example_letter_and_invoice() {
             assert!(t.contains("Mustermann") && t.contains("November"), "{t}");
         }
     }
+}
+
+#[test]
+fn impossible_today_is_an_error_not_a_panic() {
+    for today in ["2026-02-31", "2026-13-01", "nonsense"] {
+        let o = Options {
+            today: today.into(),
+            ..opts()
+        };
+        let e = render("x", &json!({}), &Assets::new(), &o).unwrap_err();
+        assert_eq!(e.id, "template.bad_option", "{today}");
+    }
+}
+
+#[test]
+fn asset_names_must_be_plain_relative_paths() {
+    for name in [
+        "../data.json",
+        "a/../main.typ",
+        "/main.typ",
+        "//x.png",
+        "a\\b.png",
+        "./x.png",
+        "",
+        "a//b.png",
+    ] {
+        let mut a = Assets::new();
+        a.insert(name.into(), b"x".to_vec());
+        let e = render("x", &json!({}), &a, &opts()).unwrap_err();
+        assert_eq!(e.id, "template.bad_asset", "{name:?}");
+    }
+    let mut a = Assets::new();
+    a.insert("data.json".into(), b"{}".to_vec());
+    assert_eq!(
+        render("x", &json!({}), &a, &opts()).unwrap_err().id,
+        "template.bad_asset"
+    );
+}
+
+#[test]
+fn number_decimals_are_bounded() {
+    let e = render(
+        "#import \"/i3cm.typ\": number\n#number(1, decimals: 100000000)",
+        &json!({}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert!(
+        e.description.contains("decimals must be 0 to 10"),
+        "{}",
+        e.description
+    );
 }

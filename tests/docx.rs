@@ -461,3 +461,297 @@ fn docx_to_pdf() {
     let pdf = i3cm_templates::docx::to_pdf(&out, &[], false).unwrap();
     assert!(pdf.starts_with(b"%PDF-"));
 }
+
+#[test]
+fn number_decimals_are_bounded() {
+    let e = fill(
+        &doc(vec![pt("{{ 1|number(100000000) }}")]),
+        &json!({}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert!(
+        e.description.contains("at most 10 decimals"),
+        "{}",
+        e.description
+    );
+}
+
+#[test]
+fn image_sizes_are_checked() {
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    for args in [
+        "width_mm=-1",
+        "width_mm=0",
+        "height_mm=1e30",
+        "width_mm=1e400",
+    ] {
+        let tag = format!("{{{{ image(\"logo.png\", {args}) }}}}");
+        assert!(
+            fill(&doc(vec![pt(&tag)]), &json!({}), &assets, &opts()).is_err(),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn mismatched_end_tags_are_refused() {
+    let xml = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>x</w:p></w:r></w:t></w:body></w:document>".to_vec();
+    let d = zip_with(&[("word/document.xml", xml)]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_xml"
+    );
+}
+
+#[test]
+fn image_into_part_with_empty_self_closing_relationships() {
+    let doc_xml = b"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>{{ image(\"logo.png\") }}</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let rels = b"<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_vec();
+    let types =
+        b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>"
+            .to_vec();
+    let d = zip_with(&[
+        ("[Content_Types].xml", types),
+        ("word/document.xml", doc_xml),
+        ("word/_rels/document.xml.rels", rels),
+    ]);
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    let out = fill(&d, &json!({}), &assets, &opts()).unwrap();
+    let r = part(&out, "word/_rels/document.xml.rels").unwrap();
+    assert!(r.contains("Id=\"rIdI3cm1\""), "{r}");
+}
+
+#[test]
+fn safe_filters_do_not_bypass_escaping() {
+    let x = "</w:t></w:r><w:r><w:t>INJECTED";
+    for tag in ["{{ x|safe }}", "{{ x|escape }}", "{{ x|tojson }}"] {
+        let out = fill(
+            &doc(vec![pt(&format!("A {tag} B"))]),
+            &json!({"x": x}),
+            &Assets::new(),
+            &opts(),
+        );
+        if let Ok(out) = out {
+            let xml = part(&out, "word/document.xml").unwrap();
+            assert!(!xml.contains("<w:t>INJECTED"), "{tag}: {xml}");
+        }
+    }
+}
+
+#[test]
+fn tags_outside_text_are_not_evaluated() {
+    // A tag in an attribute and in a comment stays literal; quotes in values are escaped.
+    let xml = b"<w:document xmlns:w=\"w\"><!-- {{ x }} --><w:body><w:p w:rsidR=\"{{ x }}\"><w:r><w:t>{{ x }}</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[("word/document.xml", xml)]);
+    let out = fill(&d, &json!({"x": "a\" w:evil=\"1"}), &Assets::new(), &opts()).unwrap();
+    let x = part(&out, "word/document.xml").unwrap();
+    assert!(
+        x.contains("w:rsidR=\"{{ x }}\"") && x.contains("<!-- {{ x }} -->"),
+        "{x}"
+    );
+    assert!(x.contains("a&quot; w:evil=&quot;1"), "{x}");
+}
+
+#[test]
+fn hash_brace_is_ordinary_text() {
+    let t = run(
+        vec![pt("Artikel {#12 und mehr {{ a }}"), pt("Ende {#")],
+        json!({"a": 1}),
+    );
+    assert!(
+        t.contains("Artikel {#12 und mehr 1") && t.contains("Ende {#"),
+        "{t}"
+    );
+}
+
+#[test]
+fn tr_lifting_ignores_nested_tables() {
+    // The outer row holds a cell with a nested table whose row loops; the outer row stays.
+    let inner = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{%tr for i in xs %}</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>{{ i }}</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>{%tr endfor %}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let xml = format!(
+        "<w:document xmlns:w=\"w\"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Außen</w:t></w:r></w:p>{inner}<w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"
+    );
+    let d = zip_with(&[("word/document.xml", xml.into_bytes())]);
+    let out = fill(&d, &json!({"xs": [1, 2]}), &Assets::new(), &opts()).unwrap();
+    let t = body_text(&out).unwrap();
+    assert!(
+        t.contains("Außen") && t.contains("1") && t.contains("2"),
+        "{t}"
+    );
+}
+
+#[test]
+fn trimmed_block_tags() {
+    let rows = vec![
+        vec![vec![r("{%-tr for i in items %}")]],
+        vec![vec![r("{{ i }}")]],
+        vec![vec![r("{%-tr endfor %}")]],
+    ];
+    let out = fill(
+        &doc(vec![table(rows)]),
+        &json!({"items": [1, 2, 3]}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(
+        part(&out, "word/document.xml")
+            .unwrap()
+            .matches("<w:tr>")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn only_paragraph_of_a_cell_is_not_lifted() {
+    let rows = vec![vec![vec![r("{% if x %}")], vec![r("rechts")]]];
+    let body = vec![table(rows)];
+    // The lone tag stays inline; its if is closed nowhere, so this is a syntax error, not a
+    // cell without paragraph.
+    let e = fill(&doc(body), &json!({"x": true}), &Assets::new(), &opts()).unwrap_err();
+    assert_eq!(e.id, "docx.render_failed");
+}
+
+#[test]
+fn repeated_images_are_stored_once() {
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    let out = fill(
+        &doc(vec![pt(
+            "{% for i in range(50) %}{{ image(\"logo.png\") }}{% endfor %}",
+        )]),
+        &json!({}),
+        &assets,
+        &opts(),
+    )
+    .unwrap();
+    let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
+    let media = (0..z.len())
+        .filter(|i| {
+            z.by_index(*i)
+                .unwrap()
+                .name()
+                .unwrap()
+                .starts_with("word/media/")
+        })
+        .count();
+    assert_eq!(media, 1);
+    let rels = part(&out, "word/_rels/document.xml.rels").unwrap();
+    assert_eq!(rels.matches("relationships/image").count(), 1);
+    let e = fill(
+        &doc(vec![pt(
+            "{% for i in range(600) %}{{ image(\"logo.png\") }}{% endfor %}",
+        )]),
+        &json!({}),
+        &assets,
+        &opts(),
+    )
+    .unwrap_err();
+    assert!(
+        e.description.contains("at most 500 images"),
+        "{}",
+        e.description
+    );
+}
+
+#[test]
+fn media_names_do_not_collide_with_existing_ones() {
+    let doc_xml = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>{{ image(\"logo.png\") }}</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let types =
+        b"<Types xmlns=\"t\"><Default Extension='PNG' ContentType=\"image/png\"/></Types>".to_vec();
+    let d = zip_with(&[
+        ("[Content_Types].xml", types),
+        ("word/document.xml", doc_xml),
+        ("word/media/i3cm-image-1.png", b"old".to_vec()),
+    ]);
+    let mut assets = Assets::new();
+    assets.insert("logo.png".into(), png());
+    let out = fill(&d, &json!({}), &assets, &opts()).unwrap();
+    let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
+    assert_eq!(z.by_name("word/media/i3cm-image-1.png").unwrap().size(), 3);
+    assert!(z.by_name("word/media/i3cm-image-2.png").is_ok());
+    drop(z);
+    // The existing Default (single quotes, upper case) is recognised, none is added.
+    assert_eq!(
+        part(&out, "[Content_Types].xml")
+            .unwrap()
+            .to_lowercase()
+            .matches("extension=")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn output_size_is_limited() {
+    let o = Options {
+        limits: Limits {
+            max_part_bytes: 4096,
+            ..Limits::default()
+        },
+        ..opts()
+    };
+    let e = fill(
+        &doc(vec![pt(
+            "{% for i in range(10000) %}xxxxxxxxxx{% endfor %}",
+        )]),
+        &json!({}),
+        &Assets::new(),
+        &o,
+    )
+    .unwrap_err();
+    assert_eq!(e.id, "docx.too_large");
+}
+
+#[test]
+fn deep_nesting_is_refused() {
+    let xml = format!(
+        "<w:document xmlns:w=\"w\">{}{}</w:document>",
+        "<a>".repeat(1000),
+        "</a>".repeat(1000)
+    );
+    let d = zip_with(&[("word/document.xml", xml.into_bytes())]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_xml"
+    );
+}
+
+#[test]
+fn invalid_xml_characters_are_dropped_or_refused() {
+    let out = fill(
+        &doc(vec![pt("{{ a }}")]),
+        &json!({"a": "x\u{1}\u{fffe}y"}),
+        &Assets::new(),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(body_text(&out).unwrap().trim(), "xy");
+    let xml = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>&#0;</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[("word/document.xml", xml)]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_xml"
+    );
+}
+
+#[test]
+fn options_win_over_data_for_today_and_locale() {
+    let t = run(
+        vec![pt("{{ today }} {{ data.today }} {{ data.data }}")],
+        json!({"today": "gestern", "data": "eigen"}),
+    );
+    // `data` is always the whole data, so the data key `data` is `data.data`.
+    assert_eq!(t.trim(), "2026-11-29 gestern eigen");
+}

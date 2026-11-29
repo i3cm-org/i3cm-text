@@ -20,7 +20,9 @@ impl Locale {
     /// Looks a locale up by tag (`de`, `de-DE`, `de-AT`, `de-CH`, `en`, `en-US`, `en-GB`, `fr`).
     pub fn parse(tag: &str) -> Locale {
         let tag = tag.replace('_', "-").to_ascii_lowercase();
-        let (lang, region) = tag.split_once('-').unwrap_or((tag.as_str(), ""));
+        let mut parts = tag.split('-');
+        let lang = parts.next().unwrap_or("");
+        let region = parts.next().unwrap_or("");
         match (lang, region) {
             ("de", "ch") => Locale {
                 decimal: '.',
@@ -50,39 +52,59 @@ impl Locale {
     }
 }
 
-/// Formats `value` with exactly `decimals` digits after the separator, rounding half away
-/// from zero, with group separators.
+/// Most digits after the separator that [`number`] writes.
+pub const MAX_DECIMALS: u32 = 10;
+
+/// Formats `value` with exactly `decimals` digits after the separator (at most
+/// [`MAX_DECIMALS`]), with group separators.
+///
+/// Rounds half away from zero on the shortest decimal form of the value, the one a person
+/// reads (`1.005` → `1.01`, `1.004999999` → `1.00`), not on its binary approximation. The Typst
+/// helpers in `i3cm.typ` follow the same rule.
 pub fn number(value: f64, decimals: u32, locale: &Locale) -> String {
     if !value.is_finite() {
         return value.to_string();
     }
-    let scale = 10f64.powi(decimals as i32);
-    // Round on the scaled value; add a tiny epsilon against 1.005 * 100 = 100.49999…
-    let scaled = (value.abs() * scale + 1e-7).round();
-    let negative = value < 0.0 && scaled != 0.0;
-    let digits = format!("{:.0}", scaled);
-    let (int_part, frac_part) = if decimals == 0 {
-        (digits.as_str(), "")
-    } else if digits.len() as u32 > decimals {
-        digits.split_at(digits.len() - decimals as usize)
-    } else {
-        ("0", digits.as_str())
-    };
-    let frac_part = format!("{:0>width$}", frac_part, width = decimals as usize);
+    let decimals = decimals.min(MAX_DECIMALS) as usize;
+    // `Display` of f64 is the shortest form that reads back the same, never with an exponent.
+    let repr = format!("{}", value.abs());
+    let (ip, fp) = repr.split_once('.').unwrap_or((repr.as_str(), ""));
+    let mut digits: Vec<u8> = ip
+        .bytes()
+        .chain(fp.bytes().chain(std::iter::repeat(b'0')).take(decimals))
+        .map(|b| b - b'0')
+        .collect();
+    if fp.as_bytes().get(decimals).is_some_and(|&d| d >= b'5') {
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, 1);
+                break;
+            }
+            i -= 1;
+            if digits[i] == 9 {
+                digits[i] = 0;
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let negative = value < 0.0 && digits.iter().any(|&d| d != 0);
+    let int_len = digits.len() - decimals;
     let mut out = String::new();
     if negative {
         out.push('-');
     }
-    let len = int_part.len();
-    for (i, c) in int_part.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+    for (i, d) in digits[..int_len].iter().enumerate() {
+        if i > 0 && (int_len - i).is_multiple_of(3) {
             out.push(locale.group);
         }
-        out.push(c);
+        out.push((b'0' + d) as char);
     }
     if decimals > 0 {
         out.push(locale.decimal);
-        out.push_str(&frac_part);
+        out.extend(digits[int_len..].iter().map(|d| (b'0' + d) as char));
     }
     out
 }
@@ -163,7 +185,17 @@ pub fn parse_date(s: &str) -> Option<(i32, u8, u8)> {
     let y = it.next()?.parse().ok()?;
     let m: u8 = it.next()?.parse().ok()?;
     let d: u8 = it.next()?.parse().ok()?;
-    ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
+    if it.next().is_some() || !(1..=12).contains(&m) || d == 0 {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (d <= days).then_some((y, m, d))
 }
 
 /// Formats an ISO date. `style` is `short` (`29.11.2026`, `11/29/2026`, `29/11/2026`) or
@@ -197,6 +229,13 @@ mod tests {
         assert_eq!(number(-1234.5, 2, &de), "-1.234,50");
         assert_eq!(number(999.999, 2, &de), "1.000,00");
         assert_eq!(number(0.07, 2, &de), "0,07");
+        assert_eq!(number(1.004999999, 2, &de), "1,00");
+        assert_eq!(number(2.675, 2, &de), "2,68");
+        assert_eq!(number(0.000025, 4, &de), "0,0000");
+        assert_eq!(number(0.00005, 4, &de), "0,0001");
+        assert_eq!(number(9.995, 2, &de), "10,00");
+        assert_eq!(number(1e21, 0, &de), "1.000.000.000.000.000.000.000");
+        assert_eq!(number(1.0, 1000, &de), format!("1,{}", "0".repeat(10)));
     }
 
     #[test]
@@ -225,5 +264,10 @@ mod tests {
             "November 29, 2026"
         );
         assert!(date("29.11.2026", "short", &de).is_none());
+        assert!(parse_date("2026-02-29").is_none());
+        assert!(parse_date("2028-02-29").is_some());
+        assert!(parse_date("2026-04-31").is_none());
+        assert!(parse_date("1900-02-29").is_none());
+        assert!(parse_date("2000-02-29").is_some());
     }
 }

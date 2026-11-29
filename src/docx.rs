@@ -39,9 +39,15 @@ enum Node {
     Elem(Elem),
     /// Character data, unescaped.
     Text(String),
-    /// Markup to emit as it is (declarations, comments, processing instructions, lifted tags).
+    /// Markup from the source to emit as it is (declarations, comments, processing
+    /// instructions); never evaluated as a tag.
     Raw(String),
+    /// A block tag lifted out of a paragraph or row; evaluated by the engine.
+    Tag(String),
 }
+
+/// Deepest element nesting accepted in a part.
+const MAX_DEPTH: usize = 256;
 
 #[derive(Debug, Clone)]
 struct Elem {
@@ -60,13 +66,22 @@ fn resolve_entity(name: &str) -> Option<String> {
         "apos" => "'".into(),
         _ => {
             let num = name.strip_prefix('#')?;
-            let code = match num.strip_prefix('x') {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => num.parse().ok()?,
+            let (digits, radix) = match num.strip_prefix('x') {
+                Some(hex) => (hex, 16),
+                None => (num, 10),
             };
-            char::from_u32(code)?.to_string()
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            let c = char::from_u32(u32::from_str_radix(digits, radix).ok()?)?;
+            is_xml_char(c).then(|| c.to_string())?
         }
     })
+}
+
+/// The characters XML 1.0 allows in a document.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 
 fn bad_xml(part: &str, detail: impl std::fmt::Display) -> Error {
@@ -97,6 +112,12 @@ fn parse_xml(part: &str, xml: &str) -> Result<Vec<Node>> {
             Event::Start(e) => {
                 let name = e.name().as_ref().to_owned();
                 let attrs = e.attributes_raw().to_owned();
+                if stack.len() > MAX_DEPTH {
+                    return Err(bad_xml(
+                        part,
+                        format!("elements nested deeper than {MAX_DEPTH}"),
+                    ));
+                }
                 stack.push(Elem {
                     name,
                     attrs,
@@ -112,11 +133,16 @@ fn parse_xml(part: &str, xml: &str) -> Result<Vec<Node>> {
                     children: vec![],
                 }));
             }
-            Event::End(_) => {
-                let done = stack.pop().expect("balanced");
-                let parent = stack
-                    .last_mut()
-                    .ok_or_else(|| bad_xml(part, "unbalanced end tag"))?;
+            Event::End(e) => {
+                if stack.len() < 2
+                    || stack
+                        .last()
+                        .is_some_and(|t| t.name.as_bytes() != e.name().as_ref().as_bytes())
+                {
+                    return Err(bad_xml(part, "end tag does not match its start tag"));
+                }
+                let done = stack.pop().expect("checked above");
+                let parent = stack.last_mut().expect("checked above");
                 parent.children.push(Node::Elem(done));
             }
             Event::Text(t) => push_text(&mut top.children, &t.into_inner()),
@@ -146,24 +172,46 @@ fn parse_xml(part: &str, xml: &str) -> Result<Vec<Node>> {
     Ok(stack.pop().expect("root").children)
 }
 
-fn escape_text(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            c => out.push(c),
+/// Writes `s` so that the engine passes it through literally: every `{{`, `{%` and `{#`
+/// becomes an expression that prints it.
+fn write_literal(s: &str, out: &mut String) {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '{'
+            && let Some(&n @ ('{' | '%' | '#')) = chars.peek()
+        {
+            chars.next();
+            out.push_str(&format!("{{{{ \"{{{n}\" }}}}"));
+            continue;
         }
+        out.push(c);
     }
 }
 
-/// Serialises nodes as template source: text outside tags is escaped, the tags themselves
-/// are emitted as they are, so that the engine reads `a < b` and not `a &lt; b`.
-fn to_template(nodes: &[Node], out: &mut String) {
+fn escape_text(s: &str, out: &mut String) {
+    let mut esc = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => esc.push_str("&amp;"),
+            '<' => esc.push_str("&lt;"),
+            '>' => esc.push_str("&gt;"),
+            c if is_xml_char(c) => esc.push(c),
+            _ => {}
+        }
+    }
+    write_literal(&esc, out);
+}
+
+/// Serialises nodes as template source. Tags are evaluated only in the text of `w:t`
+/// elements and where they were lifted; everything else (attributes, comments, other
+/// text) is passed through literally. Text outside tags is escaped, the tags themselves are
+/// emitted as they are, so that the engine reads `a < b` and not `a &lt; b`.
+fn to_template(nodes: &[Node], out: &mut String, in_t: bool) {
     for node in nodes {
         match node {
-            Node::Raw(r) => out.push_str(r),
-            Node::Text(t) => {
+            Node::Raw(r) => write_literal(r, out),
+            Node::Tag(t) => out.push_str(t),
+            Node::Text(t) if in_t => {
                 for (is_tag, seg) in split_tags(t) {
                     if is_tag {
                         out.push_str(seg)
@@ -172,19 +220,48 @@ fn to_template(nodes: &[Node], out: &mut String) {
                     }
                 }
             }
+            Node::Text(t) => escape_text(t, out),
             Node::Elem(e) => {
-                let attrs = if e.name == "w:t" && !e.attrs.contains("xml:space") {
-                    format!(" xml:space=\"preserve\"{}", e.attrs)
-                } else {
-                    e.attrs.clone()
-                };
+                out.push('<');
+                out.push_str(&e.name);
+                if e.name == "w:t" && !e.attrs.contains("xml:space") {
+                    out.push_str(" xml:space=\"preserve\"");
+                }
+                write_literal(&e.attrs, out);
                 if e.children.is_empty() {
-                    out.push_str(&format!("<{}{}/>", e.name, attrs));
+                    out.push_str("/>");
                 } else {
-                    out.push_str(&format!("<{}{}>", e.name, attrs));
-                    to_template(&e.children, out);
+                    out.push('>');
+                    to_template(&e.children, out, e.name == "w:t");
                     out.push_str(&format!("</{}>", e.name));
                 }
+            }
+        }
+    }
+}
+
+/// Serialises nodes as XML, without template processing.
+fn to_xml(nodes: &[Node], out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Raw(r) | Node::Tag(r) => out.push_str(r),
+            Node::Text(t) => {
+                for c in t.chars() {
+                    match c {
+                        '&' => out.push_str("&amp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        c => out.push(c),
+                    }
+                }
+            }
+            Node::Elem(e) if e.children.is_empty() => {
+                out.push_str(&format!("<{}{}/>", e.name, e.attrs))
+            }
+            Node::Elem(e) => {
+                out.push_str(&format!("<{}{}>", e.name, e.attrs));
+                to_xml(&e.children, out);
+                out.push_str(&format!("</{}>", e.name));
             }
         }
     }
@@ -193,7 +270,9 @@ fn to_template(nodes: &[Node], out: &mut String) {
 // ---------------------------------------------------------------------------------------
 // Tags in text.
 
-const OPENERS: [(&str, &str); 3] = [("{{", "}}"), ("{%", "%}"), ("{#", "#}")];
+/// Tags the engine evaluates. Jinja comments (`{# #}`) are not supported: `{#` is ordinary
+/// text, as it may well be in a letter.
+const OPENERS: [(&str, &str); 2] = [("{{", "}}"), ("{%", "%}")];
 
 /// Finds tags in `s` as byte ranges. An opener without closer is an error.
 fn find_tags(s: &str) -> std::result::Result<Vec<(usize, usize)>, usize> {
@@ -291,7 +370,7 @@ fn normalize_paragraph(part: &str, p: &mut Elem) -> Result<()> {
             "docx.unclosed_tag",
             format!("{part}: tag without end: {snippet}"),
         )
-        .hint("Close the tag with }}, %} or #} in the same paragraph.")
+        .hint("Close the tag with }} or %} in the same paragraph.")
     })?;
     // byte offsets → char indices
     let byte_to_char: BTreeMap<usize, usize> = joined
@@ -309,12 +388,12 @@ fn normalize_paragraph(part: &str, p: &mut Elem) -> Result<()> {
             item.1 = owner;
         }
     }
-    for (i, t) in texts.iter_mut().enumerate() {
-        **t = chars
-            .iter()
-            .filter(|(_, o)| *o == i)
-            .map(|(c, _)| *c)
-            .collect();
+    let mut rebuilt = vec![String::new(); texts.len()];
+    for (c, owner) in chars {
+        rebuilt[owner].push(c);
+    }
+    for (t, new) in texts.iter_mut().zip(rebuilt) {
+        **t = new;
     }
     Ok(())
 }
@@ -331,7 +410,9 @@ fn normalize(part: &str, nodes: &mut [Node]) -> Result<()> {
     Ok(())
 }
 
-fn all_text(e: &Elem, out: &mut String) {
+/// The text of the `w:t` elements below `e`, not descending into elements named `skip`
+/// (nested tables for a row, nested paragraphs of text boxes for a paragraph).
+fn all_text(e: &Elem, skip: &str, out: &mut String) {
     for child in &e.children {
         match child {
             Node::Elem(c) if c.name == "w:t" => {
@@ -341,7 +422,8 @@ fn all_text(e: &Elem, out: &mut String) {
                     }
                 }
             }
-            Node::Elem(c) => all_text(c, out),
+            Node::Elem(c) if c.name == skip => {}
+            Node::Elem(c) => all_text(c, skip, out),
             _ => {}
         }
     }
@@ -351,13 +433,14 @@ fn all_text(e: &Elem, out: &mut String) {
 /// its place: `{%tr x %}` anywhere in it, or a single `{% x %}` as its only text.
 fn block_tag(e: &Elem, kind: &str) -> Option<String> {
     let mut text = String::new();
-    all_text(e, &mut text);
-    let explicit = format!("{{%{kind} ");
-    let explicit_trim = format!("{{%-{kind} ");
-    if let Some(start) = text.find(&explicit).or_else(|| text.find(&explicit_trim)) {
-        let end = start + text[start..].find("%}")? + 2;
-        let inner = &text[start + 2 + kind.len()..end - 2];
-        return Some(format!("{{%{inner}%}}"));
+    all_text(e, if kind == "tr" { "w:tbl" } else { "w:p" }, &mut text);
+    for (prefix, dash) in [(format!("{{%{kind} "), ""), (format!("{{%-{kind} "), "-")] {
+        if let Some(start) = text.find(&prefix) {
+            let end = start + text[start..].find("%}")? + 2;
+            // keep the space after the kind: "{%tr for x %}" → "{% for x %}"
+            let inner = &text[start + prefix.len() - 1..end - 2];
+            return Some(format!("{{%{dash}{inner}%}}"));
+        }
     }
     let t = text.trim();
     if t.starts_with("{%")
@@ -370,23 +453,32 @@ fn block_tag(e: &Elem, kind: &str) -> Option<String> {
     None
 }
 
-fn lift(nodes: &mut [Node]) {
+fn lift(nodes: &mut [Node], in_cell: bool) {
+    // A table cell must keep at least one paragraph: its only paragraph is never lifted.
+    let paragraphs = nodes
+        .iter()
+        .filter(|n| matches!(n, Node::Elem(e) if e.name == "w:p"))
+        .count();
     for node in nodes.iter_mut() {
         let replace = match node {
             Node::Elem(e) if e.name == "w:tr" => block_tag(e, "tr"),
-            Node::Elem(e) if e.name == "w:p" => block_tag(e, "p"),
+            Node::Elem(e) if e.name == "w:p" && !(in_cell && paragraphs == 1) => block_tag(e, "p"),
             _ => None,
         };
         if let Some(tag) = replace {
-            *node = Node::Raw(tag);
+            *node = Node::Tag(tag);
         } else if let Node::Elem(e) = node {
-            lift(&mut e.children);
+            let cell = e.name == "w:tc";
+            lift(&mut e.children, cell);
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------
 // Rendering.
+
+/// Largest side of an image placed with `image()`, in millimetres.
+const MAX_IMAGE_MM: f64 = 2000.0;
 
 const BREAK: &str = "</w:t><w:br/><w:t xml:space=\"preserve\">";
 const TAB: &str = "</w:t><w:tab/><w:t xml:space=\"preserve\">";
@@ -397,28 +489,51 @@ fn write_value(out: &mut String, s: &str) {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
             '\n' => out.push_str(BREAK),
             '\r' => {}
             '\t' => out.push_str(TAB),
-            c if (c as u32) < 0x20 => {} // not allowed in XML 1.0
+            c if !is_xml_char(c) => {}
             c => out.push(c),
         }
     }
 }
 
+/// One relationship from a part to an image.
 #[derive(Debug, Clone)]
 struct ImageUse {
     rel_id: String,
     media_path: String,
-    bytes: Vec<u8>,
-    ext: String,
 }
+
+/// One image file written into the archive.
+#[derive(Debug, Clone)]
+struct Media {
+    path: String,
+    bytes: Vec<u8>,
+    ext: &'static str,
+}
+
+/// Most `image()` calls in one document.
+const MAX_IMAGES: usize = 500;
+
+/// A piece of DrawingML made by `image()`: the only markup the formatter writes unescaped.
+#[derive(Debug)]
+struct ImageMarkup(String);
+
+impl minijinja::value::Object for ImageMarkup {}
 
 #[derive(Default)]
 struct ImageState {
-    /// Images per part, in the order they were placed.
-    by_part: BTreeMap<String, Vec<ImageUse>>,
+    /// Relationships per part, one per asset, in the order they were first placed.
+    by_part: BTreeMap<String, Vec<(String, ImageUse)>>,
+    /// Image files by asset name: each asset is stored once, whatever uses it.
+    media: BTreeMap<String, Media>,
+    /// Names already in the archive, so that media files never collide with them.
+    taken: std::collections::BTreeSet<String>,
     counter: usize,
+    calls: usize,
     current_part: String,
 }
 
@@ -468,10 +583,10 @@ fn make_env(
     env.set_fuel(Some(options.limits.jinja_fuel));
     env.set_recursion_limit(64);
     env.set_formatter(|out, _state, value| {
-        if value.is_safe() {
-            return out
-                .write_str(value.as_str().unwrap_or_default())
-                .map_err(minijinja::Error::from);
+        // Only image() markup passes unescaped; strings marked safe by `|safe` or other
+        // builtins are escaped like any value.
+        if let Some(m) = value.downcast_object_ref::<ImageMarkup>() {
+            return out.write_str(&m.0).map_err(minijinja::Error::from);
         }
         if value.is_none() {
             return Ok(());
@@ -497,7 +612,14 @@ fn make_env(
     env.add_filter(
         "number",
         move |v: Value, decimals: Option<u32>| -> std::result::Result<String, minijinja::Error> {
-            Ok(format::number(as_number(&v)?, decimals.unwrap_or(2), &loc))
+            let decimals = decimals.unwrap_or(2);
+            if decimals > format::MAX_DECIMALS {
+                return Err(minijinja::Error::new(
+                    minijinja::ErrorKind::InvalidOperation,
+                    format!("number: at most {} decimals", format::MAX_DECIMALS),
+                ));
+            }
+            Ok(format::number(as_number(&v)?, decimals, &loc))
         },
     );
     env.add_filter(
@@ -518,6 +640,15 @@ fn make_env(
             let height_mm: Option<f64> = kwargs.get("height_mm")?;
             kwargs.assert_all_used()?;
             let fail = |m: String| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, m);
+            for (what, v) in [("width_mm", width_mm), ("height_mm", height_mm)] {
+                if let Some(v) = v
+                    && !(v.is_finite() && v > 0.0 && v <= MAX_IMAGE_MM)
+                {
+                    return Err(fail(format!(
+                        "image: {what} must be above 0 and at most {MAX_IMAGE_MM}"
+                    )));
+                }
+            }
             let bytes = assets
                 .get(&name)
                 .ok_or_else(|| fail(format!("no asset named {name}")))?;
@@ -538,24 +669,59 @@ fn make_env(
             // 96 dpi when no size is given; one millimetre is 36000 EMU, one pixel 9525 EMU.
             let (w_px, h_px) = (size.width.max(1) as f64, size.height.max(1) as f64);
             let (cx, cy) = match (width_mm, height_mm) {
+                // Without a size the image keeps its pixels at 96 dpi, capped like a given size.
                 (Some(w), Some(h)) => (w * 36000.0, h * 36000.0),
                 (Some(w), None) => (w * 36000.0, w * 36000.0 * h_px / w_px),
                 (None, Some(h)) => (h * 36000.0 * w_px / h_px, h * 36000.0),
                 (None, None) => (w_px * 9525.0, h_px * 9525.0),
             };
+            let max = MAX_IMAGE_MM * 36000.0;
+            let scale = (max / cx).min(max / cy).min(1.0);
+            let (cx, cy) = ((cx * scale).max(1.0), (cy * scale).max(1.0));
             let mut st = images.lock().expect("not poisoned");
-            st.counter += 1;
-            let n = st.counter;
-            let use_ = ImageUse {
-                rel_id: format!("rIdI3cm{n}"),
-                media_path: format!("media/i3cm-image-{n}.{ext}"),
-                bytes: bytes.clone(),
-                ext: ext.to_owned(),
-            };
-            let markup = image_markup(n, &use_.rel_id, &name, cx as u64, cy as u64);
+            st.calls += 1;
+            if st.calls > MAX_IMAGES {
+                return Err(fail(format!(
+                    "image: at most {MAX_IMAGES} images per document"
+                )));
+            }
+            if !st.media.contains_key(&name) {
+                let path = loop {
+                    st.counter += 1;
+                    let p = format!("media/i3cm-image-{}.{ext}", st.counter);
+                    if !st.taken.contains(&format!("word/{p}")) {
+                        break p;
+                    }
+                };
+                st.media.insert(
+                    name.clone(),
+                    Media {
+                        path,
+                        bytes: bytes.clone(),
+                        ext,
+                    },
+                );
+            }
+            let media_path = st.media[&name].path.clone();
             let part = st.current_part.clone();
-            st.by_part.entry(part).or_default().push(use_);
-            Ok(Value::from_safe_string(markup))
+            let n = st.calls;
+            let uses = st.by_part.entry(part).or_default();
+            let rel_id = match uses.iter().find(|(a, _)| *a == name) {
+                Some((_, u)) => u.rel_id.clone(),
+                None => {
+                    let rel_id = format!("rIdI3cm{}", uses.len() + 1);
+                    uses.push((
+                        name.clone(),
+                        ImageUse {
+                            rel_id: rel_id.clone(),
+                            media_path,
+                        },
+                    ));
+                    rel_id
+                }
+            };
+            let markup = image_markup(n, &rel_id, &name, cx as u64, cy as u64);
+            Ok(Value::from_object(ImageMarkup(markup)))
         },
     );
     env
@@ -668,56 +834,127 @@ fn read_archive(bytes: &[u8], limits: &Limits) -> Result<Vec<(String, Vec<u8>)>>
     Ok(entries)
 }
 
+/// Most parts with tags (document, headers, footers, notes) in one template; each gets its
+/// own fuel.
+const MAX_TEMPLATE_PARTS: usize = 64;
+
+fn check_part_count(entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let n = entries.iter().filter(|(n, _)| is_template_part(n)).count();
+    if n > MAX_TEMPLATE_PARTS {
+        return Err(Error::new(
+            "docx.too_large",
+            format!("{n} document parts, at most {MAX_TEMPLATE_PARTS}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Collects the engine's output and stops it at `cap` bytes.
+struct CappedWriter {
+    buf: Vec<u8>,
+    cap: usize,
+}
+
+impl Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() + data.len() > self.cap {
+            self.buf.resize(self.cap + 1, 0);
+            return Err(std::io::Error::other("output too large"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn rels_path(part: &str) -> String {
     let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
     format!("{dir}/_rels/{file}.rels")
 }
 
-fn add_relationships(existing: Option<&[u8]>, images: &[ImageUse]) -> Vec<u8> {
-    let mut rels: String = existing
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_else(|| {
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".into()
-        });
-    let mut add = String::new();
+fn add_relationships(part: &str, existing: Option<&[u8]>, images: &[ImageUse]) -> Result<Vec<u8>> {
+    let rp = rels_path(part);
+    let mut nodes = match existing {
+        Some(b) => parse_xml(
+            &rp,
+            std::str::from_utf8(b).map_err(|_| bad_xml(&rp, "not UTF-8"))?,
+        )?,
+        None => parse_xml(
+            &rp,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>",
+        )?,
+    };
+    let root = nodes
+        .iter_mut()
+        .find_map(|n| match n {
+            Node::Elem(e) if e.name == "Relationships" => Some(e),
+            _ => None,
+        })
+        .ok_or_else(|| bad_xml(&rp, "no Relationships element"))?;
     for img in images {
-        add.push_str(&format!(
+        let taken = root.children.iter().any(
+            |c| matches!(c, Node::Elem(e) if e.attrs.contains(&format!("Id=\"{}\"", img.rel_id))),
+        );
+        if taken {
+            return Err(bad_xml(
+                &rp,
+                format!("relationship id {} is already used", img.rel_id),
+            ));
+        }
+        root.children.push(Node::Raw(format!(
             "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{}\"/>",
             img.rel_id, img.media_path
-        ));
+        )));
     }
-    if let Some(at) = rels.rfind("</Relationships>") {
-        rels.insert_str(at, &add);
-    }
-    rels.into_bytes()
+    let mut out = String::new();
+    to_xml(&nodes, &mut out);
+    Ok(out.into_bytes())
 }
 
-fn add_content_types(types: &[u8], exts: &[&str]) -> Vec<u8> {
-    let mut s = String::from_utf8_lossy(types).into_owned();
+fn add_content_types(types: &[u8], exts: &[&str]) -> Result<Vec<u8>> {
+    let part = "[Content_Types].xml";
+    let text = std::str::from_utf8(types).map_err(|_| bad_xml(part, "not UTF-8"))?;
+    let mut nodes = parse_xml(part, text)?;
+    let root = nodes
+        .iter_mut()
+        .find_map(|n| match n {
+            Node::Elem(e) if e.name == "Types" => Some(e),
+            _ => None,
+        })
+        .ok_or_else(|| bad_xml(part, "no Types element"))?;
     for ext in exts {
-        let needle = format!("Extension=\"{ext}\"");
-        if !s.to_ascii_lowercase().contains(&needle) {
-            let entry = format!("<Default Extension=\"{ext}\" ContentType=\"image/{ext}\"/>");
-            if let Some(at) = s.rfind("</Types>") {
-                s.insert_str(at, &entry);
+        let known = root.children.iter().any(|c| match c {
+            Node::Elem(e) if e.name == "Default" => {
+                let a = e.attrs.to_ascii_lowercase();
+                a.contains(&format!("extension=\"{ext}\""))
+                    || a.contains(&format!("extension='{ext}'"))
             }
+            _ => false,
+        });
+        if !known {
+            root.children.push(Node::Raw(format!(
+                "<Default Extension=\"{ext}\" ContentType=\"image/{ext}\"/>"
+            )));
         }
     }
-    s.into_bytes()
+    let mut out = String::new();
+    to_xml(&nodes, &mut out);
+    Ok(out.into_bytes())
 }
 
 /// The context the template sees: the keys of the data object at the top level, plus
-/// `data` (the whole), `today` and `locale`.
+/// `data` (the whole data), `today` and `locale` from the options. These three names win
+/// over keys of the same name in the data; such keys stay readable as `data.today` and so on.
 fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
     let mut map = match data {
         serde_json::Value::Object(m) => m.clone(),
         _ => serde_json::Map::new(),
     };
     map.insert("data".into(), data.clone());
-    map.entry("today")
-        .or_insert_with(|| options.today.clone().into());
-    map.entry("locale")
-        .or_insert_with(|| options.locale.clone().into());
+    map.insert("today".into(), options.today.clone().into());
+    map.insert("locale".into(), options.locale.clone().into());
     serde_json::Value::Object(map)
 }
 
@@ -725,9 +962,9 @@ fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
 fn prepare_part(part: &str, xml: &str) -> Result<String> {
     let mut nodes = parse_xml(part, xml)?;
     normalize(part, &mut nodes)?;
-    lift(&mut nodes);
+    lift(&mut nodes, false);
     let mut src = String::with_capacity(xml.len());
-    to_template(&nodes, &mut src);
+    to_template(&nodes, &mut src, false);
     Ok(src)
 }
 
@@ -735,6 +972,7 @@ fn prepare_part(part: &str, xml: &str) -> Result<String> {
 /// parts that carry tags.
 pub fn check(template: &[u8], options: &Options) -> Result<Vec<String>> {
     let entries = read_archive(template, &options.limits)?;
+    check_part_count(&entries)?;
     let env = make_env(options, Arc::new(Assets::new()), Arc::default());
     let mut with_tags = vec![];
     for (name, bytes) in &entries {
@@ -760,7 +998,11 @@ pub fn fill(
     options: &Options,
 ) -> Result<Vec<u8>> {
     let entries = read_archive(template, &options.limits)?;
-    let images = Arc::new(Mutex::new(ImageState::default()));
+    check_part_count(&entries)?;
+    let images = Arc::new(Mutex::new(ImageState {
+        taken: entries.iter().map(|(n, _)| n.clone()).collect(),
+        ..ImageState::default()
+    }));
     let env = make_env(options, Arc::new(assets.clone()), images.clone());
     let ctx = Value::from(minijinja::value::Serde(context(data, options)));
 
@@ -776,9 +1018,25 @@ pub fn fill(
         let tmpl = env
             .template_from_str(&src)
             .map_err(|e| render_error(name, &src, &e))?;
-        let rendered = tmpl
-            .render(&ctx)
-            .map_err(|e| render_error(name, &src, &e))?;
+        let mut capped = CappedWriter {
+            buf: Vec::new(),
+            cap: options.limits.max_part_bytes as usize,
+        };
+        tmpl.render_captured_to(&ctx, &mut capped)
+            .map(drop)
+            .map_err(|e| {
+                if capped.buf.len() > capped.cap {
+                    Error::new(
+                        "docx.too_large",
+                        format!("{name}: the filled part exceeds the size limit"),
+                    )
+                    .hint("Look for loops over large data.")
+                } else {
+                    render_error(name, &src, &e)
+                }
+            })?;
+        let rendered =
+            String::from_utf8(capped.buf).map_err(|_| bad_xml(name, "output is not UTF-8"))?;
         // A loop that opens in one element and closes in another breaks the XML; say so
         // here rather than handing Word a broken file.
         parse_xml(name, &rendered).map_err(|e| {
@@ -794,24 +1052,25 @@ pub fn fill(
     for (part, uses) in &st.by_part {
         let rp = rels_path(part);
         let pos = out_entries.iter().position(|(n, _)| *n == rp);
-        let new = add_relationships(pos.map(|i| out_entries[i].1.as_slice()), uses);
+        let uses: Vec<ImageUse> = uses.iter().map(|(_, u)| u.clone()).collect();
+        let new = add_relationships(part, pos.map(|i| out_entries[i].1.as_slice()), &uses)?;
         match pos {
             Some(i) => out_entries[i].1 = new,
             None => out_entries.push((rp, new)),
         }
-        for u in uses {
-            out_entries.push((format!("word/{}", u.media_path), u.bytes.clone()));
-            if !exts.contains(&u.ext.as_str()) {
-                exts.push(&u.ext);
-            }
+    }
+    for m in st.media.values() {
+        out_entries.push((format!("word/{}", m.path), m.bytes.clone()));
+        if !exts.contains(&m.ext) {
+            exts.push(m.ext);
         }
     }
-    if !exts.is_empty()
-        && let Some(e) = out_entries
+    if !exts.is_empty() {
+        let e = out_entries
             .iter_mut()
             .find(|(n, _)| n == "[Content_Types].xml")
-    {
-        e.1 = add_content_types(&e.1, &exts);
+            .ok_or_else(|| bad_xml("[Content_Types].xml", "missing"))?;
+        e.1 = add_content_types(&e.1, &exts)?;
     }
     drop(st);
 
@@ -856,6 +1115,7 @@ pub fn body_text(docx: &[u8]) -> Result<String> {
                     }
                     "w:br" => out.push('\n'),
                     "w:tab" => out.push('\t'),
+                    "w:pPr" | "w:rPr" => {}
                     _ => {
                         walk(&e.children, out);
                         if e.name == "w:p" {
