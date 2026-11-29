@@ -460,7 +460,13 @@ fn findings_of_the_first_review() {
 #[test]
 fn marker_texts_in_the_data_do_not_disturb_the_pdf() {
     let mut d = data();
-    d["invoice"]["number"] = json!("<x:xmpmeta startxref\n0 xref\n /Metadata 1 0 R");
-    let r = typst_engine::render(TEMPLATE, &d, &logo(), &opts("factur-x-en16931")).unwrap();
-    einvoice::check_pdf(&r.pdf, Profile::En16931).unwrap();
+    for number in [
+        "<x:xmpmeta startxref\n0 xref\n /Metadata 1 0 R",
+        "/Type/Filespec /AF[1 0 R] /EmbeddedFiles",
+        "</rdf:Description></rdf:RDF><rdf:Description ",
+    ] {
+        d["invoice"]["number"] = json!(number);
+        let r = typst_engine::render(TEMPLATE, &d, &logo(), &opts("factur-x-en16931")).unwrap();
+        einvoice::check_pdf(&r.pdf, Profile::En16931).unwrap();
+    }
 }

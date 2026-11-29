@@ -1118,35 +1118,47 @@ fn object_dict<'a>(pdf: &'a [u8], xref: &Xref, n: usize) -> Result<(usize, &'a s
         .flatten()
         .ok_or_else(|| pdf_error("object not in the table"))?;
     let head = format!("{n} 0 obj\n<<");
-    if !pdf[off..].starts_with(head.as_bytes()) {
+    if !pdf
+        .get(off..)
+        .is_some_and(|rest| rest.starts_with(head.as_bytes()))
+    {
         return Err(pdf_error("object not at its offset"));
     }
     let start = off + head.len() - 2;
-    let end = find(pdf, b"\nendobj", start).ok_or_else(|| pdf_error("object end"))?;
+    // the dictionary ends where the object or its stream begins; stream data may be binary
+    let end = [
+        find(pdf, b"\nendobj", start),
+        find(pdf, b">>\nstream\n", start).map(|p| p + 2),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .ok_or_else(|| pdf_error("object end"))?;
     let text = std::str::from_utf8(&pdf[start..end]).map_err(|_| pdf_error("object not text"))?;
     Ok((start, text))
 }
 
-/// Adds the Factur-X schema to the XMP metadata of a PDF/A-3 Typst wrote, and moves the
-/// cross-reference table for the changed length. The metadata stream is found by structure
-/// (trailer `/Root`, catalog `/Metadata`, its `/Length`), never by searching the file; it must
-/// be uncompressed and the cross-reference section a single classic table, as Typst 0.15
-/// writes them. Anything else is refused.
-pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
-    let xref = parse_xref(pdf)?;
+/// The catalog of a PDF: its dictionary text, found through the trailer's `/Root`.
+fn catalog<'a>(pdf: &'a [u8], xref: &Xref) -> Result<&'a str> {
     let root = reference(&xref.trailer, "/Root").ok_or_else(|| pdf_error("no /Root"))?;
-    let (_, catalog) = object_dict(pdf, &xref, root)?;
+    let (_, catalog) = object_dict(pdf, xref, root)?;
     if !catalog.starts_with("<</Type/Catalog") {
         return Err(pdf_error("root is not the catalog"));
     }
+    Ok(catalog)
+}
+
+/// The uncompressed XMP stream the catalog names: where its dictionary starts, the dictionary,
+/// its stated length, and where the data start and end.
+fn metadata<'a>(pdf: &'a [u8], xref: &Xref) -> Result<(usize, &'a str, usize, usize, usize)> {
+    let catalog = catalog(pdf, xref)?;
     let meta =
         reference(catalog, "/Metadata").ok_or_else(|| pdf_error("no metadata in the catalog"))?;
-    let (dict_start, obj) = object_dict(pdf, &xref, meta)?;
-    let dict_len = obj
-        .find(">>\nstream\n")
-        .ok_or_else(|| pdf_error("no metadata stream"))?
-        + 2;
-    let dict = &obj[..dict_len];
+    let (dict_start, dict) = object_dict(pdf, xref, meta)?;
+    let dict_len = dict.len();
+    if pdf.get(dict_start + dict_len..dict_start + dict_len + 8) != Some(b"\nstream\n") {
+        return Err(pdf_error("no metadata stream"));
+    }
     if !dict.contains("/Type/Metadata")
         || !dict.contains("/Subtype/XML")
         || dict.contains("/Filter")
@@ -1164,8 +1176,19 @@ pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
     let data_start = dict_start + dict_len + b"\nstream\n".len();
     let data_end = data_start
         .checked_add(old_len)
-        .filter(|&e| pdf.get(e..e + 10) == Some(b"\nendstream"))
+        .filter(|&e| e.checked_add(10).and_then(|f| pdf.get(e..f)) == Some(b"\nendstream"))
         .ok_or_else(|| pdf_error("metadata stream end"))?;
+    Ok((dict_start, dict, old_len, data_start, data_end))
+}
+
+/// Adds the Factur-X schema to the XMP metadata of a PDF/A-3 Typst wrote, and moves the
+/// cross-reference table for the changed length. The metadata stream is found by structure
+/// (trailer `/Root`, catalog `/Metadata`, its `/Length`), never by searching the file; it must
+/// be uncompressed and the cross-reference section a single classic table, as Typst 0.15
+/// writes them. Anything else is refused.
+pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
+    let xref = parse_xref(pdf)?;
+    let (dict_start, dict, old_len, data_start, data_end) = metadata(pdf, &xref)?;
     let xmp =
         std::str::from_utf8(&pdf[data_start..data_end]).map_err(|_| pdf_error("XMP not UTF-8"))?;
     if xmp.contains(FX_NS) {
@@ -1249,55 +1272,70 @@ pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Checks the structure of a Factur-X PDF: PDF/A-3 identification, the embedded
-/// `factur-x.xml` as XML with the relationship Alternative and listed in the catalog's `/AF`,
-/// the Factur-X XMP schema with its extension description, and an output intent. It is a
-/// check of the layout, not a validation of PDF/A.
+/// Checks the structure of a Factur-X PDF, following its objects from the catalog (never by
+/// searching the file, so no text of the document can fake or spoil it): the catalog has an
+/// output intent and exactly one associated file, a file specification of `factur-x.xml` with
+/// the relationship Alternative whose embedded file is `text/xml`, and the only embedded file
+/// in the name tree; the XMP the catalog names identifies PDF/A-3 and carries the Factur-X
+/// schema with its extension description. It is a check of the layout, not a validation of
+/// PDF/A.
 pub fn check_pdf(pdf: &[u8], profile: Profile) -> Result<()> {
-    let text = String::from_utf8_lossy(pdf);
     let need = |cond: bool, what: &str| if cond { Ok(()) } else { Err(pdf_error(what)) };
+    let xref = parse_xref(pdf)?;
+    let catalog = catalog(pdf, &xref)?;
+    need(catalog.contains("/OutputIntents "), "output intent")?;
+    let af = catalog
+        .split("/AF[")
+        .nth(1)
+        .and_then(|r| r.split(']').next())
+        .ok_or_else(|| pdf_error("associated files in the catalog"))?;
+    let refs: Vec<&str> = af.split_whitespace().collect();
+    let [num, "0", "R"] = refs.as_slice() else {
+        return Err(pdf_error("exactly one associated file"));
+    };
+    let spec_no: usize = num.parse().map_err(|_| pdf_error("associated file"))?;
     need(
-        text.contains("<pdfaid:part>3</pdfaid:part>"),
-        "PDF/A part 3",
+        catalog.contains(&format!(
+            "/EmbeddedFiles<</Names[({FILE_NAME}){spec_no} 0 R]>>"
+        )),
+        "the only embedded file in the name tree",
     )?;
+    let (_, spec) = object_dict(pdf, &xref, spec_no)?;
     need(
-        text.contains(&format!("/Type/Filespec/F({FILE_NAME})/UF({FILE_NAME})")),
+        spec.starts_with(&format!("<</Type/Filespec/F({FILE_NAME})/UF({FILE_NAME})")),
         "file specification of factur-x.xml",
     )?;
     need(
-        text.contains("/AFRelationship/Alternative"),
+        spec.contains("/AFRelationship/Alternative"),
         "relationship Alternative",
     )?;
+    let file_no = reference(spec, "/EF<</F").ok_or_else(|| pdf_error("embedded file"))?;
+    let (_, file) = object_dict(pdf, &xref, file_no)?;
     need(
-        text.matches("/Type/Filespec").count() == 1,
-        "exactly one embedded file",
-    )?;
-    need(
-        text.contains("/Subtype/text#2Fxml"),
+        file.contains("/Type/EmbeddedFile") && file.contains("/Subtype/text#2Fxml"),
         "embedded file of type text/xml",
     )?;
+    let (_, _, _, data_start, data_end) = metadata(pdf, &xref)?;
+    let xmp =
+        std::str::from_utf8(&pdf[data_start..data_end]).map_err(|_| pdf_error("XMP not UTF-8"))?;
+    need(xmp.contains("<pdfaid:part>3</pdfaid:part>"), "PDF/A part 3")?;
     need(
-        text.contains("/Type/Catalog") && text.contains("/AF["),
-        "associated files in the catalog",
-    )?;
-    need(text.contains("/OutputIntents"), "output intent")?;
-    need(
-        text.contains(&format!("xmlns:fx=\"{FX_NS}\"")),
+        xmp.contains(&format!("xmlns:fx=\"{FX_NS}\"")),
         "Factur-X XMP namespace",
     )?;
     need(
-        text.contains("<pdfaSchema:prefix>fx</pdfaSchema:prefix>"),
+        xmp.contains("<pdfaSchema:prefix>fx</pdfaSchema:prefix>"),
         "Factur-X extension schema",
     )?;
     need(
-        text.contains(&format!(
+        xmp.contains(&format!(
             "<fx:DocumentFileName>{FILE_NAME}</fx:DocumentFileName>"
-        )) && text.contains("<fx:DocumentType>INVOICE</fx:DocumentType>")
-            && text.contains("<fx:Version>1.0</fx:Version>"),
+        )) && xmp.contains("<fx:DocumentType>INVOICE</fx:DocumentType>")
+            && xmp.contains("<fx:Version>1.0</fx:Version>"),
         "Factur-X XMP values",
     )?;
     need(
-        text.contains(&format!(
+        xmp.contains(&format!(
             "<fx:ConformanceLevel>{}</fx:ConformanceLevel>",
             profile.level()
         )),
