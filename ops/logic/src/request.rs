@@ -173,6 +173,13 @@ pub(crate) fn usable_template(
         ));
     }
     let e_invoice = attr(&view, TEMPLATE, "eInvoice").unwrap_or("").trim();
+    if !matches!(e_invoice, "" | "factur-x-en16931" | "factur-x-basic") {
+        return Err(error(
+            "tpl.bad_template",
+            "the template's e-invoice profile is unknown",
+            json!({ "eInvoice": e_invoice, "hint": "use factur-x-en16931 or factur-x-basic" }),
+        ));
+    }
     if !e_invoice.is_empty()
         && (engine != "typst" || output != "pdf" || !matches!(standard, "" | "a-3b"))
     {

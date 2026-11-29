@@ -351,6 +351,16 @@ fn external_validation() {
     let mut credit = data();
     credit["invoice"]["type"] = json!("381");
     cases.push(("credit-note", credit));
+    let mut bare = data();
+    for party in ["seller", "buyer"] {
+        for k in ["street", "postcode", "city"] {
+            bare[party].as_object_mut().unwrap().remove(k);
+        }
+    }
+    cases.push(("country-only", bare));
+    let mut returned = data();
+    returned["lines"][2]["quantity"] = json!(-1);
+    cases.push(("returned-line", returned));
     let mut small = data();
     small["lines"] = json!([{ "name": "x", "quantity": "3", "unit": "C62", "unitPrice": "0.333333", "vatRate": 19 }]);
     small["seller"].as_object_mut().unwrap().remove("contact");
@@ -373,4 +383,84 @@ fn external_validation() {
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(status.success(), "the validators found errors");
+}
+
+#[test]
+fn findings_of_the_first_review() {
+    let case = |f: &dyn Fn(&mut Value)| {
+        let mut d = data();
+        f(&mut d);
+        einvoice::prepare(&d, Profile::En16931)
+            .map(|_| ())
+            .map_err(|e| e.id.to_string())
+    };
+    let bad = || Err("einvoice.bad_data".to_string());
+    // non-ASCII in a VAT identifier is refused, not a panic
+    assert_eq!(case(&|d| d["seller"]["vatId"] = json!("DÄ12")), bad());
+    // amounts beyond any invoice, and rates above 100
+    assert_eq!(
+        case(&|d| {
+            d["lines"][0]["quantity"] = json!("1000000000000");
+            d["lines"][0]["unitPrice"] = json!("1000000000000");
+        }),
+        bad()
+    );
+    assert_eq!(
+        case(&|d| d["lines"][0]["vatRate"] = json!("999999999999")),
+        bad()
+    );
+    // exemption reasons are texts like any other
+    let ae = |d: &mut Value, reason: Value| {
+        d["lines"][0]["vatCategory"] = json!("AE");
+        d["lines"][0]["vatRate"] = json!(0);
+        d["invoice"]["exemptionReasons"] = json!({ "AE": reason });
+    };
+    assert_eq!(case(&|d| ae(d, json!("a\u{0001}b"))), bad());
+    assert_eq!(case(&|d| ae(d, json!("a\u{FFFF}b"))), bad());
+    assert_eq!(
+        case(&|d| {
+            ae(d, json!("x"));
+            d["invoice"]["exemptionReasons"]["Q"] = json!("y");
+        }),
+        bad()
+    );
+    // a date is exactly YYYY-MM-DD
+    assert_eq!(
+        case(&|d| d["invoice"]["date"] = json!("2026-11-29T10:00")),
+        bad()
+    );
+    // BR-CO-26: vatId or registration
+    assert_eq!(
+        case(&|d| {
+            d["seller"].as_object_mut().unwrap().remove("vatId");
+            d["seller"].as_object_mut().unwrap().remove("registration");
+            d["seller"]["taxNumber"] = json!("22/815/08150");
+        }),
+        bad()
+    );
+    assert_eq!(
+        case(&|d| {
+            d["seller"].as_object_mut().unwrap().remove("vatId");
+            d["seller"]["taxNumber"] = json!("22/815/08150");
+        }),
+        Ok(())
+    );
+    // a negative total is a credit note, not an invoice; a returned item on one line is fine
+    assert_eq!(
+        case(
+            &|d| d["lines"] = json!([{ "name": "x", "quantity": -1, "unit": "C62", "unitPrice": 850, "vatRate": 19 }])
+        ),
+        bad()
+    );
+    assert_eq!(case(&|d| d["lines"][2]["quantity"] = json!(-1)), Ok(()));
+    // totals: null is no totals
+    assert_eq!(case(&|d| d["totals"] = json!(null)), Ok(()));
+}
+
+#[test]
+fn marker_texts_in_the_data_do_not_disturb_the_pdf() {
+    let mut d = data();
+    d["invoice"]["number"] = json!("<x:xmpmeta startxref\n0 xref\n /Metadata 1 0 R");
+    let r = typst_engine::render(TEMPLATE, &d, &logo(), &opts("factur-x-en16931")).unwrap();
+    einvoice::check_pdf(&r.pdf, Profile::En16931).unwrap();
 }

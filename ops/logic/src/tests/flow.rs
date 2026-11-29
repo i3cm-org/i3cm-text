@@ -1032,6 +1032,7 @@ fn e_invoices_need_typst_pdf_and_pdf_a_3b() {
             ("engine", "docx"),
             ("output", "docx"),
         ],
+        vec![("eInvoice", "xrechnung")],
     ] {
         assert_eq!(
             err_id(&req(&bad).unwrap_err()),

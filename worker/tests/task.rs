@@ -125,4 +125,10 @@ fn e_invoice_jobs_run() {
         parse_task(&bad).err().map(|e| e.id),
         Some("worker.bad_task")
     );
+    let odd =
+        format!(r#"{{"engine": "typst", "today": "2026-11-29", "eInvoice": 5, "data": {data}}}"#);
+    assert_eq!(
+        parse_task(&odd).err().map(|e| e.id),
+        Some("worker.bad_task")
+    );
 }

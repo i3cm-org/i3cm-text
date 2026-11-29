@@ -83,7 +83,14 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
         .hint("Send the date as YYYY-MM-DD."));
     }
     options.pdf_standard = t["pdfStandard"].as_str().map(str::to_owned);
-    options.e_invoice = t["eInvoice"].as_str().map(str::to_owned);
+    options.e_invoice = match t.get("eInvoice") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(Error::new("worker.bad_task", "eInvoice must be a text")
+                .hint("Send \"eInvoice\": \"factur-x-en16931\" or \"factur-x-basic\"."));
+        }
+    };
     if options.e_invoice.is_some() && (engine != "typst" || output != "pdf") {
         return Err(Error::new(
             "worker.bad_task",

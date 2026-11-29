@@ -214,12 +214,7 @@ impl<'a> Reader<'a> {
                 if s.is_empty() {
                     return Ok(None);
                 }
-                if s.chars().count() > 1000 || s.chars().any(|c| c.is_control() && c != '\n') {
-                    return Err(bad(
-                        &self.field(key),
-                        "at most 1000 characters, no control characters",
-                    ));
-                }
+                check_text(&self.field(key), s)?;
                 Ok(Some(s.to_string()))
             }
             Some(Value::Number(n)) => Ok(Some(n.to_string())),
@@ -247,8 +242,9 @@ impl<'a> Reader<'a> {
         let Some(t) = self.text(key)? else {
             return Ok(None);
         };
-        crate::format::parse_date(&t)
-            .ok_or_else(|| bad(&self.field(key), format!("not a date YYYY-MM-DD: {t}")))?;
+        if t.len() != 10 || crate::format::parse_date(&t).is_none() {
+            return Err(bad(&self.field(key), format!("not a date YYYY-MM-DD: {t}")));
+        }
         Ok(Some(t.replace('-', "")))
     }
     fn sub(&self, key: &str) -> Result<Option<Reader<'a>>> {
@@ -257,6 +253,18 @@ impl<'a> Reader<'a> {
             Some(v) => Reader::of(v, &self.field(key)).map(Some),
         }
     }
+}
+
+/// At most 1000 characters; no control characters except line feeds, and none that XML 1.0
+/// forbids (U+FFFE, U+FFFF).
+fn check_text(field: &str, s: &str) -> Result<()> {
+    if s.chars().count() > 1000
+        || s.chars()
+            .any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+    {
+        return Err(bad(field, "at most 1000 characters, no control characters"));
+    }
+    Ok(())
 }
 
 fn code(field: &str, value: &str, ok: impl Fn(&str) -> bool, rule: &str) -> Result<String> {
@@ -283,9 +291,10 @@ fn vat_id(r: &Reader, key: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let v: String = v.chars().filter(|c| !c.is_whitespace()).collect();
-    let ok = v.len() >= 4
+    let ok = v.is_ascii()
+        && v.len() >= 4
         && v.len() <= 20
-        && v[..2].bytes().all(|b| b.is_ascii_uppercase())
+        && v.as_bytes()[..2].iter().all(|b| b.is_ascii_uppercase())
         && v.bytes().all(|b| b.is_ascii_alphanumeric());
     if ok {
         Ok(Some(v))
@@ -462,7 +471,19 @@ fn read(data: &Value) -> Result<Invoice> {
     };
     let reasons = match inv.obj.get("exemptionReasons") {
         None | Some(Value::Null) => Map::new(),
-        Some(Value::Object(m)) => m.clone(),
+        Some(Value::Object(m)) => {
+            let r = Reader::of(&inv.obj["exemptionReasons"], &inv.field("exemptionReasons"))?;
+            let mut out = Map::new();
+            for k in m.keys() {
+                if !CATEGORIES.contains(&k.as_str()) {
+                    return Err(bad(&r.field(k), "not a VAT category of this version"));
+                }
+                if let Some(t) = r.text(k)? {
+                    out.insert(k.clone(), Value::String(t));
+                }
+            }
+            out
+        }
         Some(_) => {
             return Err(bad(
                 &inv.field("exemptionReasons"),
@@ -516,13 +537,16 @@ fn read(data: &Value) -> Result<Invoice> {
         let rate = r
             .number("vatRate")?
             .ok_or_else(|| missing(&r.field("vatRate")))?;
-        if (category == "S") != (rate.0 > 0) || rate.0 < 0 {
+        if (category == "S") != (rate.0 > 0) || rate.0 < 0 || rate.0 > 100 * SCALE {
             return Err(bad(
                 &r.field("vatRate"),
                 "the standard rate S is above 0; Z, E, AE and G have the rate 0",
             ));
         }
         let net = quantity.mul(price, 2);
+        if net.0.abs() > MAX_ABS {
+            return Err(bad(&r.field("quantity"), "the line amount is too large"));
+        }
         if let Some(given) = r.number("total")?
             && given.round(2) != net
         {
@@ -638,6 +662,19 @@ fn business_rules(inv: &Invoice) -> Result<()> {
             ));
         }
     }
+    if inv.gross.0 < 0 || inv.tax.0 < 0 {
+        return Err(bad(
+            "lines",
+            "the invoice total is negative; write a credit note (type 381) with positive amounts instead",
+        ));
+    }
+    // BR-CO-26: the buyer must be able to identify the seller
+    if inv.seller.vat_id.is_none() && inv.seller.registration.is_none() {
+        return Err(bad(
+            "seller",
+            "the seller needs vatId or registration (BR-CO-26)",
+        ));
+    }
     if inv.gross.0 > 0 && inv.due_date.is_none() && inv.terms.is_none() {
         return Err(bad(
             "invoice.dueDate",
@@ -673,7 +710,7 @@ pub fn prepare(data: &Value, profile: Profile) -> Result<(Value, String)> {
             l["total"] = computed.net.to_json();
         }
     }
-    if let Some(t) = data.get("totals") {
+    if let Some(t) = data.get("totals").filter(|t| !t.is_null()) {
         let r = Reader::of(t, "totals")?;
         agree(r.number("net")?, inv.net, "totals.net")?;
         agree(r.number("tax")?, inv.tax, "totals.tax")?;
@@ -980,37 +1017,161 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|p| p + from)
 }
 
-/// Adds the Factur-X schema to the XMP metadata of a PDF/A-3 Typst wrote, and rewrites the
-/// cross-reference table for the changed length. Expects one uncompressed metadata stream and
-/// a classic cross-reference table, as Typst 0.15 writes them; anything else is refused.
-pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
-    let begin = find(pdf, b"<x:xmpmeta", 0).ok_or_else(|| pdf_error("no XMP metadata"))?;
-    if find(pdf, b"<x:xmpmeta", begin + 1).is_some() {
-        return Err(pdf_error("more than one XMP packet"));
+/// The classic cross-reference section at the end of a PDF.
+struct Xref {
+    /// where `startxref`'s number starts and ends
+    pointer: (usize, usize),
+    /// offset of each object (`None` for free entries), by object number
+    offsets: Vec<Option<usize>>,
+    /// byte positions of the offset fields in the table
+    fields: Vec<usize>,
+    /// the trailer dictionary
+    trailer: String,
+}
+
+fn parse_xref(pdf: &[u8]) -> Result<Xref> {
+    // `startxref` belongs to the last bytes of the file; text earlier in the file (a title,
+    // say) is never taken for it
+    let tail_from = pdf.len().saturating_sub(64);
+    let sx = pdf[tail_from..]
+        .windows(10)
+        .rposition(|w| w == b"startxref\n")
+        .map(|p| p + tail_from)
+        .ok_or_else(|| pdf_error("no startxref at the end"))?;
+    let num_start = sx + 10;
+    let num_end = find(pdf, b"\n", num_start).ok_or_else(|| pdf_error("startxref"))?;
+    if pdf[num_end..].trim_ascii() != b"%%EOF" {
+        return Err(pdf_error("end of file"));
     }
-    let head_start = pdf[..begin]
-        .windows(6)
-        .rposition(|w| w == b" 0 obj")
-        .ok_or_else(|| pdf_error("no metadata object"))?;
-    let dict_start =
-        find(pdf, b"<<", head_start).ok_or_else(|| pdf_error("no metadata dictionary"))?;
-    let stream_kw =
-        find(pdf, b">>\nstream\n", dict_start).ok_or_else(|| pdf_error("no metadata stream"))?;
-    let dict = std::str::from_utf8(&pdf[dict_start..stream_kw + 2])
-        .map_err(|_| pdf_error("metadata dictionary"))?;
-    if !dict.contains("/Type/Metadata") || dict.contains("/Filter") {
+    let at: usize = std::str::from_utf8(&pdf[num_start..num_end])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|&a: &usize| a < sx)
+        .ok_or_else(|| pdf_error("startxref value"))?;
+    if pdf.get(at..at + 5) != Some(b"xref\n") {
+        return Err(pdf_error("no classic cross-reference table"));
+    }
+    let line_end = find(pdf, b"\n", at + 5)
+        .filter(|&e| e < sx)
+        .ok_or_else(|| pdf_error("xref header"))?;
+    let header =
+        std::str::from_utf8(&pdf[at + 5..line_end]).map_err(|_| pdf_error("xref header"))?;
+    let mut parts = header.split_whitespace();
+    let (Some("0"), Some(count), None) = (
+        parts.next(),
+        parts.next().and_then(|n| n.parse::<usize>().ok()),
+        parts.next(),
+    ) else {
+        return Err(pdf_error("xref subsections"));
+    };
+    let table_end = count
+        .checked_mul(20)
+        .and_then(|n| n.checked_add(line_end + 1))
+        .filter(|&e| e <= sx)
+        .ok_or_else(|| pdf_error("xref size"))?;
+    let mut offsets = Vec::with_capacity(count);
+    let mut fields = Vec::with_capacity(count);
+    for n in 0..count {
+        let p = line_end + 1 + n * 20;
+        let entry = &pdf[p..p + 20];
+        let off: usize = std::str::from_utf8(&entry[..10])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| pdf_error("xref offset"))?;
+        match entry[17] {
+            b'n' if off < at => offsets.push(Some(off)),
+            b'f' => offsets.push(None),
+            _ => return Err(pdf_error("xref entry")),
+        }
+        fields.push(p);
+    }
+    let trailer = std::str::from_utf8(&pdf[table_end..sx])
+        .map_err(|_| pdf_error("trailer"))?
+        .trim()
+        .to_string();
+    if !trailer.starts_with("trailer") || trailer.contains("/Prev") || trailer.contains("/XRefStm")
+    {
+        return Err(pdf_error("more than one cross-reference section"));
+    }
+    Ok(Xref {
+        pointer: (num_start, num_end),
+        offsets,
+        fields,
+        trailer,
+    })
+}
+
+/// The number of the object a key of a dictionary refers to (`/Key N 0 R`).
+fn reference(dict: &str, key: &str) -> Option<usize> {
+    let rest = &dict[dict.find(&format!("{key} "))? + key.len() + 1..];
+    let (num, rest) = rest.split_once(' ')?;
+    rest.starts_with("0 R").then_some(())?;
+    num.parse().ok()
+}
+
+/// The dictionary of object `n`, which must start at its offset.
+fn object_dict<'a>(pdf: &'a [u8], xref: &Xref, n: usize) -> Result<(usize, &'a str)> {
+    let off = xref
+        .offsets
+        .get(n)
+        .copied()
+        .flatten()
+        .ok_or_else(|| pdf_error("object not in the table"))?;
+    let head = format!("{n} 0 obj\n<<");
+    if !pdf[off..].starts_with(head.as_bytes()) {
+        return Err(pdf_error("object not at its offset"));
+    }
+    let start = off + head.len() - 2;
+    let end = find(pdf, b"\nendobj", start).ok_or_else(|| pdf_error("object end"))?;
+    let text = std::str::from_utf8(&pdf[start..end]).map_err(|_| pdf_error("object not text"))?;
+    Ok((start, text))
+}
+
+/// Adds the Factur-X schema to the XMP metadata of a PDF/A-3 Typst wrote, and moves the
+/// cross-reference table for the changed length. The metadata stream is found by structure
+/// (trailer `/Root`, catalog `/Metadata`, its `/Length`), never by searching the file; it must
+/// be uncompressed and the cross-reference section a single classic table, as Typst 0.15
+/// writes them. Anything else is refused.
+pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
+    let xref = parse_xref(pdf)?;
+    let root = reference(&xref.trailer, "/Root").ok_or_else(|| pdf_error("no /Root"))?;
+    let (_, catalog) = object_dict(pdf, &xref, root)?;
+    if !catalog.starts_with("<</Type/Catalog") {
+        return Err(pdf_error("root is not the catalog"));
+    }
+    let meta =
+        reference(catalog, "/Metadata").ok_or_else(|| pdf_error("no metadata in the catalog"))?;
+    let (dict_start, obj) = object_dict(pdf, &xref, meta)?;
+    let dict_len = obj
+        .find(">>\nstream\n")
+        .ok_or_else(|| pdf_error("no metadata stream"))?
+        + 2;
+    let dict = &obj[..dict_len];
+    if !dict.contains("/Type/Metadata")
+        || !dict.contains("/Subtype/XML")
+        || dict.contains("/Filter")
+    {
         return Err(pdf_error(
             "the metadata stream is compressed or not metadata",
         ));
     }
-    let data_start = stream_kw + b">>\nstream\n".len();
-    let data_end =
-        find(pdf, b"\nendstream", data_start).ok_or_else(|| pdf_error("metadata stream end"))?;
+    let old_len: usize = dict
+        .split("/Length ")
+        .nth(1)
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| pdf_error("metadata length"))?;
+    let data_start = dict_start + dict_len + b"\nstream\n".len();
+    let data_end = data_start
+        .checked_add(old_len)
+        .filter(|&e| pdf.get(e..e + 10) == Some(b"\nendstream"))
+        .ok_or_else(|| pdf_error("metadata stream end"))?;
     let xmp =
         std::str::from_utf8(&pdf[data_start..data_end]).map_err(|_| pdf_error("XMP not UTF-8"))?;
     if xmp.contains(FX_NS) {
         return Err(pdf_error("the XMP already has Factur-X metadata"));
     }
+    // in the XMP every text of the document is escaped, so these markers are Typst's own
     let desc = "<rdf:Description rdf:about=\"\" ";
     let at = xmp.find(desc).ok_or_else(|| pdf_error("XMP description"))? + desc.len();
     let schemas_end = "</rdf:Bag></pdfaExtension:schemas>";
@@ -1021,7 +1182,7 @@ pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
     let ce = xmp
         .find(close)
         .ok_or_else(|| pdf_error("XMP description end"))?;
-    if !(at < se && se < ce) {
+    if !(at < se && se < ce) || xmp.matches("<rdf:Description ").count() != 1 {
         return Err(pdf_error("XMP order"));
     }
     let prop = |name: &str, desc: &str| {
@@ -1057,81 +1218,35 @@ pub fn add_xmp(pdf: &[u8], profile: Profile) -> Result<Vec<u8>> {
     new_xmp.push_str(&xmp[se..ce]);
     new_xmp.push_str(&values);
     new_xmp.push_str(&xmp[ce..]);
-
-    let old_len = data_end - data_start;
     let new_dict = dict.replacen(
         &format!("/Length {old_len}"),
         &format!("/Length {}", new_xmp.len()),
         1,
     );
-    if new_dict == dict {
-        return Err(pdf_error("metadata length"));
-    }
+
     let mut out = Vec::with_capacity(pdf.len() + 2100);
     out.extend_from_slice(&pdf[..dict_start]);
     out.extend_from_slice(new_dict.as_bytes());
     out.extend_from_slice(b"\nstream\n");
     out.extend_from_slice(new_xmp.as_bytes());
-    let edit_end = data_end;
-    let delta = (out.len() as i64) - (edit_end as i64);
-    out.extend_from_slice(&pdf[edit_end..]);
-    shift_xref(&mut out, edit_end, delta)?;
-    Ok(out)
-}
-
-/// Moves every offset in the cross-reference table that lies behind `from` by `delta`, and
-/// the `startxref` pointer.
-fn shift_xref(pdf: &mut Vec<u8>, from: usize, delta: i64) -> Result<()> {
-    let sx = pdf
-        .windows(10)
-        .rposition(|w| w == b"startxref\n")
-        .ok_or_else(|| pdf_error("no startxref"))?;
-    let num_start = sx + 10;
-    let num_end = find(pdf, b"\n", num_start).ok_or_else(|| pdf_error("startxref"))?;
-    let old: usize = std::str::from_utf8(&pdf[num_start..num_end])
+    // only text is added, so everything behind the stream moves back by `added`
+    let added = out.len() - data_end;
+    out.extend_from_slice(&pdf[data_end..]);
+    for (n, field) in xref.fields.iter().enumerate() {
+        if let Some(off) = xref.offsets[n]
+            && off > dict_start
+        {
+            out[field + added..field + added + 10]
+                .copy_from_slice(format!("{:010}", off + added).as_bytes());
+        }
+    }
+    let (ns, ne) = xref.pointer;
+    let start: usize = std::str::from_utf8(&pdf[ns..ne])
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .ok_or_else(|| pdf_error("startxref value"))?;
-    let new_xref = (old as i64 + delta) as usize;
-    if pdf.get(new_xref..new_xref + 5) != Some(b"xref\n") {
-        return Err(pdf_error("no classic cross-reference table"));
-    }
-    if find(pdf, b"xref\n", new_xref + 5).is_some_and(|p| p < sx && pdf[p - 1] == b'\n')
-        || pdf.windows(9).filter(|w| *w == b"startxref").count() != 1
-    {
-        return Err(pdf_error("more than one cross-reference section"));
-    }
-    // header line "0 N"
-    let line_end = find(pdf, b"\n", new_xref + 5).ok_or_else(|| pdf_error("xref header"))?;
-    let header = std::str::from_utf8(&pdf[new_xref + 5..line_end])
-        .map_err(|_| pdf_error("xref header"))?
-        .to_string();
-    let mut parts = header.split_whitespace();
-    let (Some("0"), Some(count), None) = (
-        parts.next(),
-        parts.next().and_then(|n| n.parse::<usize>().ok()),
-        parts.next(),
-    ) else {
-        return Err(pdf_error("xref subsections"));
-    };
-    let mut p = line_end + 1;
-    for _ in 0..count {
-        let entry = pdf.get(p..p + 20).ok_or_else(|| pdf_error("xref entry"))?;
-        if entry[17] == b'n' {
-            let off: usize = std::str::from_utf8(&entry[..10])
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| pdf_error("xref offset"))?;
-            if off > from {
-                let moved = format!("{:010}", off as i64 + delta);
-                pdf[p..p + 10].copy_from_slice(moved.as_bytes());
-            }
-        }
-        p += 20;
-    }
-    let text = format!("{new_xref}");
-    pdf.splice(num_start..num_end, text.bytes());
-    Ok(())
+    out.splice(ns + added..ne + added, (start + added).to_string().bytes());
+    Ok(out)
 }
 
 /// Checks the structure of a Factur-X PDF: PDF/A-3 identification, the embedded
