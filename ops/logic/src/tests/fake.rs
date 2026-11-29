@@ -145,5 +145,5 @@ pub fn job(state: &str, attempts: i64, run: Option<&str>) -> Value {
     }
     json!({ "id": "J", "room": "R_TPL", "parts": [{ "type": "tpl:Job", "attributes": {
         "state": state, "attempts": attempts, "title": "Rechnung R-1", "documentDate": "2026-11-29",
-        "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
+        "templateVersion": 7, "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
 }

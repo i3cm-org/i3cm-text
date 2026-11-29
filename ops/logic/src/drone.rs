@@ -92,6 +92,20 @@ pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
     }
 }
 
+/// A job is made from the template as it was when it was requested. A template saved since then
+/// gives `tpl.template_changed`: the drone reports it with `fail`, and the job is asked for again.
+fn same_version(job: &Value, template: &Value) -> Result<(), String> {
+    let wanted = attr_i64(job, JOB, "templateVersion").unwrap_or(-1);
+    if version(template) == wanted {
+        return Ok(());
+    }
+    Err(error(
+        "tpl.template_changed",
+        "the template was changed after the document was requested",
+        json!({ "requested": wanted, "now": version(template), "hint": "report the job as failed; request the document again" }),
+    ))
+}
+
 fn closed(id: &str, state: &str) -> String {
     error(
         "tpl.job_closed",
@@ -119,6 +133,7 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let template_id = single(&job, "template", "template")?;
     let template = caller.get(&template_id)?;
+    same_version(&job, &template)?;
     if truncated(&template, "assets") {
         return Err(error(
             "tpl.too_many_assets",
@@ -218,9 +233,9 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     let bytes = caller.upload(handle)?;
     let own = system.put_upload(&bytes)?;
     let template_id = single(&job, "template", "template")?;
-    // The version the drone rendered: jobInput read the template as it is now. A template saved
-    // between request and rendering is rendered in its new version, and that is what is recorded.
+    // jobInput and store both hold the template to the version of the request.
     let template = system.get(&template_id)?;
+    same_version(&job, &template)?;
     let template_version = version(&template);
     let engine = format!(
         "{} ({tool_version})",

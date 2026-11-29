@@ -111,7 +111,7 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// HTTP status of a module error.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "tpl.job_closed" => 409,
+        "tpl.job_closed" | "tpl.template_changed" => 409,
         "tpl.not_found" | "tpl.no_module_room" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"

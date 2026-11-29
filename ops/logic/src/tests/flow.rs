@@ -531,3 +531,31 @@ fn object_list_limit_counts_the_single_object_too() {
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.too_many_objects");
 }
+
+#[test]
+fn a_template_changed_since_the_request_is_refused() {
+    let d = drone().with("T", {
+        let mut t = template("active", None);
+        t["_version"] = json!(8);
+        t
+    });
+    assert_eq!(
+        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
+        "tpl.template_changed"
+    );
+    let mut d = drone();
+    d.uploads.insert("u".into(), b"x".to_vec());
+    let s = sys_with_job("open", None).with("T", {
+        let mut t = template("active", None);
+        t["_version"] = json!(8);
+        t
+    });
+    let e = store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.template_changed");
+    assert!(s.ops().is_empty());
+}
