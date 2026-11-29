@@ -369,3 +369,53 @@ fn mimetype_stays_first_whatever_the_input_order() {
     let mut z = zip::ZipArchive::new(Cursor::new(&out)).unwrap();
     assert_eq!(z.by_index(0).unwrap().name().unwrap(), "mimetype");
 }
+
+#[test]
+fn odf_exemptions_follow_the_namespace_and_more_link_attributes_count() {
+    // `text:a` whose prefix is bound to another namespace is no hyperlink
+    let t = odt(
+        "<text:p><x:a xmlns:x=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xlink:href=\"https://example.invalid\">ok</x:a></text:p>",
+        "",
+    );
+    assert!(fill(&t, &json!({}), &Assets::new(), &opts()).is_ok());
+    let t = odt(
+        "<text:p><text:a xmlns:text=\"urn:example:other\" xlink:href=\"http://example.invalid/x\"/></text:p>",
+        "",
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // form images and data sources
+    for el in [
+        "<form:button xmlns:form=\"f\" form:image-data=\"http://example.invalid/x.png\"/>",
+        "<form:form xmlns:form=\"f\" form:datasource=\"file:///x.odb\"/>",
+        "<draw:image xlink:href=\"sibling.png\"/>",
+    ] {
+        let t = with_entries(
+            &odt(&format!("<text:p>{el}</text:p>"), ""),
+            &[("sibling.png", b"x")],
+        );
+        assert_eq!(
+            fill(&t, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{el}"
+        );
+    }
+}
+
+#[test]
+fn the_template_note_is_removed_from_meta() {
+    let meta = b"<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><office:meta><meta:template xlink:href=\"../../templates/x.ott\"/><meta:generator>x</meta:generator></office:meta></office:document-meta>";
+    let t = with_entries(&odt("<text:p>x</text:p>", ""), &[("meta.xml", meta)]);
+    let out = fill(&t, &json!({}), &Assets::new(), &opts()).unwrap();
+    let m = part(&out, "meta.xml");
+    assert!(
+        !m.contains("meta:template") && m.contains("meta:generator"),
+        "{m}"
+    );
+}

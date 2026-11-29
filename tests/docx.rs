@@ -1030,3 +1030,75 @@ fn duplicate_entries_are_refused() {
         );
     }
 }
+
+#[test]
+fn outside_hyperlinks_only_on_hyperlinks() {
+    let rels = b"<Relationships xmlns=\"r\"><Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"http://example.invalid/x.png\" TargetMode=\"External\"/></Relationships>".to_vec();
+    // used by an image: refused
+    let img = b"<w:document xmlns:w=\"w\" xmlns:a=\"a\" xmlns:r=\"r\"><w:body><w:p><w:r><a:blip r:link=\"rId9\"/></w:r></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[
+        ("word/document.xml", img),
+        ("word/_rels/document.xml.rels", rels.clone()),
+    ]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // used by a hyperlink: fine
+    let link = b"<w:document xmlns:w=\"w\" xmlns:r=\"r\"><w:body><w:p><w:hyperlink r:id=\"rId9\"><w:r><w:t>Web</w:t></w:r></w:hyperlink></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[
+        ("word/document.xml", link),
+        ("word/_rels/document.xml.rels", rels),
+    ]);
+    assert!(fill(&d, &json!({}), &Assets::new(), &opts()).is_ok());
+}
+
+#[test]
+fn fetching_fields_split_over_runs_and_in_any_part() {
+    let split = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText>INCLUDEPIC</w:instrText></w:r><w:r><w:instrText>TURE \"http://example.invalid/x\"</w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let xml = format!("<w:document xmlns:w=\"w\"><w:body>{split}</w:body></w:document>");
+    let d = zip_with(&[("word/document.xml", xml.into_bytes())]);
+    assert_eq!(
+        fill(&d, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+    // a field in the comments part, a template in the settings
+    let doc = b"<w:document xmlns:w=\"w\"><w:body/></w:document>".to_vec();
+    for (name, xml) in [
+        (
+            "word/comments.xml",
+            "<w:comments xmlns:w=\"w\"><w:p><w:r><w:instrText> LINK Excel.Sheet \"c:/x.xls\" </w:instrText></w:r></w:p></w:comments>",
+        ),
+        (
+            "word/settings.xml",
+            "<w:settings xmlns:w=\"w\" xmlns:r=\"r\"><w:attachedTemplate r:id=\"rId1\"/></w:settings>",
+        ),
+    ] {
+        let d = zip_with(&[
+            ("word/document.xml", doc.clone()),
+            (name, xml.as_bytes().to_vec()),
+        ]);
+        assert_eq!(
+            fill(&d, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{name}"
+        );
+    }
+    // a hyperlink field is fine
+    let ok = "<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:instrText> HYPERLINK \"https://example.invalid\" </w:instrText></w:r></w:p></w:body></w:document>";
+    assert!(
+        fill(
+            &zip_with(&[("word/document.xml", ok.as_bytes().to_vec())]),
+            &json!({}),
+            &Assets::new(),
+            &opts()
+        )
+        .is_ok()
+    );
+}

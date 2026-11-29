@@ -972,16 +972,22 @@ pub(crate) fn read_archive(
         }
         // A relationship to an outside target would make an office program fetch it when the
         // document is converted; only hyperlinks may point outside.
-        if (name.ends_with(".rels") && external_target(bytes))
-            || (d.odt && name.ends_with(".xml") && odt_external_link(bytes, &names))
-            || (!d.odt && is_template_part(d, name) && docx_fetching_field(bytes))
-        {
+        if d.odt && name.ends_with(".xml") && odt_external_link(bytes, &names) {
             return Err(Error::new(
                 "docx.external_link",
                 format!("{name}: the template refers to an outside file"),
             )
             .hint("Embed linked images and objects in the document instead of linking them."));
         }
+    }
+    if !d.odt
+        && let Some(part) = docx_outside(d, &entries)
+    {
+        return Err(Error::new(
+            "docx.external_link",
+            format!("{part}: the template refers to an outside file"),
+        )
+        .hint("Embed linked images and objects in the document instead of linking them."));
     }
     let (main, kind) = if d.odt {
         ("content.xml", "OpenDocument text (.odt)")
@@ -1033,36 +1039,6 @@ impl Write for CappedWriter {
     }
 }
 
-/// Whether a relationships part has a target outside the package that is not a hyperlink.
-fn external_target(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return true;
-    };
-    let Ok(nodes) = parse_xml("rels", text) else {
-        return true;
-    };
-    const HYPERLINK: [&str; 2] = [
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-        "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink",
-    ];
-    fn walk(nodes: &[Node]) -> bool {
-        nodes.iter().any(|n| match n {
-            Node::Elem(e) => {
-                let Some(attrs) = attributes(&e.attrs) else {
-                    return true;
-                };
-                let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-                let external =
-                    get("TargetMode").is_some_and(|m| m.trim().eq_ignore_ascii_case("external"));
-                let hyperlink = get("Type").is_some_and(|t| HYPERLINK.contains(&t.trim()));
-                (external && !hyperlink) || walk(&e.children)
-            }
-            _ => false,
-        })
-    }
-    walk(&nodes)
-}
-
 /// The attributes of an element as written in the source, with entities decoded; `None` when
 /// they do not parse.
 fn attributes(raw: &str) -> Option<Vec<(String, String)>> {
@@ -1085,44 +1061,177 @@ fn attributes(raw: &str) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-/// Whether a DOCX part holds a field or a part that makes an office program fetch a file
-/// (`INCLUDEPICTURE`, `INCLUDETEXT`, `w:altChunk`).
-fn docx_fetching_field(bytes: &[u8]) -> bool {
-    // A part that does not parse is reported by the template check itself (docx.bad_xml).
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let Ok(nodes) = parse_xml("docx", text) else {
-        return false;
-    };
-    let fetching = |s: &str| {
-        let s = s.to_ascii_uppercase();
-        s.contains("INCLUDEPICTURE") || s.contains("INCLUDETEXT")
-    };
-    fn walk(nodes: &[Node], fetching: &dyn Fn(&str) -> bool) -> bool {
-        nodes.iter().any(|n| match n {
-            Node::Elem(e) => {
-                let local = e.name.rsplit(':').next().unwrap_or("");
-                local == "altChunk"
-                    || (local == "instrText"
-                        && e.children
-                            .iter()
-                            .any(|c| matches!(c, Node::Text(t) if fetching(t))))
-                    || (local == "fldSimple"
-                        && attributes(&e.attrs).is_none_or(|a| a.iter().any(|(_, v)| fetching(v))))
-                    || walk(&e.children, fetching)
-            }
-            _ => false,
-        })
-    }
-    walk(&nodes, &fetching)
+/// The local part of a qualified name (`w:instrText` → `instrText`).
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
-/// Whether an ODF part links a file that is not in the package. Every attribute named
-/// `href` counts, whatever its prefix, with entities decoded; it must name an entry of the
-/// package (or a folder of entries, as embedded objects do), with an optional `./` in front.
-/// Hyperlinks (`text:a`, `draw:a`) and the note of the template a document was made from
-/// (`meta:template`) are no files and may point anywhere.
+/// Field types that make an office program read or fetch another file.
+const FETCHING_FIELDS: [&str; 7] = [
+    "INCLUDEPICTURE",
+    "INCLUDETEXT",
+    "INCLUDE",
+    "LINK",
+    "DDE",
+    "DDEAUTO",
+    "IMPORT",
+];
+
+/// Elements of WordprocessingML that pull in other files or data sources.
+const FETCHING_ELEMENTS: [&str; 4] = ["altChunk", "attachedTemplate", "subDoc", "mailMerge"];
+
+/// Elements that may use an outside hyperlink relationship.
+const HYPERLINK_USERS: [&str; 3] = ["hyperlink", "hlinkClick", "hlinkHover"];
+
+/// The first DOCX part that would make an office program fetch something outside the package,
+/// if any. Checked across the whole archive:
+///
+/// * a relationship with `TargetMode="External"` is allowed only with the hyperlink type, and
+///   only if the part it belongs to uses its id on hyperlink elements and nowhere else (an
+///   image could otherwise point at it with `r:link`);
+/// * no part may carry `w:altChunk`, `w:attachedTemplate`, `w:subDoc` or `w:mailMerge`;
+/// * no part may hold a field of a fetching type (`INCLUDEPICTURE`, `INCLUDETEXT`, `INCLUDE`,
+///   `LINK`, `DDE`, `DDEAUTO`, `IMPORT`), however its instruction is split across runs: all
+///   instruction text of a part is joined and read word by word.
+fn docx_outside(d: &Dialect, entries: &[(String, Vec<u8>)]) -> Option<String> {
+    const HYPERLINK: [&str; 2] = [
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink",
+    ];
+    // outside hyperlink ids by the part they belong to
+    let mut hyperlinks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, bytes) in entries.iter().filter(|(n, _)| n.ends_with(".rels")) {
+        let Some(nodes) = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|t| parse_xml(name, t).ok())
+        else {
+            return Some(name.clone());
+        };
+        let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let source = format!(
+            "{}{}",
+            dir.strip_suffix("_rels").unwrap_or(dir),
+            file.strip_suffix(".rels").unwrap_or(file)
+        );
+        for n in &nodes {
+            let Node::Elem(root) = n else { continue };
+            for c in &root.children {
+                let Node::Elem(rel) = c else { continue };
+                let Some(attrs) = attributes(&rel.attrs) else {
+                    return Some(name.clone());
+                };
+                let get = |k: &str| {
+                    attrs
+                        .iter()
+                        .find(|(n, _)| n == k)
+                        .map(|(_, v)| v.trim().to_string())
+                };
+                if !get("TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("external")) {
+                    continue;
+                }
+                if !get("Type").is_some_and(|t| HYPERLINK.contains(&t.as_str())) {
+                    return Some(name.clone());
+                }
+                hyperlinks
+                    .entry(source.clone())
+                    .or_default()
+                    .push(get("Id").unwrap_or_default());
+            }
+        }
+    }
+    for (name, bytes) in entries.iter().filter(|(n, _)| n.ends_with(".xml")) {
+        let Some(nodes) = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|t| parse_xml(name, t).ok())
+        else {
+            // a template part that does not parse is reported as docx.bad_xml by the check
+            if is_template_part(d, name) {
+                continue;
+            }
+            return Some(name.clone());
+        };
+        let ids = hyperlinks.get(name).cloned().unwrap_or_default();
+        let mut instructions = String::new();
+        if walk_docx(&nodes, &ids, &mut instructions) {
+            return Some(name.clone());
+        }
+        let fetching = instructions
+            .split(|c: char| c.is_whitespace() || c == '"' || c == '\\')
+            .any(|w| FETCHING_FIELDS.contains(&w.to_ascii_uppercase().as_str()));
+        if fetching {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
+/// Walks a DOCX part: true when it holds a fetching element or uses an outside hyperlink id
+/// elsewhere than on a hyperlink; gathers the instruction text of fields.
+fn walk_docx(nodes: &[Node], hyperlink_ids: &[String], instructions: &mut String) -> bool {
+    for n in nodes {
+        let Node::Elem(e) = n else { continue };
+        let name = local(&e.name);
+        if FETCHING_ELEMENTS.contains(&name) {
+            return true;
+        }
+        let Some(attrs) = attributes(&e.attrs) else {
+            return true;
+        };
+        if !HYPERLINK_USERS.contains(&name)
+            && attrs
+                .iter()
+                .any(|(_, v)| hyperlink_ids.iter().any(|id| id == v.trim()))
+        {
+            return true;
+        }
+        if name == "fldChar" {
+            instructions.push(' ');
+        }
+        if name == "fldSimple" {
+            for (k, v) in &attrs {
+                if local(k) == "instr" {
+                    instructions.push(' ');
+                    instructions.push_str(v);
+                    instructions.push(' ');
+                }
+            }
+        }
+        if name.to_ascii_lowercase().contains("instr") {
+            for c in &e.children {
+                if let Node::Text(t) = c {
+                    instructions.push_str(t);
+                }
+            }
+        }
+        if walk_docx(&e.children, hyperlink_ids, instructions) {
+            return true;
+        }
+    }
+    false
+}
+
+const ODF_TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const ODF_DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+const ODF_META: &str = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0";
+
+/// Attributes (by local name) that ODF uses for URLs of files or data sources.
+const ODF_LINK_ATTRS: [&str; 8] = [
+    "href",
+    "image-data",
+    "target-location",
+    "datasource",
+    "data-source",
+    "src",
+    "url",
+    "database-name",
+];
+
+/// Whether an ODF part refers to anything outside the package. Every link attribute
+/// (`ODF_LINK_ATTRS`, any prefix, entities decoded) must name an entry of the package under
+/// `Pictures/`, `ObjectReplacements/` or an embedded object `Object N` (with an optional `./`),
+/// without `%`, `?`, `#`, `:` or `&`. Hyperlinks (`text:a`, `draw:a`) and the note of the
+/// template a document was made from (`meta:template`, removed when filling) are exempt, told
+/// by their namespace, not by their prefix.
 fn odt_external_link(bytes: &[u8], names: &std::collections::BTreeSet<String>) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return true;
@@ -1132,33 +1241,64 @@ fn odt_external_link(bytes: &[u8], names: &std::collections::BTreeSet<String>) -
     };
     let inside = |href: &str| {
         let inner = href
+            .trim()
             .strip_prefix("./")
-            .unwrap_or(href)
+            .unwrap_or(href.trim())
             .trim_end_matches('/');
-        !inner.is_empty()
-            && (names.contains(inner)
-                || names
-                    .range(format!("{inner}/")..)
-                    .next()
-                    .is_some_and(|n| n.starts_with(&format!("{inner}/"))))
+        let allowed_place = inner.starts_with("Pictures/")
+            || inner.starts_with("ObjectReplacements/")
+            || inner.starts_with("Object ");
+        allowed_place
+            && !inner.contains(['%', '?', '#', ':', '&', '\\'])
+            && crate::check_asset_name(inner).is_ok()
+            && (names.contains(inner) || names.iter().any(|n| n.starts_with(&format!("{inner}/"))))
     };
-    fn walk(nodes: &[Node], inside: &dyn Fn(&str) -> bool) -> bool {
-        nodes.iter().any(|n| match n {
-            Node::Elem(e) => {
-                let exempt = matches!(e.name.as_str(), "text:a" | "draw:a" | "meta:template");
-                let outside = !exempt
-                    && match attributes(&e.attrs) {
-                        None => true,
-                        Some(attrs) => attrs
-                            .iter()
-                            .any(|(k, v)| k.rsplit(':').next() == Some("href") && !inside(v)),
-                    };
-                outside || walk(&e.children, inside)
+    fn walk(
+        nodes: &[Node],
+        scope: &BTreeMap<String, String>,
+        inside: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        nodes.iter().any(|n| {
+            let Node::Elem(e) = n else { return false };
+            let Some(attrs) = attributes(&e.attrs) else {
+                return true;
+            };
+            let mut scope = scope.clone();
+            for (k, v) in &attrs {
+                if let Some(prefix) = k.strip_prefix("xmlns:") {
+                    scope.insert(prefix.to_string(), v.clone());
+                }
             }
-            _ => false,
+            let (prefix, name) = e.name.split_once(':').unwrap_or(("", e.name.as_str()));
+            let uri = scope.get(prefix).map(String::as_str).unwrap_or("");
+            let exempt = (name == "a" && (uri == ODF_TEXT || uri == ODF_DRAW))
+                || (name == "template" && uri == ODF_META);
+            let outside = !exempt
+                && attrs.iter().any(|(k, v)| {
+                    !k.starts_with("xmlns") && ODF_LINK_ATTRS.contains(&local(k)) && !inside(v)
+                });
+            outside || walk(&e.children, &scope, inside)
         })
     }
-    walk(&nodes, &inside)
+    walk(&nodes, &BTreeMap::new(), &inside)
+}
+
+/// `meta.xml` without `meta:template`: the note of the template a document was made from
+/// points into someone's file system and has no place in a generated document.
+fn strip_meta_template(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut nodes = parse_xml("meta.xml", std::str::from_utf8(bytes).ok()?).ok()?;
+    fn strip(nodes: &mut Vec<Node>) {
+        nodes.retain(|n| !matches!(n, Node::Elem(e) if e.name == "meta:template"));
+        for n in nodes.iter_mut() {
+            if let Node::Elem(e) = n {
+                strip(&mut e.children);
+            }
+        }
+    }
+    strip(&mut nodes);
+    let mut out = String::new();
+    to_xml(&nodes, &mut out);
+    Some(out.into_bytes())
 }
 
 /// Adds the image files to the ODF manifest.
@@ -1343,7 +1483,12 @@ pub(crate) fn fill_with(
     let mut total_out = 0u64;
     for (name, bytes) in &entries {
         if !is_template_part(d, name) {
-            out_entries.push((name.clone(), bytes.clone()));
+            let bytes = if d.odt && name == "meta.xml" {
+                strip_meta_template(bytes).ok_or_else(|| bad_xml(name, "does not parse"))?
+            } else {
+                bytes.clone()
+            };
+            out_entries.push((name.clone(), bytes));
             continue;
         }
         let xml = std::str::from_utf8(bytes).map_err(|_| bad_xml(name, "not UTF-8"))?;
