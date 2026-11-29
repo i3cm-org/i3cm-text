@@ -41,7 +41,9 @@ pub(crate) struct TemplateInfo {
 fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
     let page = system.query(
         crate::SETTINGS,
-        &json!({ "where": "dataOperations.exists()", "limit": 10 }),
+        // list attributes cannot be filtered on; settings objects are few, so read them all (an
+        // empty condition matches every object; without `where` the kernel compares attributes)
+        &json!({ "where": "", "limit": 10 }),
     )?;
     let mut out = vec![];
     for item in page
