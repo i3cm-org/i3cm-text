@@ -68,7 +68,7 @@ pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
     let stem: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c.is_control() {
+            if "/\\:*?\"<>|".contains(c) || c.is_control() {
                 '_'
             } else {
                 c
@@ -77,6 +77,7 @@ pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
         .collect::<String>()
         .trim()
         .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
         .chars()
         .take(120)
         .collect();

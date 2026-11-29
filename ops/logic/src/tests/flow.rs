@@ -375,6 +375,7 @@ fn runs_are_continued_only_by_their_requester_with_the_same_template_and_filter(
     let r = start_run(&c, &s, &params, NOW).unwrap();
     assert_eq!(r["run"], "RUN");
     assert_eq!(s.ops().last().unwrap()["types"]["tpl:Run"]["total"], 4);
+    assert!(s.orders.borrow()[0]["expectVersions"].get("RUN").is_some());
     for other in [run("OTHER", "@sales:overdue"), run("U", "@sales:all")] {
         let c = caller().with("RUN", other);
         assert_eq!(
@@ -558,4 +559,28 @@ fn a_template_changed_since_the_request_is_refused() {
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.template_changed");
     assert!(s.ops().is_empty());
+}
+
+#[test]
+fn file_names_avoid_reserved_characters() {
+    use crate::drone::clean_filename;
+    assert_eq!(
+        clean_filename("a:b*c?d\"e<f>g|h. ", "pdf"),
+        "a_b_c_d_e_f_g_h.pdf"
+    );
+}
+
+#[test]
+fn empty_for_type_means_any() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["forType"] = json!("  ");
+    assert!(
+        request(
+            &caller().with("T", t),
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW
+        )
+        .is_ok()
+    );
 }

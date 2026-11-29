@@ -11,7 +11,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["tpl:Job"], room: "tpl", when: "requestedBy = %me" },
     { sign: "+", art: ["read"], types: ["tpl:Run"], room: "tpl", when: "requestedBy = %me" } ] },
   /** Writes templates and their assets, in every status. */
-  { name: "author", includes: ["tpl:user"], rights: [
+  { name: "author", includes: ["tpl:user"],
+    selfService: "authors decide which templates are active and which assets belong to them; that is what makes a template usable",
+    rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
     /** where documents were made from templates: which template, version and data */
     { sign: "+", art: ["read"], types: ["tpl:Generated"], room: "root" } ] },

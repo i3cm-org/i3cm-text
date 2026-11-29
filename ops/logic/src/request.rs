@@ -79,7 +79,10 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
     }
     Ok(TemplateInfo {
         id: id.to_string(),
-        for_type: attr(&view, TEMPLATE, "forType").map(String::from),
+        for_type: attr(&view, TEMPLATE, "forType")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from),
         rule,
         version: version(&view),
         title_pattern: attr(&view, TEMPLATE, "titlePattern")
@@ -296,6 +299,8 @@ pub fn start_run(
 
     let me = caller.me();
     // The run: a new one, or one this caller started earlier.
+    // a continued run is updated only at the version read, so two continuations never lose a total
+    let mut guard: Option<(String, i64)> = None;
     let (run_id, mut ops, done_before) = match opt_str(params, "run")? {
         Some(run) => {
             let not_yours = || {
@@ -314,6 +319,7 @@ pub fn start_run(
             if !same {
                 return Err(not_yours());
             }
+            guard = Some((run.to_string(), version(&view)));
             (
                 run.to_string(),
                 vec![],
@@ -371,7 +377,11 @@ pub fn start_run(
     }
     let total = done_before + locals.len() as i64;
     ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total } } }));
-    let result = system.order(&Value::Array(ops))?;
+    let order = match &guard {
+        Some((id, v)) => json!({ "ops": ops, "expectVersions": { id.as_str(): v } }),
+        None => Value::Array(ops),
+    };
+    let result = system.order(&order)?;
     let run = if run_id == "run" {
         created(&result, "run")?
     } else {
