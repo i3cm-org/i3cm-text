@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 use typst::diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Dict, IntoValue};
+use typst::foundations::{Binding, Bytes, Datetime, Dict, IntoValue, Value as TypstValue};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -91,7 +91,14 @@ impl SandboxWorld {
         let mut inputs = Dict::new();
         inputs.insert("locale".into(), options.locale.as_str().into_value());
         inputs.insert("today".into(), options.today.as_str().into_value());
-        let library = Library::builder().with_inputs(inputs).build();
+        let mut library = Library::builder().with_inputs(inputs).build();
+        // `plugin()` runs WebAssembly given as a file or as bytes the template builds itself;
+        // a tenant template must not run code. Replace it, also behind `std.plugin`.
+        library
+            .global
+            .scope_mut()
+            .bind("plugin".into(), Binding::detached(TypstValue::None));
+        library.std = Binding::detached(library.global.clone());
 
         let mut fonts: Vec<Font> = bundled_fonts().to_vec();
         let mut sources = HashMap::new();

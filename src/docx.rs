@@ -470,8 +470,31 @@ fn lift(nodes: &mut [Node], in_cell: bool) {
         } else if let Node::Elem(e) = node {
             let cell = e.name == "w:tc";
             lift(&mut e.children, cell);
+            // Lifting may take every paragraph out of a cell; Word needs one.
+            if cell
+                && !e
+                    .children
+                    .iter()
+                    .any(|c| matches!(c, Node::Elem(p) if p.name == "w:p"))
+            {
+                e.children.push(Node::Elem(Elem {
+                    name: "w:p".into(),
+                    attrs: String::new(),
+                    children: vec![],
+                }));
+            }
         }
     }
+}
+
+/// Whether the nodes carry a tag the engine evaluates.
+fn has_tags(nodes: &[Node], in_t: bool) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Tag(_) => true,
+        Node::Text(t) if in_t => find_tags(t).is_ok_and(|tags| !tags.is_empty()),
+        Node::Elem(e) => has_tags(&e.children, e.name == "w:t"),
+        _ => false,
+    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -582,6 +605,11 @@ fn make_env(
     env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
     env.set_fuel(Some(options.limits.jinja_fuel));
     env.set_recursion_limit(64);
+    // Values are always escaped for XML; these filters would only escape twice or promise
+    // raw output that never comes.
+    for f in ["safe", "escape", "e"] {
+        env.remove_filter(f);
+    }
     env.set_formatter(|out, _state, value| {
         // Only image() markup passes unescaped; strings marked safe by `|safe` or other
         // builtins are escaped like any value.
@@ -649,6 +677,7 @@ fn make_env(
                     )));
                 }
             }
+            crate::check_asset_name(&name).map_err(|e| fail(e.description))?;
             let bytes = assets
                 .get(&name)
                 .ok_or_else(|| fail(format!("no asset named {name}")))?;
@@ -959,13 +988,14 @@ fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
 }
 
 /// Turns one XML part into template source.
-fn prepare_part(part: &str, xml: &str) -> Result<String> {
+/// Turns one XML part into template source; also says whether it carries tags.
+fn prepare_part(part: &str, xml: &str) -> Result<(String, bool)> {
     let mut nodes = parse_xml(part, xml)?;
     normalize(part, &mut nodes)?;
     lift(&mut nodes, false);
     let mut src = String::with_capacity(xml.len());
     to_template(&nodes, &mut src, false);
-    Ok(src)
+    Ok((src, has_tags(&nodes, false)))
 }
 
 /// Checks a template without data: tags closed, syntax right. Returns the names of the
@@ -980,8 +1010,8 @@ pub fn check(template: &[u8], options: &Options) -> Result<Vec<String>> {
             continue;
         }
         let xml = std::str::from_utf8(bytes).map_err(|_| bad_xml(name, "not UTF-8"))?;
-        let src = prepare_part(name, xml)?;
-        if src.contains("{{") || src.contains("{%") {
+        let (src, tags) = prepare_part(name, xml)?;
+        if tags {
             with_tags.push(name.clone());
         }
         env.template_from_str(&src)
@@ -1007,13 +1037,14 @@ pub fn fill(
     let ctx = Value::from(minijinja::value::Serde(context(data, options)));
 
     let mut out_entries: Vec<(String, Vec<u8>)> = vec![];
+    let mut total_out = 0u64;
     for (name, bytes) in &entries {
         if !is_template_part(name) {
             out_entries.push((name.clone(), bytes.clone()));
             continue;
         }
         let xml = std::str::from_utf8(bytes).map_err(|_| bad_xml(name, "not UTF-8"))?;
-        let src = prepare_part(name, xml)?;
+        let (src, _) = prepare_part(name, xml)?;
         images.lock().expect("not poisoned").current_part = name.clone();
         let tmpl = env
             .template_from_str(&src)
@@ -1035,6 +1066,14 @@ pub fn fill(
                     render_error(name, &src, &e)
                 }
             })?;
+        total_out += capped.buf.len() as u64;
+        if total_out > options.limits.max_total_bytes {
+            return Err(Error::new(
+                "docx.too_large",
+                "the filled document exceeds the size limit",
+            )
+            .hint("Look for loops over large data."));
+        }
         let rendered =
             String::from_utf8(capped.buf).map_err(|_| bad_xml(name, "output is not UTF-8"))?;
         // A loop that opens in one element and closes in another breaks the XML; say so

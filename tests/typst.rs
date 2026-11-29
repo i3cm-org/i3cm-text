@@ -207,6 +207,16 @@ fn no_plugins() {
 }
 
 #[test]
+fn no_plugins_from_bytes() {
+    // The minimal WebAssembly module, built inside the template.
+    for call in ["plugin", "std.plugin"] {
+        let tpl = format!("#let p = {call}(bytes((0, 97, 115, 109, 1, 0, 0, 0)))");
+        let e = render(&tpl, &json!({}), &Assets::new(), &opts()).unwrap_err();
+        assert_eq!(e.id, "template.compile_failed", "{call}");
+    }
+}
+
+#[test]
 fn date_helper_checks_the_date() {
     let e = render(
         "#import \"/i3cm.typ\": date\n#date(\"2026-02-31\")",

@@ -80,7 +80,8 @@
   let s = _style(locale)
   assert(type(iso) == str and iso.len() >= 10, message: "date: expected YYYY-MM-DD, got " + repr(iso))
   let parts = iso.slice(0, 10).split("-")
-  assert(parts.len() == 3 and parts.all(p => p.len() > 0 and p.clusters().all(c => "0123456789".contains(c))),
+  assert(parts.len() == 3 and parts.map(p => p.len()) == (4, 2, 2)
+      and parts.all(p => p.clusters().all(c => "0123456789".contains(c))),
     message: "date: expected YYYY-MM-DD, got " + repr(iso))
   let (y, m, d) = parts.map(int)
   let leap = calc.rem(y, 4) == 0 and (calc.rem(y, 100) != 0 or calc.rem(y, 400) == 0)

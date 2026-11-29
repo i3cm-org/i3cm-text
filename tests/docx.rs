@@ -761,24 +761,54 @@ fn archive_limits() {
     let small = |f: fn(&mut Limits)| {
         let mut l = Limits::default();
         f(&mut l);
-        Options { limits: l, ..opts() }
+        Options {
+            limits: l,
+            ..opts()
+        }
     };
     let d = doc(vec![pt("x")]);
-    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_template_bytes = 100)).unwrap_err();
+    let e = fill(
+        &d,
+        &json!({}),
+        &Assets::new(),
+        &small(|l| l.max_template_bytes = 100),
+    )
+    .unwrap_err();
     assert_eq!(e.id, "docx.too_large");
-    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_entries = 2)).unwrap_err();
+    let e = fill(
+        &d,
+        &json!({}),
+        &Assets::new(),
+        &small(|l| l.max_entries = 2),
+    )
+    .unwrap_err();
     assert_eq!(e.id, "docx.too_large");
-    let e = fill(&d, &json!({}), &Assets::new(), &small(|l| l.max_total_bytes = 500)).unwrap_err();
+    let e = fill(
+        &d,
+        &json!({}),
+        &Assets::new(),
+        &small(|l| l.max_total_bytes = 500),
+    )
+    .unwrap_err();
     assert_eq!(e.id, "docx.too_large");
 }
 
 #[test]
 fn too_many_template_parts() {
-    let mut entries: Vec<(String, Vec<u8>)> = vec![("word/document.xml".into(), b"<w:document xmlns:w=\"w\"/>".to_vec())];
+    let mut entries: Vec<(String, Vec<u8>)> = vec![(
+        "word/document.xml".into(),
+        b"<w:document xmlns:w=\"w\"/>".to_vec(),
+    )];
     for i in 1..=64 {
-        entries.push((format!("word/header{i}.xml"), b"<w:hdr xmlns:w=\"w\"/>".to_vec()));
+        entries.push((
+            format!("word/header{i}.xml"),
+            b"<w:hdr xmlns:w=\"w\"/>".to_vec(),
+        ));
     }
-    let refs: Vec<(&str, Vec<u8>)> = entries.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    let refs: Vec<(&str, Vec<u8>)> = entries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.clone()))
+        .collect();
     let d = zip_with(&refs);
     let e = fill(&d, &json!({}), &Assets::new(), &opts()).unwrap_err();
     assert_eq!(e.id, "docx.too_large");
@@ -790,7 +820,11 @@ fn taken_relationship_id_is_refused() {
     let doc_xml = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>{{ image(\"logo.png\") }}</w:t></w:r></w:p></w:body></w:document>".to_vec();
     let rels = b"<Relationships xmlns=\"r\"><Relationship Id=\"rIdI3cm1\" Type=\"x\" Target=\"y\"/></Relationships>".to_vec();
     let types = b"<Types xmlns=\"t\"></Types>".to_vec();
-    let d = zip_with(&[("[Content_Types].xml", types), ("word/document.xml", doc_xml), ("word/_rels/document.xml.rels", rels)]);
+    let d = zip_with(&[
+        ("[Content_Types].xml", types),
+        ("word/document.xml", doc_xml),
+        ("word/_rels/document.xml.rels", rels),
+    ]);
     let mut assets = Assets::new();
     assets.insert("logo.png".into(), png());
     let e = fill(&d, &json!({}), &assets, &opts()).unwrap_err();
@@ -802,4 +836,52 @@ fn recursion_limit() {
     let t = "{% macro f(n) %}{{ f(n + 1) }}{% endmacro %}{{ f(0) }}";
     let e = fill(&doc(vec![pt(t)]), &json!({}), &Assets::new(), &opts()).unwrap_err();
     assert_eq!(e.id, "docx.render_failed");
+}
+
+#[test]
+fn cell_never_left_without_paragraph() {
+    let xml = "<w:document xmlns:w=\"w\"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>{% if x %}</w:t></w:r></w:p><w:p><w:r><w:t>{% endif %}</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>";
+    let d = zip_with(&[("word/document.xml", xml.as_bytes().to_vec())]);
+    let out = fill(&d, &json!({"x": false}), &Assets::new(), &opts()).unwrap();
+    let x = part(&out, "word/document.xml").unwrap();
+    assert!(x.contains("<w:tc><w:p/></w:tc>"), "{x}");
+}
+
+#[test]
+fn check_ignores_literal_braces_outside_text() {
+    let xml = b"<w:document xmlns:w=\"w\"><!-- {{ x }} --><w:body><w:p><w:r><w:t>plain</w:t></w:r></w:p></w:body></w:document>".to_vec();
+    let d = zip_with(&[("word/document.xml", xml)]);
+    assert!(check(&d, &opts()).unwrap().is_empty());
+}
+
+#[test]
+fn escape_filters_are_gone() {
+    for t in ["{{ a|safe }}", "{{ a|escape }}", "{{ a|e }}"] {
+        assert_eq!(
+            fill(
+                &doc(vec![pt(t)]),
+                &json!({"a": "x"}),
+                &Assets::new(),
+                &opts()
+            )
+            .unwrap_err()
+            .id,
+            "docx.render_failed",
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn dates_need_digits() {
+    for d in ["2026-+1-+1", "+026-01-01", "2026-1-01x", "2026/01/01"] {
+        let e = fill(
+            &doc(vec![pt("{{ d|date }}")]),
+            &json!({"d": d}),
+            &Assets::new(),
+            &opts(),
+        )
+        .unwrap_err();
+        assert_eq!(e.id, "docx.render_failed", "{d}");
+    }
 }

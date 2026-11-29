@@ -181,11 +181,15 @@ const MONTHS_FR: [&str; 12] = [
 /// Parses `YYYY-MM-DD` (anything after the date, such as a time, is ignored).
 pub fn parse_date(s: &str) -> Option<(i32, u8, u8)> {
     let s = s.get(..10)?;
-    let mut it = s.split('-');
-    let y = it.next()?.parse().ok()?;
-    let m: u8 = it.next()?.parse().ok()?;
-    let d: u8 = it.next()?.parse().ok()?;
-    if it.next().is_some() || !(1..=12).contains(&m) || d == 0 {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if !(digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)) {
+        return None;
+    }
+    let y: i32 = s[0..4].parse().ok()?;
+    let m: u8 = s[5..7].parse().ok()?;
+    let d: u8 = s[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || d == 0 {
         return None;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;

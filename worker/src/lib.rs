@@ -61,6 +61,13 @@ pub fn parse_task(task: &str) -> Result<Job, i3cm_templates::Error> {
         Error::new("worker.bad_task", "the task has no `today`")
             .hint("Send the date of the document as \"today\": \"YYYY-MM-DD\".")
     })?;
+    if i3cm_templates::format::parse_date(&options.today).is_none() {
+        return Err(Error::new(
+            "worker.bad_task",
+            format!("today is not a date: {}", options.today),
+        )
+        .hint("Send the date as YYYY-MM-DD."));
+    }
     options.pdf_standard = t["pdfStandard"].as_str().map(str::to_owned);
     if engine == "docx"
         && output == "pdf"
