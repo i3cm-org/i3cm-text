@@ -538,24 +538,27 @@ Without bundled fonts, every Typst job must bring its fonts as assets.
 
 ## Performance
 
-Measured on 2026-11-29 at commit f57687d, on x86_64. WebAssembly figures are with wasmtime
-51, a fresh store per run and a precompiled component. The tables below are from
-that commit.
+Measured on 2026-11-29 on one x86_64 machine. WebAssembly figures are with wasmtime 51, a
+fresh store per run and a precompiled component. The code changed slightly between the two
+measurements below (review fixes).
 
-Later review fixes changed the code slightly. Re-measured at commit 425aeda (same machine,
-same day) in WebAssembly:
+**Current code (425aeda), WebAssembly:**
 
-- Typst invoice to PDF/A-3b: 17.5–23 ms (first run 23 ms, warm 17.5–17.8 ms), 21 MiB peak
-  memory.
-- DOCX fill: 1.5–1.6 ms warm, 20 MiB peak memory.
-- Component size 37.4 MB; first compilation 3.1 s on this run; loading the precompiled
-  component 23 ms.
+- Typst invoice to PDF/A-3b: first run 23 ms, warm 17.5–17.8 ms.
+- DOCX fill: first run 5.6 ms, warm 1.5–1.6 ms.
+- Peak memory: 20–21 MiB. Most of it is the component's own linear memory, so it is
+  similar for both engines.
+- Component size: 37.4 MB.
+
+**Original measurement (f57687d):**
 
 | Job | Native | WebAssembly |
 |---|---|---|
 | Typst invoice to PDF | about 12 ms | 19–26 ms (PDF/A-3b), 21 MiB peak memory |
 | DOCX fill | about 1.2 ms | 1.8–2.0 ms |
 | DOCX to PDF | about 40 ms | 27 ms |
+
+The native column and the DOCX to PDF row (27 ms) were not re-measured at 425aeda.
 
 The two DOCX to PDF figures are not directly comparable. The native figure is a fresh
 process and includes one-time font loading. The WebAssembly figure is a warm instance after
@@ -565,8 +568,8 @@ Loading the component:
 
 | Step | Time |
 |---|---|
-| First compilation of the component | 6–12 s |
-| Loading the precompiled component | about 28 ms |
+| First compilation of the component | 3–12 s depending on machine load (3.1 s at 425aeda, 6–12 s at f57687d) |
+| Loading the precompiled component | 23–28 ms |
 
 Compile once and cache the precompiled component.
 
