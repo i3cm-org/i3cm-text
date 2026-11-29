@@ -390,6 +390,13 @@ fn external_validation() {
         s.insert("id".into(), json!("L-4711"));
     }
     cases.push(("seller-id", sme));
+    let mut outside = data();
+    for l in outside["lines"].as_array_mut().unwrap() {
+        l["vatCategory"] = json!("O");
+        l["vatRate"] = json!(0);
+    }
+    outside["invoice"]["exemptionReasons"] = json!({ "O": "Nicht steuerbarer Mitgliedsbeitrag" });
+    cases.push(("not-subject", outside));
     let mut small = data();
     small["lines"] = json!([{ "name": "x", "quantity": "3", "unit": "C62", "unitPrice": "0.333333", "vatRate": 19 }]);
     small["seller"].as_object_mut().unwrap().remove("contact");
@@ -575,6 +582,48 @@ fn second_review() {
     );
     assert_eq!(
         case(&|d| d["invoice"]["buyerReference"] = json!("a\nb")).unwrap_err(),
+        "einvoice.bad_data"
+    );
+}
+
+#[test]
+fn not_subject_to_vat() {
+    let outside = |d: &mut Value| {
+        for l in d["lines"].as_array_mut().unwrap() {
+            l["vatCategory"] = json!("O");
+            l["vatRate"] = json!(0);
+        }
+        d["invoice"]["exemptionReasons"] = json!({ "O": "Nicht steuerbarer Mitgliedsbeitrag" });
+    };
+    let mut d = data();
+    outside(&mut d);
+    let (out, xml) = einvoice::prepare(&d, Profile::En16931).unwrap();
+    assert_eq!(out["totals"]["tax"], json!(0));
+    assert!(!xml.contains("schemeID=\"VA\"") && !xml.contains("<ram:RateApplicablePercent>"));
+    assert!(xml.contains("<ram:ExemptionReason>Nicht steuerbarer Mitgliedsbeitrag</ram:ExemptionReason><ram:BasisAmount>1255.90</ram:BasisAmount><ram:CategoryCode>O</ram:CategoryCode></ram:ApplicableTradeTax>"));
+    // not together with other categories
+    let mut mixed = d.clone();
+    mixed["lines"][0]["vatCategory"] = json!("S");
+    mixed["lines"][0]["vatRate"] = json!(19);
+    assert_eq!(
+        err(einvoice::prepare(&mixed, Profile::En16931)),
+        "einvoice.bad_data"
+    );
+    // a reason is needed
+    let mut no_reason = d.clone();
+    no_reason["invoice"]["exemptionReasons"] = json!({});
+    assert_eq!(
+        err(einvoice::prepare(&no_reason, Profile::En16931)),
+        "einvoice.bad_data"
+    );
+    // the VAT identifier does not name the seller here: id or registration
+    let mut vat_only = d.clone();
+    vat_only["seller"]
+        .as_object_mut()
+        .unwrap()
+        .remove("registration");
+    assert_eq!(
+        err(einvoice::prepare(&vat_only, Profile::En16931)),
         "einvoice.bad_data"
     );
 }

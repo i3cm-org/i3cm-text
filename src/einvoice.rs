@@ -406,9 +406,9 @@ struct Line {
     net: Dec,
 }
 
-/// VAT categories this version writes. K (intra-community) needs a delivery address and O (not
-/// subject to VAT) excludes every other category; both are refused for now.
-const CATEGORIES: [&str; 5] = ["S", "Z", "E", "AE", "G"];
+/// VAT categories this version writes. K (intra-community) needs a delivery address and is
+/// refused for now. O (not subject to VAT) stands alone in an invoice (BR-O-11 to BR-O-14).
+const CATEGORIES: [&str; 6] = ["S", "Z", "E", "AE", "G", "O"];
 
 const TYPE_CODES: [&str; 5] = ["380", "381", "384", "389", "326"];
 
@@ -444,6 +444,13 @@ struct Invoice {
     net: Dec,
     tax: Dec,
     gross: Dec,
+}
+
+impl Invoice {
+    /// Whether the invoice is not subject to VAT (category O).
+    fn outside(&self) -> bool {
+        self.breakdown.iter().any(|b| b.0 == "O")
+    }
 }
 
 fn read(data: &Value) -> Result<Invoice> {
@@ -569,7 +576,7 @@ fn read(data: &Value) -> Result<Invoice> {
             &r.field("vatCategory"),
             &category,
             |s| CATEGORIES.contains(&s),
-            "one of S, Z, E, AE, G",
+            "one of S, Z, E, AE, G, O",
         )?;
         let rate = r
             .number("vatRate")?
@@ -679,6 +686,14 @@ fn business_rules(inv: &Invoice) -> Result<()> {
             "reverse charge (AE) needs the VAT identifiers of seller and buyer (BR-AE-02)",
         ));
     }
+    // not subject to VAT: no other category in the same invoice; the VAT identifiers of seller
+    // and buyer are left out of the XML (BR-O-02)
+    if cats.contains(&"O") && cats.len() > 1 {
+        return Err(bad(
+            "lines",
+            "VAT category O (not subject to VAT) cannot be combined with other categories in one invoice (BR-O-11 to BR-O-14)",
+        ));
+    }
     if cats.contains(&"G") && inv.seller.vat_id.is_none() {
         return Err(bad(
             "seller.vatId",
@@ -686,7 +701,7 @@ fn business_rules(inv: &Invoice) -> Result<()> {
         ));
     }
     for c in &cats {
-        if matches!(*c, "E" | "AE" | "G")
+        if matches!(*c, "E" | "AE" | "G" | "O")
             && !inv
                 .reasons
                 .get(*c)
@@ -695,7 +710,7 @@ fn business_rules(inv: &Invoice) -> Result<()> {
         {
             return Err(bad(
                 &format!("invoice.exemptionReasons.{c}"),
-                "VAT category without tax needs the reason of the exemption (BR-E-10, BR-AE-10, BR-G-10)",
+                "VAT category without tax needs the reason of the exemption (BR-E-10, BR-AE-10, BR-G-10, BR-O-10)",
             ));
         }
     }
@@ -709,14 +724,15 @@ fn business_rules(inv: &Invoice) -> Result<()> {
             "the invoice total is negative; write a credit note (type 381) with positive amounts instead",
         ));
     }
-    // BR-CO-26: the buyer must be able to identify the seller
-    if inv.seller.vat_id.is_none()
+    // BR-CO-26: the buyer must be able to identify the seller (an invoice of category O carries
+    // no VAT identifier)
+    if (inv.seller.vat_id.is_none() || inv.outside())
         && inv.seller.registration.is_none()
         && inv.seller.number.is_none()
     {
         return Err(bad(
             "seller",
-            "the seller needs id, registration or vatId (BR-CO-26)",
+            "the seller needs id, registration or vatId (BR-CO-26); with category O, id or registration",
         ));
     }
     if inv.gross.0 > 0 && inv.due_date.is_none() && inv.terms.is_none() {
@@ -828,7 +844,7 @@ impl W {
     }
 }
 
-fn write_party(w: &mut W, tag: &str, p: &Party, profile: Profile) {
+fn write_party(w: &mut W, tag: &str, p: &Party, profile: Profile, with_vat_id: bool) {
     w.open(tag);
     w.opt("ram:ID", &p.number);
     w.el("ram:Name", &p.name);
@@ -865,7 +881,7 @@ fn write_party(w: &mut W, tag: &str, p: &Party, profile: Profile) {
         w.attr_el("ram:URIID", "schemeID", "EM", e);
         w.close("ram:URIUniversalCommunication");
     }
-    if let Some(v) = &p.vat_id {
+    if let Some(v) = p.vat_id.as_ref().filter(|_| with_vat_id) {
         w.open("ram:SpecifiedTaxRegistration");
         w.attr_el("ram:ID", "schemeID", "VA", v);
         w.close("ram:SpecifiedTaxRegistration");
@@ -935,7 +951,10 @@ fn xml(inv: &Invoice, profile: Profile) -> String {
         w.open("ram:ApplicableTradeTax");
         w.el("ram:TypeCode", "VAT");
         w.el("ram:CategoryCode", &l.category);
-        w.el("ram:RateApplicablePercent", &l.rate.plain());
+        // category O has no rate (BR-O-05)
+        if l.category != "O" {
+            w.el("ram:RateApplicablePercent", &l.rate.plain());
+        }
         w.close("ram:ApplicableTradeTax");
         w.open("ram:SpecifiedTradeSettlementLineMonetarySummation");
         w.el("ram:LineTotalAmount", &l.net.fixed(2));
@@ -946,8 +965,20 @@ fn xml(inv: &Invoice, profile: Profile) -> String {
 
     w.open("ram:ApplicableHeaderTradeAgreement");
     w.opt("ram:BuyerReference", &inv.buyer_reference);
-    write_party(&mut w, "ram:SellerTradeParty", &inv.seller, profile);
-    write_party(&mut w, "ram:BuyerTradeParty", &inv.buyer, profile);
+    write_party(
+        &mut w,
+        "ram:SellerTradeParty",
+        &inv.seller,
+        profile,
+        !inv.outside(),
+    );
+    write_party(
+        &mut w,
+        "ram:BuyerTradeParty",
+        &inv.buyer,
+        profile,
+        !inv.outside(),
+    );
     if let Some(o) = &inv.order_reference {
         w.open("ram:BuyerOrderReferencedDocument");
         w.el("ram:IssuerAssignedID", o);
@@ -1005,7 +1036,9 @@ fn xml(inv: &Invoice, profile: Profile) -> String {
         }
         w.el("ram:BasisAmount", &base.fixed(2));
         w.el("ram:CategoryCode", cat);
-        w.el("ram:RateApplicablePercent", &rate.plain());
+        if cat != "O" {
+            w.el("ram:RateApplicablePercent", &rate.plain());
+        }
         w.close("ram:ApplicableTradeTax");
     }
     if let Some((start, end)) = &inv.period {
