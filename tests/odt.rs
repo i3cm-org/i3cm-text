@@ -71,7 +71,7 @@ fn placeholders_split_spans_escaping_and_spaces() {
     let content = part(&out, "content.xml");
     assert!(content.contains("Müller &amp; &lt;Söhne&gt;"), "{content}");
     assert!(
-        content.contains("<text:s text:c=\"1\"/>")
+        content.contains("a <text:s/>b")
             && content.contains("<text:line-break/>")
             && content.contains("<text:tab/>")
     );
@@ -225,19 +225,121 @@ fn outside_links_by_traversal_and_in_other_parts() {
             "{href}"
         );
     }
-    // package paths are fine
-    for href in ["Pictures/x.png", "./Object 1"] {
+    // paths to entries of the package are fine
+    for href in ["Pictures/x.png", "./Pictures/x.png", "./Object 1"] {
         let t = odt(
             &format!(
                 "<text:p><draw:frame><draw:image xlink:href=\"{href}\"/></draw:frame></text:p>"
             ),
             "",
         );
+        let t = with_entries(
+            &t,
+            &[
+                ("Pictures/x.png", b"png"),
+                ("Object 1/content.xml", b"<x/>"),
+            ],
+        );
         assert!(
             fill(&t, &json!({}), &Assets::new(), &opts()).is_ok(),
             "{href}"
         );
     }
+    // a path to a missing entry, an entity-encoded traversal, another prefix, a value inside another attribute
+    for el in [
+        "<draw:image xlink:href=\"Pictures/missing.png\"/>",
+        "<draw:image xlink:href=\"&#46;&#46;/x.png\"/>",
+        "<draw:image xmlns:z=\"http://www.w3.org/1999/xlink\" z:href=\"http://example.invalid/x\"/>",
+        "<draw:image draw:name=\"xlink:href='Pictures/x.png'\" xlink:href=\"http://example.invalid/x\"/>",
+    ] {
+        let t = odt(
+            &format!("<text:p><draw:frame>{el}</draw:frame></text:p>"),
+            "",
+        );
+        let t = with_entries(&t, &[("Pictures/x.png", b"png")]);
+        assert_eq!(
+            fill(&t, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{el}"
+        );
+    }
+    // other parts count too
+    let t = with_entries(
+        &odt("<text:p>x</text:p>", ""),
+        &[(
+            "settings.xml",
+            b"<s xmlns:xlink=\"x\"><a xlink:href=\"http://example.invalid\"/></s>",
+        )],
+    );
+    assert_eq!(
+        fill(&t, &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.external_link"
+    );
+}
+
+/// The ODT with further entries added.
+fn with_entries(odt: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(Cursor::new(odt)).unwrap();
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = vec![];
+            f.read_to_end(&mut b).unwrap();
+            let o = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            w.start_file(f.name().unwrap().to_string(), o).unwrap();
+            w.write_all(&b).unwrap();
+        }
+        for (n, b) in extra {
+            w.start_file(*n, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[test]
+fn spaces_at_the_edges_of_values_survive() {
+    let t = odt("<text:p>[{{ x }}]</text:p>", "");
+    let out = fill(&t, &json!({ "x": " a " }), &Assets::new(), &opts()).unwrap();
+    assert!(part(&out, "content.xml").contains("[<text:s/>a<text:s/>]"));
+}
+
+#[test]
+fn only_text_documents_are_odt_templates() {
+    let t = odt("<text:p>x</text:p>", "");
+    let mut z = zip::ZipArchive::new(Cursor::new(&t)).unwrap();
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = vec![];
+            f.read_to_end(&mut b).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name == "mimetype" {
+                b = b"application/vnd.oasis.opendocument.spreadsheet".to_vec();
+            }
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(&b).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    assert_eq!(
+        fill(&buf.into_inner(), &json!({}), &Assets::new(), &opts())
+            .unwrap_err()
+            .id,
+        "docx.bad_archive"
+    );
 }
 
 #[test]

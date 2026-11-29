@@ -924,3 +924,51 @@ fn setting_a_default_does_not_change_the_template_state() {
     d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["pdfRoute"] = json!("office");
     assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
 }
+
+#[test]
+fn pdf_standards_must_fit_the_route() {
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["engine"] = json!("docx");
+    t["parts"][0]["attributes"]["pdfStandard"] = json!("ua-1");
+    assert_eq!(
+        err_id(
+            &request(
+                &caller().with("T", t),
+                &system(),
+                &json!({ "template": "T", "object": "I" }),
+                NOW
+            )
+            .unwrap_err()
+        ),
+        "tpl.bad_template"
+    );
+    let mut t = template("active", None);
+    t["parts"][0]["attributes"]["pdfStandard"] = json!("ua-1");
+    assert!(
+        request(
+            &caller().with("T", t),
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_changed_template_wins_over_a_wrong_media_type() {
+    let mut d = drone();
+    d.uploads.insert("u".into(), b"x".to_vec());
+    let s = sys_with_job("open", None).with("T", {
+        let mut t = template("active", None);
+        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
+        t
+    });
+    let e = store(
+        &d,
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.template_changed");
+}

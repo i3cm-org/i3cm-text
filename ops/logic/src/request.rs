@@ -151,6 +151,22 @@ pub(crate) fn usable_template(
     } else {
         crate::WORKER
     };
+    // a PDF standard the worker cannot write would fail every job later at the drone
+    let standard = attr(&view, TEMPLATE, "pdfStandard").unwrap_or("");
+    let standards: &[&str] = if worker == crate::WORKER_OFFICE {
+        &["", "a-1b", "a-2b", "a-3b"]
+    } else {
+        &[
+            "", "a-1b", "a-2b", "a-2u", "a-2a", "a-3b", "a-3u", "a-3a", "a-4", "ua-1",
+        ]
+    };
+    if !standards.contains(&standard) {
+        return Err(error(
+            "tpl.bad_template",
+            "the template's PDF standard cannot be written on its route",
+            json!({ "pdfStandard": standard, "hint": "LibreOffice writes a-1b, a-2b, a-3b; Typst also a-2u, a-2a, a-3u, a-3a, a-4, ua-1" }),
+        ));
+    }
     Ok(TemplateInfo {
         id: id.to_string(),
         worker,

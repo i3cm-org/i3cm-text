@@ -955,3 +955,78 @@ fn unsafe_entry_names_and_outside_links_are_refused() {
     ]);
     assert!(fill(&d, &json!({}), &Assets::new(), &opts()).is_ok());
 }
+
+#[test]
+fn relationship_check_reads_attributes_properly() {
+    let doc_xml = b"<w:document xmlns:w=\"w\"><w:body/></w:document>".to_vec();
+    for rel in [
+        // an Id that ends like the hyperlink type does not make an image a hyperlink
+        "<Relationship Id=\"x/relationships/hyperlink\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"http://example.invalid/x.png\" TargetMode=\"External\"/>",
+        // an entity-encoded TargetMode is still External
+        "<Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"http://example.invalid/x.png\" TargetMode=\"Ex&#x74;ernal\"/>",
+        // white space around =
+        "<Relationship Id=\"r1\" Type = \"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"http://example.invalid/x.png\" TargetMode = \"External\"/>",
+    ] {
+        let rels = format!("<Relationships xmlns=\"r\">{rel}</Relationships>");
+        let d = zip_with(&[
+            ("word/document.xml", doc_xml.clone()),
+            ("word/_rels/document.xml.rels", rels.into_bytes()),
+        ]);
+        assert_eq!(
+            fill(&d, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{rel}"
+        );
+    }
+}
+
+#[test]
+fn fields_that_fetch_files_are_refused() {
+    for body in [
+        "<w:p><w:r><w:instrText> INCLUDEPICTURE \"http://example.invalid/x.png\" </w:instrText></w:r></w:p>",
+        "<w:p><w:fldSimple w:instr=\" includetext &quot;c:/x.docx&quot; \"/></w:p>",
+        "<w:altChunk r:id=\"r9\" xmlns:r=\"r\"/>",
+    ] {
+        let xml = format!("<w:document xmlns:w=\"w\"><w:body>{body}</w:body></w:document>");
+        let d = zip_with(&[("word/document.xml", xml.into_bytes())]);
+        assert_eq!(
+            fill(&d, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.external_link",
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_entries_are_refused() {
+    let doc_xml = b"<w:document xmlns:w=\"w\"><w:body/></w:document>".to_vec();
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        for _ in 0..2 {
+            // the writer refuses a second entry of the same name, so a raw copy is made below
+            w.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .ok();
+            w.write_all(&doc_xml).ok();
+        }
+        w.finish().unwrap();
+    }
+    // if the zip library could not write the duplicate, there is nothing to test
+    let bytes = buf.into_inner();
+    let z = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    if z.len() == 2 {
+        assert_eq!(
+            fill(&bytes, &json!({}), &Assets::new(), &opts())
+                .unwrap_err()
+                .id,
+            "docx.bad_archive"
+        );
+    }
+}

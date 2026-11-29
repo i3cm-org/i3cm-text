@@ -175,12 +175,14 @@ pub fn run_job(
     };
     // Fonts among the assets go into the profile, where LibreOffice looks for user fonts.
     let mut files = vec![(input.to_string(), filled)];
-    for (name, bytes) in assets {
-        if i3cm_templates::is_font_name(name) {
-            // the whole asset path in one file name, so that fonts of the same name do not clash
-            let file = name.replace('/', "_");
-            files.push((format!("profile/user/fonts/{file}"), bytes.clone()));
-        }
+    // numbered, so that no two fonts share a file name whatever their asset paths
+    for (i, (name, bytes)) in assets
+        .iter()
+        .filter(|(n, _)| i3cm_templates::is_font_name(n))
+        .enumerate()
+    {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        files.push((format!("profile/user/fonts/{i}-{file}"), bytes.clone()));
     }
     let run = tools.run(
         SOFFICE,

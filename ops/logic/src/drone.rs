@@ -229,9 +229,10 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         "mediaType",
         "give the media type, e.g. application/pdf",
     )?;
-    // the file must be what the template promises
+    // the file must be what the template promises, from the template as it was requested
     let template_id = single(&job, "template", "template")?;
     let template = system.get(&template_id)?;
+    let template_hash = same_template(system, &job, &template)?;
     let expected = match attr(&template, TEMPLATE, "output").unwrap_or("pdf") {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "odt" => "application/vnd.oasis.opendocument.text",
@@ -267,7 +268,6 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     })?;
     let own = system.put_upload(&bytes)?;
     // jobInput and store both hold the template to the state of the request.
-    let template_hash = same_template(system, &job, &template)?;
     let engine = format!(
         "{} ({tool_version})",
         attr(&template, TEMPLATE, "engine").unwrap_or("typst")
