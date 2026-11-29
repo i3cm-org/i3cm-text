@@ -58,9 +58,11 @@ pub fn parse_task(task: &str) -> Result<Job, Error> {
     if !matches!(engine, "docx" | "odt") || output != "pdf" {
         return Err(Error::new(
             "worker.bad_task",
-            format!("templates-office makes PDF from DOCX, not {output} from {engine}"),
+            format!("templates-office makes PDF from DOCX or ODT, not {output} from {engine}"),
         )
-        .hint("Send engine docx and output pdf; other jobs belong to the worker templates."));
+        .hint(
+            "Send engine docx or odt and output pdf; other jobs belong to the worker templates.",
+        ));
     }
     // Inside the worker's memory (256 MiB in a preview) and the 16 MiB a module reads or hands
     // over: smaller archive limits than the library's defaults.
@@ -194,12 +196,7 @@ pub fn run_job(
         )
         .hint("Simplify the document, or try again when the office container is less busy."));
     }
-    if run.exit_code != Some(0)
-        || !run
-            .files
-            .iter()
-            .any(|f| f == out)
-    {
+    if run.exit_code != Some(0) || !run.files.iter().any(|f| f == out) {
         let tail: String = run
             .stderr
             .lines()

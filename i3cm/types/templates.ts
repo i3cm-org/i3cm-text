@@ -20,7 +20,7 @@ export class Template {
   engine!: Enum<"typst" | "docx" | "odt">;
   output!: Enum<"pdf" | "docx" | "odt">;
   /**
-   * DOCX to PDF: `office` (default) converts with LibreOffice in a drone (worker
+   * DOCX or ODT to PDF: `office` (default) converts with LibreOffice in a drone (worker
    * `templates-office`), `worker` with the built-in converter of the worker `templates`.
    */
   pdfRoute?: Enum<"office" | "worker">;

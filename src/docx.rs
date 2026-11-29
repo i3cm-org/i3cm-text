@@ -1069,10 +1069,16 @@ fn odt_external_link(bytes: &[u8]) -> bool {
                     && e.attrs.contains("xlink:href");
                 let outside = linking && {
                     let a = &e.attrs;
-                    let start = a.find("xlink:href=").map(|i| i + "xlink:href=".len() + 1);
-                    let href = start
-                        .and_then(|s| a[s..].find(['"', '\'']).map(|end| &a[s..s + end]))
-                        .unwrap_or("");
+                    // the value after `xlink:href`, `=` and optional white space, in either quotes
+                    let href = a.find("xlink:href").and_then(|i| {
+                        let rest = a[i + "xlink:href".len()..]
+                            .trim_start()
+                            .strip_prefix('=')?
+                            .trim_start();
+                        let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+                        rest[1..].find(q).map(|end| &rest[1..1 + end])
+                    });
+                    let Some(href) = href else { return true };
                     // only a plain path inside the package, `./` allowed in front (objects)
                     let inner = href.strip_prefix("./").unwrap_or(href);
                     inner.contains(':') || crate::check_asset_name(inner).is_err()

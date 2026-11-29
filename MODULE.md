@@ -66,15 +66,16 @@ All types are in the namespace `tpl`.
 ### `tpl:Template`
 
 A document template. The object has content: the template file. That is a Typst source
-(`engine` `typst`) or a Word document with tags (`engine` `docx`).
+(`engine` `typst`), a Word document with tags (`engine` `docx`) or an OpenDocument text
+with tags (`engine` `odt`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `name` | string, indexed | Name of the template |
 | `kind` | `letter`, `invoice`, `dunning`, `minutes`, `report`, `other`; indexed | Kind of document |
-| `engine` | `typst`, `docx` | The engine that fills the template |
-| `output` | `pdf`, `docx` | Format of the result |
-| `pdfRoute` | `office`, `worker`; optional | Only for `engine` `docx` with `output` `pdf`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates` |
+| `engine` | `typst`, `docx`, `odt` | The engine that fills the template |
+| `output` | `pdf`, `docx`, `odt` | Format of the result |
+| `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only |
 | `pdfStandard` | string, optional | PDF standard, passed to the worker as it is |
 | `locale` | string, optional | Locale for numbers, money and dates |
 | `dataRule` | string, optional | JSON: how the data are read, see [The data of a document](#the-data-of-a-document) |
@@ -90,7 +91,9 @@ Texts:
 Reference ends on a template: `assets`, `jobs`, `runs`, `generated`.
 
 Possible combinations of `engine` and `output` are `typst` with `pdf`, `docx` with `docx`
-and `docx` with `pdf`. `request` and `startRun` refuse any other with `tpl.bad_template`.
+or `pdf`, and `odt` with `odt` or `pdf`. ODT to PDF goes only through LibreOffice: `odt`
+with `pdf` and `pdfRoute` `worker` is not possible. `request` and `startRun` refuse
+anything else with `tpl.bad_template`.
 
 ### `tpl:Asset`
 
@@ -164,7 +167,7 @@ A batch: one job per object of a filter. Used for serial letters and dunning run
 | `filter` | string | The condition the run was started with |
 | `requestedAt` | date and time | When the run was started |
 | `total` | integer | Number of jobs opened |
-| `cursor` | string, optional | Where the next page starts: the `next` of the last `startRun` call for this run |
+| `cursor` | string, optional | Where the next page starts: the `next` of the last `startRun` call for this run. `!complete` once the last page was taken |
 
 References: `template` to one `tpl:Template` (other end `runs`), `requestedBy` to one
 carrier (other end `requestedTemplateRuns`). The jobs of a run are at its end `jobs`.
@@ -180,6 +183,8 @@ Settings of the module in a tenant, kept by its administrators (profile `tpl:adm
 | Attribute | Type | Meaning |
 |---|---|---|
 | `dataOperations` | list of strings, optional | The operations (`ns:…Data`) that data rules of templates may call |
+
+The type has a display text in `i3cm/i18n/` ("Template settings").
 
 A data operation runs with the rights of whoever asks for a document, and the template's
 author chooses it. So the tenant decides which operations are fit for that. See
@@ -256,8 +261,8 @@ Named filters:
 | `@tpl:activeTemplates` | `tpl:Template` | `status = 'active'` |
 
 `@tpl:openJobs` is the work list of drones that run the worker `templates` (Typst, and
-DOCX without LibreOffice). `@tpl:openOfficeJobs` is the work list of drones that run
-`templates-office` (DOCX to PDF with LibreOffice). A job is in exactly one of them.
+DOCX or ODT without LibreOffice). `@tpl:openOfficeJobs` is the work list of drones that run
+`templates-office` (DOCX or ODT to PDF with LibreOffice). A job is in exactly one of them.
 
 Aspects:
 
@@ -397,8 +402,13 @@ locale <value>
 asset "<name>" <sha256 of the asset file>
 ```
 
-There is one `asset` line per asset, sorted by name. An attribute that is not set gives an
-empty value. An asset without a name counts with the name `""`.
+There is one `asset` line per asset, sorted by name. An asset without a name counts with
+the name `""`.
+
+The attribute values are the effective ones. An attribute that is not set counts as its
+default: `engine` `typst`, `output` `pdf`, `pdfRoute` `office`, `locale` `de-DE`; an unset
+`pdfStandard` is empty. So setting a default explicitly changes nothing and does not fail
+open jobs.
 
 `jobInput` and `store` compute the hash again and compare. If it differs, they answer 409
 `tpl.template_changed`. A new template file, a change of one of the five attributes, and
@@ -450,7 +460,8 @@ caller's identity before anything is written:
    assets and not `template`. Otherwise `tpl.bad_asset`. This is checked here so that a
    drone never takes a job it cannot run.
 8. The template's `engine` can write its `output`: `typst` writes `pdf`, `docx` writes
-   `docx` or `pdf`. Otherwise `tpl.bad_template`.
+   `docx` or `pdf`, `odt` writes `odt` or `pdf`, and `odt` to `pdf` not with `pdfRoute`
+   `worker`. Otherwise `tpl.bad_template`.
 9. `documentDate`, if given, is a calendar date `YYYY-MM-DD`. Otherwise `tpl.bad_params`.
 10. Every object can be read. Otherwise `tpl.not_found`.
 11. If the template has a `forType`, every object carries that type. Otherwise
@@ -458,9 +469,9 @@ caller's identity before anything is written:
 12. The caller may create a `dms:Document` in the room of the first object. Otherwise
     `tpl.no_target_rights`.
 
-Both operations also choose the job's worker here. A template with `engine` `docx` and
-`output` `pdf` gets `templates-office`, unless its `pdfRoute` is `worker`. Every other
-template gets `templates`.
+Both operations also choose the job's worker here. A template with `engine` `docx` or
+`odt` and `output` `pdf` gets `templates-office`, unless its `pdfRoute` is `worker`. Every
+other template gets `templates`.
 
 | `engine` | `output` | `pdfRoute` | Worker |
 |---|---|---|---|
@@ -468,6 +479,9 @@ template gets `templates`.
 | `docx` | `docx` | any | `templates` |
 | `docx` | `pdf` | not set or `office` | `templates-office` |
 | `docx` | `pdf` | `worker` | `templates` |
+| `odt` | `odt` | any | `templates` |
+| `odt` | `pdf` | not set or `office` | `templates-office` |
+| `odt` | `pdf` | `worker` | refused: `tpl.bad_template` |
 
 Check 12 exists because of where the document goes. The document is filed in the room of
 the first object. It holds data read with the caller's rights, and everyone who reads that
@@ -568,6 +582,10 @@ A call with `run` must give `after` equal to that cursor. Otherwise it answers 4
 `params.cursor` names the cursor. So a repeated call after a lost answer cannot open the
 jobs of a page twice.
 
+When a call takes the last page (`next` is `null`), the run's cursor becomes `!complete`.
+A complete run cannot be continued: every further call with that `run` answers
+`tpl.run_cursor`. Start a new run for new objects.
+
 A run can be continued only by the caller who started it, with the same template and the
 same condition. The condition must be exactly the text stored in the run's `filter`: a
 `where` expression is compared literally, character by character. Any other call with
@@ -633,8 +651,9 @@ Errors that are not `tpl.…` come from the kernel and are not failures of the j
 are `lock.held`, `order.retry`, `version.changed` and any 5xx answer. The drone does not
 call `fail` for them. It releases its lease on the job and tries again later.
 
-One kernel error does not pass by trying again: `module.content_too_large`. The module
-reads an upload of at most 16 MiB, so `store` cannot file a larger result.
+A result that is too large is not among them. Module code reads an upload of at most
+16 MiB; `store` turns the kernel's refusal into 422 `tpl.result_too_large`, a failure of
+the job.
 
 ```json
 {
@@ -736,15 +755,20 @@ Files the worker's result and closes the job.
 | `filename` | string, optional | File name; default is the job's title. Sanitised, see below |
 | `texts` | optional | Texts of the worker's result. Accepted and ignored: the module stores none |
 | `metrics` | object, optional | Returned in the answer, not stored |
-| `toolVersion` | string, optional | Recorded on the job and in `tpl:Generated`; default `templates` |
+| `toolVersion` | string, optional | Recorded on the job and in `tpl:Generated`; default is the job's `worker` |
 
-The file must be what the template promises. For `output` `docx` the media type must be
-`application/vnd.openxmlformats-officedocument.wordprocessingml.document`; for `pdf` it
-must be `application/pdf`. Any other value is refused with `tpl.bad_params`
-(`params.param` is `mediaType`).
+The file must be what the template promises. Any other media type is refused with
+`tpl.bad_params` (`params.param` is `mediaType`).
 
-The file is read from the drone's upload. The module reads at most 16 MiB; a larger upload
-gives the kernel's error `module.content_too_large`.
+| Template `output` | Media type |
+|---|---|
+| `pdf` | `application/pdf` |
+| `docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
+| `odt` | `application/vnd.oasis.opendocument.text` |
+
+The file is read from the drone's upload. Module code reads at most 16 MiB. A larger
+upload gives 422 `tpl.result_too_large`. This is a failure of the job, to be reported with
+`fail` like every other `tpl.…` error: it does not pass by trying again.
 
 The file name is made plain, whether it comes from `filename` or from the title:
 
@@ -754,8 +778,7 @@ The file name is made plain, whether it comes from `filename` or from the title:
 - the extension of the media type is appended, unless the name already ends in it (in any
   case).
 
-The extension is `pdf` for `application/pdf` and `docx` for
-`application/vnd.openxmlformats-officedocument.wordprocessingml.document`.
+The extension follows the media type: `pdf`, `docx` or `odt`.
 
 | Name | Extension | File name |
 |---|---|---|
@@ -830,8 +853,8 @@ Errors:
 | `tpl.no_module_room` | 404 | The job has no `targetRoom` and the room `tpl` is missing |
 | `tpl.order_result` | 400 | The kernel did not report the created document |
 
-Errors of the kernel are passed on, for example an unknown upload handle, an upload of
-more than 16 MiB (`module.content_too_large`) or a job whose version changed.
+Errors of the kernel are passed on, for example an unknown upload handle or a job whose
+version changed.
 
 ### `fail`
 
@@ -935,7 +958,8 @@ and statuses and are not in this table.
 | `tpl.no_content` | 422 | The template has no file |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation of the rule is not in `dataOperations` of the tenant's `tpl:Settings` |
-| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output` |
+| `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, or `odt` to `pdf` is asked with `pdfRoute` `worker` |
+| `tpl.result_too_large` | 422 | The file handed to `store` is larger than 16 MiB |
 | `tpl.data_too_large` | 422 | The data text is larger than 4 MiB |
 | `tpl.too_many_objects` | 422 | More than 50 objects for one document, or more than 100 at a followed end |
 | `tpl.no_target_rights` | 422 | The caller may not create a `dms:Document` where the document would go |
@@ -959,7 +983,7 @@ and statuses and are not in this table.
 | Title | 200 characters | `titlePattern` and the parameter `title` |
 | File name before the extension | 120 characters | `store` |
 | Attempts of one job | 3 | `MAX_ATTEMPTS` |
-| Result file handed to `store` | 16 MiB | the kernel's limit for an upload a module reads |
+| Result file handed to `store` | 16 MiB | the kernel's limit for an upload a module reads; `tpl.result_too_large` |
 
 ## Building, packing, tests
 
@@ -993,7 +1017,8 @@ cargo test -p tpl-logic
 
 Beyond these tests, the module was tested end to end against a running kernel with a
 drone in job mode: a Typst template to PDF, a DOCX template, and a DOCX template to PDF
-with the worker `templates-office` and LibreOffice.
+with the worker `templates-office` and LibreOffice. The ODT paths are covered by the
+native tests of the library and of the operations.
 
 ## Known limitations
 
@@ -1007,7 +1032,8 @@ with the worker `templates-office` and LibreOffice.
 - `texts` sent to `store` are ignored. `metrics` are returned to the drone but not stored.
 - The module does not verify what a data operation does. It checks the name (`ns:…Data`)
   and the tenant's allow-list.
-- A result larger than 16 MiB cannot be stored.
+- A result larger than 16 MiB cannot be stored (`tpl.result_too_large`).
+- ODT to PDF needs the worker `templates-office`. There is no built-in converter for ODT.
 - The data of a finished job are gone. A document can be checked against `dataHash`, but
   not made again from the job.
 - A renderer that attaches a `tpl:Attempt` to a job makes the job unlockable. The module

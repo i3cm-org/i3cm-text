@@ -161,3 +161,29 @@ fn tasks_are_checked() {
     let j = parse_task(r#"{"engine": "docx", "output": "pdf", "today": "2026-11-29", "name": "..", "pdfStandard": "a-3b"}"#).unwrap();
     assert_eq!((j.name.as_str(), j.pdf_version), ("document", 3));
 }
+
+#[test]
+fn odt_goes_to_libreoffice_as_odt() {
+    let job =
+        parse_task(r#"{"engine": "odt", "output": "pdf", "today": "2026-11-29", "data": {}}"#)
+            .unwrap();
+    let tools = Fake::ok();
+    let odt = {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        z.start_file("mimetype", o).unwrap();
+        z.write_all(b"application/vnd.oasis.opendocument.text")
+            .unwrap();
+        z.start_file("content.xml", o).unwrap();
+        z.write_all(b"<office:document-content xmlns:office=\"o\" xmlns:text=\"t\"><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>").unwrap();
+        z.finish().unwrap();
+        buf.into_inner()
+    };
+    run_job(&job, &odt, &Assets::new(), &tools).unwrap();
+    let calls = tools.calls.borrow();
+    assert_eq!(calls[0].1.last().unwrap(), "document.odt");
+    assert_eq!(calls[0].2[0], "document.odt");
+}

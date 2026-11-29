@@ -2,22 +2,26 @@
 
 Fill a document template with JSON data and get a document back.
 
-The crate has two engines and one data model:
+The crate has three engines and one data model:
 
 | Engine | Template | Result |
 |---|---|---|
 | Typst (`typst_engine`) | Typst source text | PDF, optionally PDF/A or PDF/UA |
 | DOCX (`docx`) | Word document with Jinja-style tags in its text | DOCX; PDF with the feature `docx-pdf` |
+| ODT (`odt`) | OpenDocument text with the same tags in its text | ODT |
 
-Both engines take the same inputs: the template, the data as a `serde_json::Value`, a map of
-assets (images, fonts, includes) and `Options`. Both format numbers, money and dates by the
-same locale rules. Both run in-process and never touch the file system, the network or a
+All engines take the same inputs: the template, the data as a `serde_json::Value`, a map of
+assets (images, fonts, includes) and `Options`. All format numbers, money and dates by the
+same locale rules. All run in-process and never touch the file system, the network or a
 clock. The same input always yields the same output bytes.
+
+The DOCX and the ODT engine are one engine with two dialects. They share the tag
+language, the filters, the limits and the error ids.
 
 The directory `worker/` wraps the library as a WebAssembly component (`wasm32-wasip2`),
 the worker `templates`. The directory `worker-office/` holds a second worker,
-`templates-office`. It fills a DOCX template like the first and then converts the result
-to PDF with LibreOffice, which runs as a tool outside the component.
+`templates-office`. It fills a DOCX or ODT template like the first and then converts the
+result to PDF with LibreOffice, which runs as a tool outside the component.
 
 The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
 objects, opens a job for each document and files the result as a `dms:Document`. The
@@ -83,7 +87,10 @@ Public functions:
 | `docx::check(template, options)` | Syntax check without data |
 | `docx::body_text(docx)` | Text of the document body, for tests and checks |
 | `docx::to_pdf(docx, fonts, pdf_a)` | DOCX to PDF; feature `docx-pdf` |
-| `format::number`, `format::money`, `format::date` | The formatting rules used by both engines |
+| `odt::fill(template, data, assets, options)` | The filled ODT |
+| `odt::check(template, options)` | Syntax check without data; the parts that carry tags |
+| `odt::body_text(odt)` | Text of `content.xml`, for tests and checks |
+| `format::number`, `format::money`, `format::date` | The formatting rules used by all engines |
 | `check_asset_name(name)` | The asset name rule of the Typst engine |
 | `is_font_name(name)` | Whether an asset counts as a font by its name |
 
@@ -388,6 +395,34 @@ errors quote the tag in which they occurred.
 | `docx.write_failed` | Writing the output archive failed |
 | `docx.pdf_failed` | `docx::to_pdf` failed |
 
+### ODT templates
+
+`odt::fill`, `odt::check` and `odt::body_text` do for OpenDocument text what the `docx`
+functions do for Word documents. The tag language is the same: `{{ … }}`, `{% … %}`,
+`{%p … %}`, `{%tr … %}`, the filters and `image()`. What differs is the file format:
+
+- Tags are evaluated in `content.xml` and in `styles.xml`, where headers and footers
+  live. All other entries are copied unchanged.
+- Document text lies directly in `text:p`, `text:h`, `text:span` and `text:a`. Tags are
+  evaluated only there. A tag split over several spans is merged, as with Word's runs.
+- In a printed value, a line feed becomes `text:line-break` and a tab `text:tab`. Runs of
+  spaces are kept: the second and later spaces are written as `text:s`.
+- `{%p … %}` works on `text:p` and `text:h`, `{%tr … %}` on `table:table-row`.
+- `image()` writes an inline `draw:frame`, anchored as a character, with its size in
+  millimetres. The file goes to `Pictures/` and is listed in `META-INF/manifest.xml`.
+- In the output, the entry `mimetype` stays first and uncompressed, as the format asks.
+- A link to a file outside the package is refused with `docx.external_link`. That is any
+  `xlink:href` on an element other than `text:a` whose target has a scheme, is an
+  absolute path or starts with `..`. This covers linked images, objects and sections.
+  Hyperlinks (`text:a`) are allowed.
+- An archive without `content.xml` is `docx.bad_archive`.
+
+The errors share the ids of the DOCX engine (`docx.…`), also for ODT files. The limits are
+the same.
+
+There is no ODT to PDF in the library. The worker `templates-office` does it with
+LibreOffice.
+
 ### DOCX to PDF
 
 With the feature `docx-pdf`, `docx::to_pdf(docx, fonts, pdf_a)` converts a DOCX to PDF in
@@ -451,7 +486,8 @@ pub struct Options {
 `today` is the document date. The engines never read a clock, so the caller must set it.
 The default is a fixed date, not the current day. Only the Typst engine validates it: a
 `today` that is not a calendar date is `template.bad_option`. The DOCX engine passes the
-string into the context as it is. The worker validates `today` for both engines.
+string into the context as it is, and so does the ODT engine. The worker validates
+`today` for all engines.
 
 | `Limits` field | Default | Applies to |
 |---|---|---|
@@ -496,8 +532,8 @@ The task is a JSON object:
 
 | Field | Values | Default |
 |---|---|---|
-| `engine` | `"typst"`, `"docx"`; any other value is `worker.bad_task` | `"typst"` |
-| `output` | `"pdf"`, `"docx"` | `"pdf"` for `typst`, `"docx"` for `docx` |
+| `engine` | `"typst"`, `"docx"`, `"odt"`; any other value is `worker.bad_task` | `"typst"` |
+| `output` | `"pdf"`, `"docx"`, `"odt"` | `"pdf"` for `typst`, `"docx"` for `docx`, `"odt"` for `odt` |
 | `data` | any JSON value | `{}` |
 | `locale` | locale tag | `"de-DE"` |
 | `today` | `YYYY-MM-DD`, a real calendar date | required |
@@ -510,8 +546,9 @@ The task is a JSON object:
   "name": "invoice-R-2026-0815" }
 ```
 
-Valid combinations are `typst` → `pdf` and `docx` → `docx`. `docx` → `pdf` is valid only in
-a build with the feature `docx-pdf`. Any other combination is `worker.bad_task`.
+Valid combinations are `typst` → `pdf`, `docx` → `docx` and `odt` → `odt`. `docx` → `pdf`
+is valid only in a build with the feature `docx-pdf`. Any other combination is
+`worker.bad_task`; `odt` → `pdf` belongs to the worker `templates-office`.
 
 For `docx` → `pdf`, `pdfStandard` may only be `"a-2b"` or absent; any other value is
 `worker.bad_task`. Fonts for the conversion are the assets with a font name (`.otf`,
@@ -522,14 +559,14 @@ not a calendar date, is `worker.bad_task`; the worker has no clock to fall back 
 
 ### Inputs
 
-- `template`: the template's content, Typst source or a DOCX file. Required; without it the
+- `template`: the template's content: Typst source, a DOCX file or an ODT file. Required; without it the
   error is `worker.bad_input`.
 - Every other input is an asset. Its input name is the name the template uses, for example
   `logo.png` or `fonts/Brand.otf`.
 
 ### Outputs
 
-- One file, `<name>.pdf` or `<name>.docx`. Characters in `name` other than letters, digits,
+- One file, `<name>.pdf`, `<name>.docx` or `<name>.odt`. Characters in `name` other than letters, digits,
   `-`, `_` and `.` are replaced by `_`. The name is cut to 100 characters and leading dots
   are removed; an empty result becomes `document`.
 - Metrics: `bytes` (size of the file) and, for Typst, `pages`.
@@ -556,10 +593,11 @@ Without bundled fonts, every Typst job must bring its fonts as assets.
 
 `worker-office/` builds a second component for the same world
 (`worker-office/wit/worker.wit`). Its name is `templates-office`. It makes PDF from DOCX
-templates with LibreOffice:
+and ODT templates with LibreOffice:
 
-1. It fills the DOCX template with the data, with the same library call as the worker
-   `templates` (`docx::fill`). A template error ends the job before LibreOffice is called.
+1. It fills the template with the data, with the same library call as the worker
+   `templates` (`docx::fill` or `odt::fill`). A template error ends the job before
+   LibreOffice is called.
 2. It asks the host to run LibreOffice on the filled document, through the tool `soffice`.
 3. It fetches the PDF, checks that it starts with `%PDF-` and hands it over.
 
@@ -575,14 +613,14 @@ differences:
 
 | Field | Values | Default |
 |---|---|---|
-| `engine` | only `"docx"` | `"docx"` |
+| `engine` | `"docx"` or `"odt"` | `"docx"` |
 | `output` | only `"pdf"` | `"pdf"` |
 | `pdfStandard` | `"a-1b"`, `"a-2b"`, `"a-3b"` | none: plain PDF |
 
 Any other engine, output or standard is `worker.bad_task`. `today` is required and must be
 a calendar date, as in the worker `templates`.
 
-Inputs are `template` (the DOCX) and the assets by name. Without `template` the error is
+Inputs are `template` (the DOCX or ODT file) and the assets by name. Without `template` the error is
 `worker.bad_input`.
 
 The output is one file, `<name>.pdf`, with the same rule for `name` as in the worker
@@ -591,8 +629,8 @@ LibreOffice`; it does not name the version of LibreOffice.
 
 ### The tool call
 
-The worker places the filled document as `document.docx` in the working directory of the
-tool run and runs
+The worker places the filled document as `document.docx`, or `document.odt` for an ODT
+template, in the working directory of the tool run and runs
 
 ```
 /opt/collaboraoffice/program/soffice.bin
@@ -603,7 +641,8 @@ tool run and runs
   document.docx
 ```
 
-with a time limit of 120 seconds. Then it fetches `out/document.pdf`.
+with a time limit of 120 seconds. Then it fetches `out/document.pdf`. For an ODT template
+the last argument is `document.odt`; everything else is the same.
 
 - `{cwd}` is a placeholder. The drone replaces it with the absolute working directory of
   the tool run. So LibreOffice keeps its profile inside that directory.
@@ -616,16 +655,18 @@ with a time limit of 120 seconds. Then it fetches `out/document.pdf`.
 ### Fonts
 
 Assets with a font name (`.otf`, `.ttf`, `.ttc`, `.otc`, any case) are also placed in the
-working directory, as `profile/user/fonts/<file name>`. Only the last segment of the asset
-name is used. This is where LibreOffice is expected to find user fonts of a profile. It is
-untested: no test checks that LibreOffice uses a font placed there.
+working directory, as `profile/user/fonts/<file name>`. The file name is the whole asset
+path with every `/` replaced by `_`: `fonts/Brand.otf` becomes `fonts_Brand.otf`. So two
+fonts of the same name in different folders do not clash. This is where LibreOffice is
+expected to find user fonts of a profile. It is untested: no test checks that LibreOffice
+uses a font placed there.
 
 ### Errors
 
 | Error id | Cause |
 |---|---|
 | `worker.bad_task`, `worker.bad_input` | As above |
-| `docx.…` | The template could not be filled; see the errors of the DOCX engine |
+| `docx.…` | The template could not be filled; see the errors of the DOCX engine. ODT templates give the same ids |
 | `office.timeout` | LibreOffice did not finish within 120 seconds |
 | `office.convert_failed` | LibreOffice ended with an exit code other than 0, wrote no `out/document.pdf`, or wrote something that is not a PDF. The description carries the last five lines of its error output |
 | `office.tool_error` | The host could not run the tool or fetch the file |

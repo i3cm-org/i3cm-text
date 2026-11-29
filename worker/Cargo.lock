@@ -1277,6 +1277,7 @@ dependencies = [
  "i3cm-templates",
  "serde_json",
  "wit-bindgen 0.63.0",
+ "zip",
 ]
 
 [[package]]

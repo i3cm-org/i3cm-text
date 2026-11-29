@@ -64,6 +64,10 @@ Enforced in `src/docx.rs`. Tests are in `tests/docx.rs`.
 `check` and `fill` apply the archive limits of `Options::limits` before they parse
 anything. `body_text` always uses `Limits::default()`.
 
+The ODT engine (`src/odt.rs`, tests in `tests/odt.rs`) is the same code with another
+dialect. Everything in this section holds for ODT templates too, with the differences
+listed under [ODT templates](#odt-templates).
+
 ### Reading the archive
 
 | Protection | Where enforced | Test |
@@ -73,7 +77,7 @@ anything. `body_text` always uses `Limits::default()`.
 | Decompression bombs. Each entry is read through a reader capped at `Limits::max_part_bytes` + 1, so the declared size is not trusted. The sum over all entries is capped by `Limits::max_total_bytes`. Error: `docx.too_large`. | `read_archive` | `zip_bomb_is_refused`, `archive_limits` |
 | Not an archive, or no `word/document.xml`: `docx.bad_archive`. | `read_archive` | `not_a_docx` |
 | Entry names are plain relative paths. An entry whose name fails the asset name rule (`..`, a leading `/`, a backslash, …) is refused with `docx.bad_archive`. The filled archive is later unpacked by other programs, so no entry may point outside it. | `read_archive`, `check_asset_name` | `unsafe_entry_names_and_outside_links_are_refused` |
-| No outside links. A relationships part (`*.rels`) with a relationship of `TargetMode="External"` that is not a hyperlink is refused with `docx.external_link`. An office program that converts the document would otherwise fetch the target. A relationships part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `external_target` | `unsafe_entry_names_and_outside_links_are_refused` |
+| No outside links. A relationships part (`*.rels`) with a relationship of `TargetMode="External"` that is not a hyperlink is refused with `docx.external_link`. An office program that converts the document would otherwise fetch the target. The check ignores case and white space inside the attributes. A relationships part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `external_target` | `unsafe_entry_names_and_outside_links_are_refused` |
 | No file system writes. Entries are read into memory and never extracted, so entry names cannot escape a directory. | `read_archive`, `fill` | n/a |
 | No DTDs. A part with a `<!DOCTYPE …>` is refused with `docx.bad_xml`. This rules out external entities (XXE) and entity expansion. Only the five predefined entities and numeric character references are resolved; any other entity is refused. | `parse_xml`, `resolve_entity` | `dtd_and_entities_are_refused` |
 | Strict nesting. An end tag that does not match its start tag is refused with `docx.bad_xml`. | `parse_xml` | `mismatched_end_tags_are_refused` |
@@ -115,6 +119,19 @@ The expression language is MiniJinja's. It has no access to the host: no file, p
 network or environment functions exist in it. The context holds only the data, `today`
 and `locale`.
 
+### ODT templates
+
+| Protection | Where enforced | Test |
+|---|---|---|
+| Only `content.xml` and `styles.xml` are treated as templates. Other entries are copied unchanged. An archive without `content.xml` is `docx.bad_archive`. | `is_template_part`, `read_archive` | `not_an_odt`, `header_in_styles_and_conditions` |
+| Tags are evaluated only in the text of `text:p`, `text:h`, `text:span` and `text:a`. Attributes pass through literally, and values are escaped as in DOCX. | `to_template`, `write_value` | `values_and_tags_outside_text_stay_literal`, `placeholders_split_spans_escaping_and_spaces` |
+| No outside links. In `content.xml` and `styles.xml`, an `xlink:href` on any element other than `text:a` is refused with `docx.external_link` if its target contains `:`, starts with `/` or starts with `..`. This covers linked images, objects and sections. Hyperlinks (`text:a`) may point outside. A part that is not UTF-8 or not well-formed is refused the same way. | `read_archive`, `odt_external_link` | `outside_links_are_refused_hyperlinks_allowed` |
+| Only `image()` emits markup: an inline `draw:frame` built from numbers and a generated file name under `Pictures/`. The manifest is edited as XML. | `odt_image_markup`, `add_manifest` | `images_go_to_pictures_and_the_manifest` |
+| The `mimetype` entry stays first and uncompressed. | `fill_with` | `images_go_to_pictures_and_the_manifest` |
+
+The archive limits, the entry name rule, the XML rules, fuel, output caps and the image
+bounds are shared with DOCX and have their tests in `tests/docx.rs`.
+
 ### DOCX to PDF (feature `docx-pdf`)
 
 `docx::to_pdf` passes the filled DOCX to `office2pdf`, which parses it and lays it out with
@@ -139,8 +156,9 @@ conversion has no limits of its own beyond those applied by `fill` before it.
   `today_must_be_a_date`.
 - Engine and output must fit; an unknown engine or a combination that does not fit is
   `worker.bad_task`. Test: `engine_and_output_must_fit` (a combination that does not fit;
-  an unknown engine is untested). Both engines run end to end in
-  `typst_and_docx_jobs_run`.
+  an unknown engine is untested). Typst and DOCX run end to end in
+  `typst_and_docx_jobs_run`. The worker also fills ODT to ODT; that path has no test in
+  `worker/tests/task.rs`.
 - For DOCX to PDF the task may only ask for the standard `a-2b` or none; anything else is
   `worker.bad_task` instead of a silently different standard.
 - Fonts for DOCX to PDF are selected with the same rule as in the Typst engine
@@ -161,20 +179,22 @@ against a fake tool host; no test in this repository runs LibreOffice.
   runner, and LibreOffice runs in its own container (the command is written for the
   official `collabora/code` image). The component itself still has no file system and no
   network.
-- The DOCX is filled first, with the same engine and the same archive limits as in the
-  worker `templates`. Everything in the section on the DOCX engine applies before
-  LibreOffice sees a byte. A template error ends the job without a tool call. Test:
+- The template, DOCX or ODT, is filled first, with the same engine and the same archive
+  limits as in the worker `templates`. Everything in the section on the DOCX engine
+  applies before LibreOffice sees a byte. A template error ends the job without a tool call. Test:
   `failures_are_reported`.
-- Outside links are refused in the DOCX (`docx.external_link`, see above), so the document
-  handed to LibreOffice has no relationship that would make it fetch a file or a URL.
-  Hyperlinks remain; they are link targets in the text, not content to load.
+- Outside links are refused in the template (`docx.external_link`, see above, for DOCX
+  and for ODT), so the document handed to LibreOffice has no link the checks know of that
+  would make it fetch a file or a URL. Hyperlinks remain; they are link targets in the
+  text, not content to load.
 - The command line is fixed. It is built from constants and from the PDF version number
   (0 to 3). No value from the template or the data becomes an argument. The file names in
-  the working directory are fixed too: `document.docx` and `out/document.pdf`. Tests:
-  `fills_then_converts_with_libreoffice`, `plain_pdf_without_standard`.
-- Font assets are placed as `profile/user/fonts/<last segment of the asset name>`. Only
-  the part after the last `/` is used, and it must end in a font extension, so the path
-  has no further directory part. The worker does not check the name beyond that.
+  the working directory are fixed too: `document.docx` or `document.odt`, and
+  `out/document.pdf`. Tests: `fills_then_converts_with_libreoffice`,
+  `plain_pdf_without_standard`.
+- Font assets are placed as `profile/user/fonts/<asset path with / replaced by _>`. The
+  file name therefore contains no `/`, so the path has no further directory part. The
+  worker does not check the name beyond that.
 - LibreOffice gets its own profile inside the working directory of the tool run
   (`-env:UserInstallation=file://{cwd}/profile`), and runs with `--headless --norestore`.
 - One conversion has a time limit of 120 seconds (`TIMEOUT_S`), passed to the host with
@@ -183,7 +203,7 @@ against a fake tool host; no test in this repository runs LibreOffice.
   files, and content that starts with `%PDF-`. Anything else is `office.convert_failed`.
   Test: `failures_are_reported`.
 - Task checks are as in the worker `templates`: `today` is required and must be a date,
-  only `docx` to `pdf` is accepted, `pdfStandard` only `a-1b`, `a-2b`, `a-3b` or none, and
+  only `docx` or `odt` to `pdf` is accepted, `pdfStandard` only `a-1b`, `a-2b`, `a-3b` or none, and
   the output name is made plain. Test: `tasks_are_checked`.
 
 ## What the host must add
@@ -238,7 +258,9 @@ long-lived native process without them.
   LibreOffice. The engine copies every part it does not treat as a template unchanged, so
   LibreOffice parses tenant content: embedded objects, images, fonts. A bug there is
   contained by the container the host runs it in, not by this crate or by the WebAssembly
-  sandbox. The check for outside links looks at relationships parts only.
+  sandbox. The check for outside links looks at relationships parts in DOCX, and at
+  `xlink:href` in `content.xml` and `styles.xml` in ODT. Other ways a document can refer
+  to outside content are not checked.
 - **Fonts for LibreOffice.** That LibreOffice finds fonts under `profile/user/fonts/` is
   expected, not tested.
 - **`office2pdf`.** The DOCX-to-PDF path is a third-party converter with no limits of its

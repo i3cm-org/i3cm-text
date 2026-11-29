@@ -70,3 +70,35 @@ fn today_must_be_a_date() {
         );
     }
 }
+
+#[test]
+fn odt_jobs_run() {
+    let task = r#"{"engine": "odt", "today": "2026-11-29", "data": {"name": "X & Y"}}"#;
+    let job = parse_task(task).unwrap();
+    assert_eq!(job.output, "odt");
+    // a minimal ODT built in place
+    use std::io::Write;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        z.start_file("mimetype", o).unwrap();
+        z.write_all(b"application/vnd.oasis.opendocument.text")
+            .unwrap();
+        z.start_file("content.xml", o).unwrap();
+        z.write_all(b"<office:document-content xmlns:office=\"o\" xmlns:text=\"t\"><office:body><office:text><text:p>{{ name }}</text:p></office:text></office:body></office:document-content>").unwrap();
+        z.start_file("META-INF/manifest.xml", o).unwrap();
+        z.write_all(b"<manifest:manifest xmlns:manifest=\"m\"/>")
+            .unwrap();
+        z.finish().unwrap();
+    }
+    let done = run_job(&job, &buf.into_inner(), &Assets::new()).unwrap();
+    assert!(done.file_name.ends_with(".odt"));
+    assert_eq!(done.media_type, "application/vnd.oasis.opendocument.text");
+    assert!(
+        i3cm_templates::odt::body_text(&done.bytes)
+            .unwrap()
+            .contains("X & Y")
+    );
+}
