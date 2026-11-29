@@ -49,7 +49,8 @@ export class Job {
   @indexed state!: Enum<"open" | "done" | "failed">;
   requestedAt!: DateTime;
   documentDate!: LocalDate;
-  templateVersion!: Int;
+  /** sha256 over the template's file, attributes and assets when the job was requested */
+  templateHash!: string;
   dataHash!: string;
   attempts!: Int;
   title?: string;
@@ -89,7 +90,8 @@ export class Run {
 @ns("tpl") @requires(Document)
 export class Generated {
   template!: Ref<Template, "generated", "0..n">;
-  templateVersion!: Int;
+  /** the template's state it was made from: sha256 over file, attributes and assets */
+  templateHash!: string;
   dataHash!: string;
   engine!: string;
 }

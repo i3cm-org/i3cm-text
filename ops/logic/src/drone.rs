@@ -95,15 +95,16 @@ pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
 
 /// A job is made from the template as it was when it was requested. A template saved since then
 /// gives `tpl.template_changed`: the drone reports it with `fail`, and the job is asked for again.
-fn same_version(job: &Value, template: &Value) -> Result<(), String> {
-    let wanted = attr_i64(job, JOB, "templateVersion").unwrap_or(-1);
-    if version(template) == wanted {
-        return Ok(());
+fn same_template(host: &dyn Host, job: &Value, template: &Value) -> Result<String, String> {
+    let wanted = attr(job, JOB, "templateHash").unwrap_or("");
+    let now = crate::data::template_hash(host, template)?;
+    if now == wanted {
+        return Ok(now);
     }
     Err(error(
         "tpl.template_changed",
         "the template was changed after the document was requested",
-        json!({ "requested": wanted, "now": version(template), "hint": "report the job as failed; request the document again" }),
+        json!({ "hint": "report the job as failed; request the document again" }),
     ))
 }
 
@@ -134,7 +135,7 @@ pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let template_id = single(&job, "template", "template")?;
     let template = caller.get(&template_id)?;
-    same_version(&job, &template)?;
+    same_template(caller, &job, &template)?;
     if truncated(&template, "assets") {
         return Err(error(
             "tpl.too_many_assets",
@@ -236,8 +237,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     let template_id = single(&job, "template", "template")?;
     // jobInput and store both hold the template to the version of the request.
     let template = system.get(&template_id)?;
-    same_version(&job, &template)?;
-    let template_version = version(&template);
+    let template_hash = same_template(system, &job, &template)?;
     let engine = format!(
         "{} ({tool_version})",
         attr(&template, TEMPLATE, "engine").unwrap_or("typst")
@@ -254,7 +254,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         json!({ "op": "create", "ref": "doc", "room": room, "types": { DOCUMENT: doc } }),
         json!({ "op": "content", "id": "doc", "mediaType": media_type, "filename": filename, "upload": own }),
         json!({ "op": "attach", "id": "doc", "type": GENERATED, "values": {
-            "templateVersion": template_version,
+            "templateHash": template_hash,
             "dataHash": attr(&job, JOB, "dataHash").unwrap_or(""),
             "engine": engine } }),
         json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": "doc", "to": template_id }),

@@ -145,5 +145,15 @@ pub fn job(state: &str, attempts: i64, run: Option<&str>) -> Value {
     }
     json!({ "id": "J", "room": "R_TPL", "parts": [{ "type": "tpl:Job", "attributes": {
         "state": state, "attempts": attempts, "title": "Rechnung R-1", "documentDate": "2026-11-29",
-        "templateVersion": 7, "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
+        "templateHash": "set by with_hash", "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
+}
+
+/// Sets the job's `templateHash` to that of the template `T` as this host reads it.
+pub fn with_hash(mut f: Fake) -> Fake {
+    let t = f.views.get("T").cloned().expect("template T");
+    let h = crate::data::template_hash(&f, &t).expect("hash");
+    if let Some(j) = f.views.get_mut("J") {
+        j["parts"][0]["attributes"]["templateHash"] = serde_json::json!(h);
+    }
+    f
 }

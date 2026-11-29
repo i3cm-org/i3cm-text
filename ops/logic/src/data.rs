@@ -213,3 +213,28 @@ pub fn title(pattern: &str, data: &Value) -> String {
         .take(200)
         .collect()
 }
+
+/// The state of a template as one hash: its file (as the kernel describes the content), its
+/// attributes and the name and file of each asset. The object version cannot serve: it also
+/// moves when a job is linked to the template.
+pub fn template_hash(host: &dyn Host, template: &Value) -> Result<String, String> {
+    let mut assets: Vec<(String, Value)> = vec![];
+    for aid in refs(template, "assets") {
+        let a = host.get(&aid)?;
+        let name = crate::view::attr(&a, crate::ASSET, "name")
+            .unwrap_or("")
+            .to_string();
+        assets.push((name, a.get("content").cloned().unwrap_or(Value::Null)));
+    }
+    assets.sort_by(|x, y| x.0.cmp(&y.0));
+    let state = json!({
+        "content": template.get("content").cloned().unwrap_or(Value::Null),
+        "attributes": crate::view::part(template, crate::TEMPLATE).cloned().unwrap_or_default(),
+        "assets": assets,
+    });
+    let hash = Sha256::digest(state.to_string().as_bytes());
+    Ok(format!(
+        "sha256:{}",
+        hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}

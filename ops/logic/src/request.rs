@@ -29,7 +29,7 @@ pub(crate) struct TemplateInfo {
     pub id: String,
     pub for_type: Option<String>,
     pub rule: Rule,
-    pub version: i64,
+    pub hash: String,
     pub title_pattern: String,
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn usable_template(caller: &dyn Host, id: &str) -> Result<TemplateInf
             .filter(|t| !t.is_empty())
             .map(String::from),
         rule,
-        version: version(&view),
+        hash: data::template_hash(caller, &view)?,
         title_pattern: attr(&view, TEMPLATE, "titlePattern")
             .unwrap_or(name)
             .to_string(),
@@ -174,7 +174,7 @@ pub(crate) fn job_ops(
         "state": "open",
         "requestedAt": now,
         "documentDate": &now[..10.min(now.len())],
-        "templateVersion": template.version,
+        "templateHash": template.hash,
         "dataHash": hash,
         "attempts": 0,
         "targetRoom": target,

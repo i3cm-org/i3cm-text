@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, invoice, job, template};
+use super::fake::{Fake, invoice, job, template, with_hash};
 use crate::data::{Rule, parse_rule, title};
 use crate::{fail, job_input, request, start_run, store};
 
@@ -48,7 +48,12 @@ fn request_reads_data_with_the_callers_rights() {
     let values = &create["types"]["tpl:Job"];
     assert_eq!(values["state"], "open");
     assert_eq!(values["documentDate"], "2026-11-29");
-    assert_eq!(values["templateVersion"], 7);
+    assert!(
+        values["templateHash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
     assert_eq!(values["targetRoom"], "R_SALES");
     assert!(values["dataHash"].as_str().unwrap().starts_with("sha256:"));
     let text = ops.iter().find(|o| o["op"] == "text").unwrap();
@@ -191,14 +196,14 @@ fn titles() {
 }
 
 fn drone() -> Fake {
-    Fake::default()
+    with_hash(Fake::default()
         .me("DRONE")
         .with("J", job("open", 0, None))
         .with("T", template("active", None))
         .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
         .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] }))
         .text("J", "tpl:data", r#"{"number":"R-1"}"#)
-        .may("J", "create@tpl:Attempt")
+        .may("J", "create@tpl:Attempt"))
 }
 
 #[test]
@@ -224,9 +229,13 @@ fn job_input_is_stable_and_complete() {
 }
 
 fn sys_with_job(state: &str, run: Option<&str>) -> Fake {
-    let mut s = system()
-        .with("J", job(state, 0, run))
-        .with("T", template("active", None));
+    let mut s = with_hash(
+        system()
+            .with("J", job(state, 0, run))
+            .with("T", template("active", None))
+            .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
+            .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] })),
+    );
     if state == "done" {
         s.views.get_mut("J").unwrap()["references"]["result"] = json!(["D0"]);
     }
@@ -262,7 +271,7 @@ fn store_files_the_document_and_is_idempotent() {
     );
     assert_eq!(
         ops[2]["values"],
-        json!({ "templateVersion": 7, "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
+        json!({ "templateHash": s.views["J"]["parts"][0]["attributes"]["templateHash"], "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
     );
     assert_eq!(s.orders.borrow()[0]["expectVersions"], json!({ "J": 12 }));
     assert!(
@@ -537,7 +546,7 @@ fn object_list_limit_counts_the_single_object_too() {
 fn a_template_changed_since_the_request_is_refused() {
     let d = drone().with("T", {
         let mut t = template("active", None);
-        t["_version"] = json!(8);
+        t["parts"][0]["attributes"]["titlePattern"] = json!("Anders {number}");
         t
     });
     assert_eq!(
@@ -548,7 +557,7 @@ fn a_template_changed_since_the_request_is_refused() {
     d.uploads.insert("u".into(), b"x".to_vec());
     let s = sys_with_job("open", None).with("T", {
         let mut t = template("active", None);
-        t["_version"] = json!(8);
+        t["parts"][0]["attributes"]["titlePattern"] = json!("Anders {number}");
         t
     });
     let e = store(
@@ -582,5 +591,20 @@ fn empty_for_type_means_any() {
             NOW
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn linking_jobs_to_a_template_does_not_count_as_a_change() {
+    // the kernel moves the template's version when a job is linked to it
+    let mut d = drone();
+    d.views.get_mut("T").unwrap()["_version"] = json!(99);
+    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
+    // a new file of an asset does count
+    let mut d = drone();
+    d.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "other" });
+    assert_eq!(
+        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
+        "tpl.template_changed"
     );
 }
