@@ -539,9 +539,17 @@ Without bundled fonts, every Typst job must bring its fonts as assets.
 ## Performance
 
 Measured on 2026-11-29 at commit f57687d, on x86_64. WebAssembly figures are with wasmtime
-51, a fresh store per run and a precompiled component. Later review fixes changed the code
-slightly; a spot check at commit 5334bcf on the same machine gave 17–22 ms for the Typst
-invoice and 1.6 ms for the DOCX fill in WebAssembly.
+51, a fresh store per run and a precompiled component. The tables below are from
+that commit.
+
+Later review fixes changed the code slightly. Re-measured at commit 425aeda (same machine,
+same day) in WebAssembly:
+
+- Typst invoice to PDF/A-3b: 17.5–23 ms (first run 23 ms, warm 17.5–17.8 ms), 21 MiB peak
+  memory.
+- DOCX fill: 1.5–1.6 ms warm, 20 MiB peak memory.
+- Component size 37.4 MB; first compilation 3.1 s on this run; loading the precompiled
+  component 23 ms.
 
 | Job | Native | WebAssembly |
 |---|---|---|
