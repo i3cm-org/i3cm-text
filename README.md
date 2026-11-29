@@ -537,7 +537,7 @@ alone and reach the template unchanged (the example uses `lines[].unitName`).
                "deliveryDate": "2026-11-30", "buyerReference": "…", "orderReference": "…",
                "note": "…", "exemptionReasons": { "E": "…" } },
   "seller": { "name": "…", "street": "…", "postcode": "…", "city": "…", "country": "DE",
-              "vatId": "DE123456789", "taxNumber": "…", "registration": "HRB …",
+              "id": "…", "vatId": "DE123456789", "taxNumber": "…", "registration": "HRB …",
               "email": "…", "contact": { "name": "…", "phone": "…", "email": "…" } },
   "buyer":  { "name": "…", "street": "…", "postcode": "…", "city": "…", "country": "DE",
               "vatId": "…", "number": "…", "email": "…" },
@@ -551,37 +551,44 @@ alone and reach the template unchanged (the example uses `lines[].unitName`).
 
 | Field | | Rule |
 |---|---|---|
-| `number` | required | text |
+| `number` | required | identifier |
 | `date` | required | `YYYY-MM-DD`, a calendar date, exactly ten characters |
-| `currency` | required | ISO 4217 code: three capital letters |
+| `currency` | required | currency code of ISO 4217, checked against the code list (BR-CL-03) |
 | `type` | optional, default `380` | `380` invoice, `381` credit note, `384`, `389` or `326` |
 | `dueDate` | optional | date |
 | `paymentTerms` | optional | text |
 | `period` | optional | object with `start` and `end`, both required dates; the end may not lie before the start |
 | `deliveryDate` | optional | date |
-| `buyerReference`, `orderReference`, `note` | optional | text |
-| `exemptionReasons` | optional | object: a text per VAT category. Every key must be one of `S`, `Z`, `E`, `AE`, `G`; another key is refused. Reasons are written to the XML only for `E`, `AE` and `G` |
+| `buyerReference`, `orderReference` | optional | identifier |
+| `note` | optional | text |
+| `exemptionReasons` | optional | object: a text per VAT category. Every key must be one of `S`, `Z`, `E`, `AE`, `G`, `O`; another key is refused. Reasons are written to the XML only for `E`, `AE`, `G` and `O` |
 
 `seller` and `buyer` (both required):
 
 | Field | | Rule |
 |---|---|---|
 | `name` | required | text |
-| `country` | required | ISO 3166 code: two capital letters |
+| `country` | required | country code of ISO 3166-1, checked against the code list (BR-CL-14) |
 | `street`, `postcode`, `city` | optional | text |
 | `vatId` | optional | VAT identifier: 4 to 20 ASCII letters and digits, the first two capital letters; white space is removed. The first two letters are not compared with `country` |
 | `email` | optional | text |
-| `taxNumber`, `registration` | optional, seller only | text |
+| `id` | optional, seller only | identifier of the seller (BT-29), written as `ram:ID` of the seller |
+| `taxNumber`, `registration` | optional, seller only | identifier |
 | `contact` | optional, seller only | object with `name`, `phone`, `email`, all optional |
-| `number` | optional, buyer only | the buyer's number at the seller |
+| `number` | optional, buyer only | identifier: the buyer's number at the seller |
 
 `payment` (optional):
 
 | Field | | Rule |
 |---|---|---|
 | `means` | optional, default `58` | payment means code (UNTDID 4461): `10`, `30`, `42`, `48`, `57` or `58` |
-| `iban` | required for `30` and `58` | 5 to 34 letters and digits; white space is removed |
-| `bic`, `accountName` | optional | text |
+| `iban` | required for `30`, `42` and `58`, and whenever `bic` or `accountName` is given | 5 to 34 letters and digits; white space is removed |
+| `bic`, `accountName` | optional | identifier |
+
+An account is named by its IBAN. A `bic` or an `accountName` without an `iban`, or one of
+the means `30`, `42`, `58` without it, gives `einvoice.missing`. The account is written to
+the XML only when there is an IBAN. The means `10`, `48` and `57` need no account:
+`{"means": "10"}` is a complete payment.
 
 `lines` (required, 1 to 1000 entries):
 
@@ -589,19 +596,32 @@ alone and reach the template unchanged (the example uses `lines[].unitName`).
 |---|---|---|
 | `name` | required | text |
 | `quantity` | required | number; may be negative (a returned item) |
-| `unit` | required | unit code of UN/ECE Recommendation 20: one to three capital letters or digits, for example `C62`, `H87`, `HUR`, `DAY`, `LS` |
+| `unit` | required | unit code of UN/ECE Recommendations 20 and 21, checked against the code list (BR-CL-23), for example `C62`, `H87`, `HUR`, `DAY`, `LS` |
 | `unitPrice` | required | net price, number, not negative |
-| `vatRate` | required | percent, 0 to 100; above 0 for `S`, exactly 0 for `Z`, `E`, `AE`, `G` |
-| `vatCategory` | optional, default `S` | `S` standard rate, `Z` zero rate, `E` exempt, `AE` reverse charge, `G` export outside the EU |
-| `id` | optional, default the position from 1 | text |
-| `description`, `sellerId` | optional | text |
+| `vatRate` | required | percent, 0 to 100; above 0 for `S`, exactly 0 for `Z`, `E`, `AE`, `G`, `O` |
+| `vatCategory` | optional, default `S` | `S` standard rate, `Z` zero rate, `E` exempt, `AE` reverse charge, `G` export outside the EU, `O` not subject to VAT |
+| `id` | optional, default the position from 1 | identifier |
+| `sellerId` | optional | identifier |
+| `description` | optional | text |
 
-The VAT categories `K` (intra-community supply) and `O` (not subject to VAT) are refused
-for now. `K` needs a delivery address and `O` excludes every other category; the engine
-writes neither.
+The VAT category `K` (intra-community supply) is refused for now: it needs a delivery
+address, which the engine does not write.
+
+Category `O` (not subject to VAT) follows the rules BR-O:
+
+- It stands alone. An invoice with `O` has no line of another category.
+- `invoice.exemptionReasons.O` is required.
+- `vatRate` is 0 in the data. The XML carries no rate for `O`.
+- The VAT identifiers of seller and buyer are left out of the XML, even if the data give
+  them.
+- The seller is therefore named by `id` or `registration`; one of them is required.
 
 Texts are trimmed, at most 1000 characters long and may hold no control characters except
-line feeds, and no character XML forbids. A blank text counts as absent: a required field
+line feeds, and no character XML forbids. An identifier is a text on one line of at most
+200 characters. The identifiers are `invoice.number`, `invoice.buyerReference`,
+`invoice.orderReference`, `seller.id`, `seller.taxNumber`, `seller.registration`,
+`buyer.number`, `payment.bic`, `payment.accountName`, `lines[].id` and
+`lines[].sellerId`. A blank text counts as absent: a required field
 that is blank gives `einvoice.missing`. A JSON number is accepted for a text field and is
 written as its text.
 
@@ -609,8 +629,17 @@ A number may be given as a JSON number or as a text. It is a decimal number with
 6 decimals and an absolute value of at most 10^12; exponent notation is refused. A line
 total beyond that bound is refused too.
 
-The unit code is checked for its form only, not against the code list; the same holds for
-country and currency codes.
+A JSON number with more than 15 significant digits is refused. JSON numbers arrive as
+binary floating point, and beyond 15 digits the decimal the sender meant may already be
+lost. Send such amounts as text: `"unitPrice": "1234567890.123456"`.
+
+The invoice totals are bounded more tightly: net and gross may not exceed 10^11. The
+picture shows the totals as numbers of the template, which are binary floating point;
+below that bound their cents are exact.
+
+Currency, country and unit codes are checked against the code lists of the EN 16931
+validation artefacts for CII, release 1.3.17 (`src/einvoice_codes.rs`). A code that is not
+on its list is `einvoice.bad_data`.
 
 ### What the engine computes
 
@@ -653,14 +682,38 @@ Beyond the form of the data, these rules of EN 16931 are checked. A breach is
 | BR-S-02, BR-Z-02, BR-E-02 | With category `S`, `Z` or `E` the seller has `vatId` or `taxNumber` |
 | BR-AE-02 | With `AE` the seller has `vatId` or `taxNumber` and the buyer has `vatId` |
 | BR-G-02 | With `G` the seller has `vatId` |
-| BR-E-10, BR-AE-10, BR-G-10 | With `E`, `AE` or `G`, `invoice.exemptionReasons` gives the reason for that category |
-| BR-CO-26 | The seller has `vatId` or `registration` |
+| BR-E-10, BR-AE-10, BR-G-10, BR-O-10 | With `E`, `AE`, `G` or `O`, `invoice.exemptionReasons` gives the reason for that category |
+| BR-O-11 to BR-O-14 | Category `O` is not combined with another category in one invoice |
+| BR-O-02, BR-O-05 | With `O`, the XML carries no VAT identifier of seller or buyer and no rate |
+| BR-CO-26 | The seller has `id`, `registration` or `vatId`; with category `O`, `id` or `registration` |
+| BR-50 | An account is named by its IBAN: see `payment` |
+| BR-CL-03, BR-CL-14, BR-CL-23 | Currency, country and unit codes are on their code lists |
 | BR-CO-25 | An amount due above 0 needs `dueDate` or `paymentTerms` |
 
 Also refused: an invoice whose total or VAT is negative. Write a credit note (type `381`)
 with positive amounts instead. A single line with a negative quantity is fine.
 
 The engine does not check every rule of EN 16931. Use the validators below for that.
+
+### Limits
+
+Not supported, and not written to the XML:
+
+- allowances and charges on document level (BG-20, BG-21);
+- allowances and charges on line level (BG-27, BG-28);
+- a prepaid amount (BT-113): the amount due always equals the gross amount;
+- a cash discount as structured data: it can only be stated as text in `paymentTerms`;
+- the reference to a preceding invoice (BG-3), also for the types `381` and `384`;
+- a price base quantity: `unitPrice` is the price of one unit;
+- a payee different from the seller;
+- a delivery address. This is why category `K` is refused.
+
+Bounds: at most 1000 lines, line amounts up to 10^12, totals up to 10^11, texts of 1000
+characters, identifiers of 200.
+
+The post-processing of the PDF depends on the layout Typst writes. The crate therefore
+pins `typst`, `typst-layout` and `typst-pdf` to exactly 0.15.1 in `Cargo.toml`. With
+another layout the result would be `einvoice.pdf_layout`, not a damaged file.
 
 ### Templates
 
@@ -672,7 +725,9 @@ The template shows the invoice from `data`, including the computed `lines[i].tot
 - A template may not call `pdf.attach`, with or without an e-invoice. A document with any
   other attachment than the engine's own is refused with `template.attachment`. The rule
   holds in `render`, `render_text` and `count_images`.
-- The asset name `factur-x.xml` is reserved, in any case (`template.bad_asset`).
+- The asset name `factur-x.xml` is reserved, in any case (`template.bad_asset`). With an
+  e-invoice the template can read the engine's file `/factur-x.xml`, but it cannot
+  replace it.
 
 After the export the engine adds the Factur-X schema and values to the XMP metadata of
 the PDF and checks the structure of the result.
@@ -728,18 +783,21 @@ python3 tools/einvoice-check/check.py --xsd-root <dir with the schema folders> \
 The script prints each finding and ends with status 0 when every file passes. Schematron
 findings flagged as warnings do not fail a file.
 
-The test `external_validation` runs such a command over generated invoices when the
-environment variable `I3CM_EINVOICE_CHECK` holds it; the files are appended as arguments.
-Without the variable the test passes without validating anything.
+The test `external_validation` runs such a command over generated invoices. It is marked
+`#[ignore]`, so a normal `cargo test` skips it. Run it on request, with the command in the
+environment variable `I3CM_EINVOICE_CHECK`; the files are appended as arguments. Without
+the variable the test fails.
 
 ```sh
 I3CM_EINVOICE_CHECK="python3 tools/einvoice-check/check.py --xsd-root <dir> --xslt <xslt>" \
-  cargo test --test einvoice external_validation
+  cargo test --test einvoice -- --ignored
 ```
 
-It covers six cases, each in both profiles: the example; reverse charge (`AE`); a credit
-note (`381`); parties with a country only; a line with a negative quantity; and a rounding
-case with one line and payment means `30`.
+It covers nine cases, each in both profiles: the example; reverse charge (`AE`); a credit
+note (`381`); parties with a country only; a line with a negative quantity; cash payment
+(means `10`, no account); a seller named by `id` without `vatId` and `registration`; an
+invoice not subject to VAT (`O`); and a rounding case with one line and payment means
+`30`.
 
 What is not validated: **PDF/A-3 conformance.** No PDF/A validator was run on the result,
 neither veraPDF nor Mustang. `check_pdf` checks only the structure of the PDF:
@@ -1098,9 +1156,9 @@ one input; `template=…` is the template.
   outside itself. SVG pictures, macros, OLE objects and other binary embeddings are refused
   (`docx.bad_archive`), and so are linked pictures and fields that include files
   (`docx.external_link`). Hyperlinks are allowed.
-- E-invoices: profiles EN16931 and BASIC only, VAT categories `K` and `O` not yet, no
-  XRechnung syntax, no sending. The PDF/A-3 conformance of the result was not validated
-  with a PDF/A validator.
+- E-invoices: profiles EN16931 and BASIC only, VAT category `K` not yet, no allowances,
+  charges or prepaid amounts (see [Limits](#limits)), no XRechnung syntax, no sending.
+  The PDF/A-3 conformance of the result was not validated with a PDF/A validator.
 - No `{%tc %}` (table columns) or `{%r %}` (runs) tags as in docxtpl, and no Jinja
   comments (`{# … #}`).
 - Tags work only in document text. A tag in an attribute, for example a hyperlink target

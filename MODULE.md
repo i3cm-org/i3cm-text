@@ -445,6 +445,9 @@ The form, the computed fields (`lines[].total`, `totals`) and the rules are desc
   of the module that owns the invoices builds it.
 - The amounts are computed by the worker, not taken from the data. Amounts the data give
   must agree with the computed ones.
+- The data pass through JSON. A JSON number with more than 15 significant digits is
+  refused by the worker; an operation that delivers large or long amounts sends them as
+  text.
 - The module does not check the data against the invoice form at the request. Data that
   do not fit fail at the drone, with an error id `einvoice.…` reported through `fail`.
 - The invoice number is at `invoice.number`. A `titlePattern` reaches it with a path, for
