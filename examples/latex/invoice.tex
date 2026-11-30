@@ -1,0 +1,69 @@
+% Invoice. Data: examples/data/invoice.json. Amounts come from the data; the template only
+% formats them.
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[ngerman]{babel}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{lastpage}
+\usepackage[left=25mm,right=20mm,top=25mm,bottom=32mm]{geometry}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\scriptsize \VAR{sender.name}\\ \VAR{sender.street}\\ \VAR{sender.city}}
+\fancyfoot[C]{\scriptsize USt-IdNr. \VAR{sender.vat_id}\\ \VAR{sender.register}}
+\fancyfoot[R]{\scriptsize IBAN \VAR{sender.iban}\\ BIC \VAR{sender.bic}\\ Seite \thepage{} von \pageref{LastPage}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+
+\begin{document}
+\begin{minipage}[t]{0.6\textwidth}
+\vspace*{12mm}
+{\scriptsize \VAR{sender.name} · \VAR{sender.street} · \VAR{sender.city}}\\[1mm]
+\VAR{customer.company}\\
+\VAR{customer.name}\\
+\VAR{customer.street}\\
+\VAR{customer.city}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.35\textwidth}\raggedleft
+\VAR{image("logo.png", width_mm=45)}
+\end{minipage}
+
+\vspace{10mm}
+{\Large\bfseries Rechnung \VAR{invoice.number}}\hfill
+\begin{tabular}[b]{@{}lr@{}}
+Rechnungsdatum & \VAR{invoice.date | date} \\
+Kundennummer & \VAR{customer.number} \\
+Leistungszeitraum & \VAR{invoice.service_period} \\
+\end{tabular}
+
+\vspace{6mm}
+\begin{tabularx}{\textwidth}{@{}rXrlrr@{}}
+\toprule
+\textbf{Pos.} & \textbf{Leistung} & \textbf{Menge} & \textbf{Einheit} & \textbf{Einzelpreis} & \textbf{Betrag} \\
+\midrule
+\BLOCK{ for it in items }
+\VAR{it.pos} & \VAR{it.text} & \VAR{it.quantity | number(0)} & \VAR{it.unit} & \VAR{it.unit_price | money(invoice.currency)} & \VAR{it.total | money(invoice.currency)} \\
+\BLOCK{ endfor }
+\bottomrule
+\end{tabularx}
+
+\hfill\begin{tabular}{@{}lr@{}}
+Nettobetrag & \VAR{net | money(invoice.currency)} \\
+\BLOCK{ for t in taxes }
+zzgl. \VAR{t.rate}\,\% USt.\ auf \VAR{t.base | money(invoice.currency)} & \VAR{t.amount | money(invoice.currency)} \\
+\BLOCK{ endfor }
+\midrule
+\textbf{Rechnungsbetrag} & \textbf{\VAR{gross | money(invoice.currency)}} \\
+\end{tabular}
+
+Zahlbar bis \VAR{invoice.due_date | date} ohne Abzug.
+\BLOCK{ if discount is defined and discount }
+Bei Zahlung bis \VAR{discount.until | date} gewähren wir \VAR{discount.percent}\,\% Skonto (\VAR{discount.amount | money(invoice.currency)}).
+\BLOCK{ endif }
+
+\BLOCK{ if note is defined }\VAR{note}\BLOCK{ endif }
+\end{document}

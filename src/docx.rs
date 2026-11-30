@@ -660,35 +660,9 @@ xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>"
     )
 }
 
-fn make_env(
-    d: &'static Dialect,
-    options: &Options,
-    assets: Arc<Assets>,
-    images: Arc<Mutex<ImageState>>,
-) -> Environment<'static> {
-    let mut env = Environment::new();
-    env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
-    env.set_fuel(Some(options.limits.jinja_fuel));
-    env.set_recursion_limit(64);
-    // Values are always escaped for XML; these filters would only escape twice or promise
-    // raw output that never comes.
-    for f in ["safe", "escape", "e"] {
-        env.remove_filter(f);
-    }
-    env.set_formatter(move |out, _state, value| {
-        // Only image() markup passes unescaped; strings marked safe by `|safe` or other
-        // builtins are escaped like any value.
-        if let Some(m) = value.downcast_object_ref::<ImageMarkup>() {
-            return out.write_str(&m.0).map_err(minijinja::Error::from);
-        }
-        if value.is_none() {
-            return Ok(());
-        }
-        let mut s = String::new();
-        write_value(d, &mut s, &value.to_string());
-        out.write_str(&s).map_err(minijinja::Error::from)
-    });
-
+/// The formatting filters every text engine shares: `money`, `number` and `date`, with the
+/// rules of [`crate::format`] and the locale of the options.
+pub(crate) fn add_format_filters(env: &mut Environment<'static>, options: &Options) {
     let loc = Locale::parse(&options.locale);
     env.add_filter(
         "money",
@@ -726,6 +700,38 @@ fn make_env(
             })
         },
     );
+}
+
+fn make_env(
+    d: &'static Dialect,
+    options: &Options,
+    assets: Arc<Assets>,
+    images: Arc<Mutex<ImageState>>,
+) -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::SemiStrict);
+    env.set_fuel(Some(options.limits.jinja_fuel));
+    env.set_recursion_limit(64);
+    // Values are always escaped for XML; these filters would only escape twice or promise
+    // raw output that never comes.
+    for f in ["safe", "escape", "e"] {
+        env.remove_filter(f);
+    }
+    env.set_formatter(move |out, _state, value| {
+        // Only image() markup passes unescaped; strings marked safe by `|safe` or other
+        // builtins are escaped like any value.
+        if let Some(m) = value.downcast_object_ref::<ImageMarkup>() {
+            return out.write_str(&m.0).map_err(minijinja::Error::from);
+        }
+        if value.is_none() {
+            return Ok(());
+        }
+        let mut s = String::new();
+        write_value(d, &mut s, &value.to_string());
+        out.write_str(&s).map_err(minijinja::Error::from)
+    });
+
+    add_format_filters(&mut env, options);
     env.add_function(
         "image",
         move |name: String, kwargs: Kwargs| -> std::result::Result<Value, minijinja::Error> {
@@ -1034,9 +1040,9 @@ fn check_part_count(d: &Dialect, entries: &[(String, Vec<u8>)]) -> Result<()> {
 }
 
 /// Collects the engine's output and stops it at `cap` bytes.
-struct CappedWriter {
-    buf: Vec<u8>,
-    cap: usize,
+pub(crate) struct CappedWriter {
+    pub(crate) buf: Vec<u8>,
+    pub(crate) cap: usize,
 }
 
 impl Write for CappedWriter {
@@ -1590,7 +1596,7 @@ fn add_content_types(types: &[u8], exts: &[&str]) -> Result<Vec<u8>> {
 /// The context the template sees: the keys of the data object at the top level, plus
 /// `data` (the whole data), `today` and `locale` from the options. These three names win
 /// over keys of the same name in the data; such keys stay readable as `data.today` and so on.
-fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
+pub(crate) fn context(data: &serde_json::Value, options: &Options) -> serde_json::Value {
     let mut map = match data {
         serde_json::Value::Object(m) => m.clone(),
         _ => serde_json::Map::new(),
