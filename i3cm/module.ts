@@ -66,6 +66,8 @@ export const filters: Record<string, FilterDef> = {
   openJobs: { type: "tpl:Job", where: "state = 'open' and worker = 'templates'" },
   /** The work list of drones running `templates-office` (DOCX to PDF with LibreOffice). */
   openOfficeJobs: { type: "tpl:Job", where: "state = 'open' and worker = 'templates-office'" },
+  /** The work list of drones running `templates-latex` (LaTeX to PDF with pdfLaTeX). */
+  openLatexJobs: { type: "tpl:Job", where: "state = 'open' and worker = 'templates-latex'" },
   failedJobs: { type: "tpl:Job", where: "state = 'failed'" },
   activeTemplates: { type: "tpl:Template", where: "status = 'active'" },
 };

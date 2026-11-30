@@ -47,6 +47,8 @@ pub const TEXT_ERROR: &str = "tpl:error";
 pub const WORKER: &str = "templates";
 /// The worker that converts DOCX to PDF with LibreOffice (a tool, so only in a drone).
 pub const WORKER_OFFICE: &str = "templates-office";
+/// The worker that typesets LaTeX templates with pdfLaTeX (through a runner).
+pub const WORKER_LATEX: &str = "templates-latex";
 /// Most objects one job concerns, and most jobs one `startRun` call opens.
 pub const MAX_OBJECTS: usize = 50;
 /// Largest data of one job, as JSON.

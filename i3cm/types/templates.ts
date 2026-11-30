@@ -4,7 +4,8 @@ import { Document } from "@i3cm/dms";
 
 /**
  * A document template. Its content is the template file: a Typst source (`engine` typst, output
- * PDF) or a Word document with tags (`engine` docx, output DOCX or PDF). Each save is a version;
+ * PDF), a Word or OpenDocument text with tags (`engine` docx or odt, output itself or PDF), or a
+ * LaTeX source (`engine` latex, output PDF). All formats are offered alike. Each save is a version;
  * a job records the template's state (`templateHash`) and is made only from that state.
  * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
  * - `forType`: offered on objects of this type;
@@ -17,7 +18,7 @@ import { Document } from "@i3cm/dms";
 export class Template {
   @indexed name!: string;
   @indexed kind!: Enum<"letter" | "invoice" | "dunning" | "minutes" | "report" | "other">;
-  engine!: Enum<"typst" | "docx" | "odt">;
+  engine!: Enum<"typst" | "docx" | "odt" | "latex">;
   output!: Enum<"pdf" | "docx" | "odt">;
   /**
    * DOCX or ODT to PDF: `office` (default) converts with LibreOffice in a drone (worker
@@ -37,6 +38,13 @@ export class Template {
   @indexed forType?: string;
   titlePattern?: string;
   @indexed status!: Enum<"draft" | "active" | "retired">;
+  /**
+   * What the template is for, set by the module that brings it (`accounting:invoice`): a
+   * module finds its base template by it when it is activated or upgraded and creates the
+   * template only if none with this purpose exists in the room. One template per purpose
+   * and room by convention; the kernel does not enforce it.
+   */
+  @indexed purpose?: string;
 }
 
 /** A file a template uses (logo, font, Typst include, image), by the name the template uses. Part of the template. */

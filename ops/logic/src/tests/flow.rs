@@ -667,6 +667,7 @@ fn the_worker_is_chosen_at_request() {
         s.ops()[0]["types"]["tpl:Job"]["worker"].clone()
     };
     assert_eq!(worker_of(json!({})), "templates");
+    assert_eq!(worker_of(json!({ "engine": "latex" })), "templates-latex");
     assert_eq!(
         worker_of(json!({ "engine": "docx", "output": "docx" })),
         "templates"
@@ -1058,4 +1059,37 @@ fn the_e_invoice_profile_reaches_the_worker_and_the_hash() {
     let d = with_hash(drone().with("T", t));
     let a = job_input(&d, &json!({ "id": "J" })).unwrap();
     assert_eq!(a["task"]["eInvoice"], "factur-x-basic");
+}
+
+#[test]
+fn latex_templates_go_to_their_worker() {
+    let req = |attrs: &[(&str, &str)]| {
+        let mut t = template("active", None);
+        for (k, v) in attrs {
+            t["parts"][0]["attributes"][*k] = json!(v);
+        }
+        request(
+            &caller().with("T", t),
+            &system(),
+            &json!({ "template": "T", "object": "I" }),
+            NOW,
+        )
+    };
+    for std in ["", "a-2b", "a-3b"] {
+        assert!(
+            req(&[("engine", "latex"), ("pdfStandard", std)]).is_ok(),
+            "{std}"
+        );
+    }
+    for bad in [
+        vec![("engine", "latex"), ("output", "docx")],
+        vec![("engine", "latex"), ("pdfStandard", "ua-1")],
+        vec![("engine", "latex"), ("eInvoice", "factur-x-en16931")],
+    ] {
+        assert_eq!(
+            err_id(&req(&bad).unwrap_err()),
+            "tpl.bad_template",
+            "{bad:?}"
+        );
+    }
 }

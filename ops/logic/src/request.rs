@@ -136,7 +136,12 @@ pub(crate) fn usable_template(
     let output = attr(&view, TEMPLATE, "output").unwrap_or("pdf");
     if !matches!(
         (engine, output),
-        ("typst", "pdf") | ("docx", "docx") | ("docx", "pdf") | ("odt", "odt") | ("odt", "pdf")
+        ("typst", "pdf")
+            | ("docx", "docx")
+            | ("docx", "pdf")
+            | ("odt", "odt")
+            | ("odt", "pdf")
+            | ("latex", "pdf")
     ) || (engine == "odt"
         && output == "pdf"
         && attr(&view, TEMPLATE, "pdfRoute") == Some("worker"))
@@ -144,18 +149,23 @@ pub(crate) fn usable_template(
         return Err(error(
             "tpl.bad_template",
             "the template's engine cannot write its output",
-            json!({ "engine": engine, "output": output, "hint": "typst writes pdf; docx and odt write themselves or pdf (odt to pdf only through office)" }),
+            json!({ "engine": engine, "output": output, "hint": "typst and latex write pdf; docx and odt write themselves or pdf (odt to pdf only through office)" }),
         ));
     }
     let route = attr(&view, TEMPLATE, "pdfRoute").unwrap_or("office");
-    let worker = if engine != "typst" && output == "pdf" && route != "worker" {
+    let worker = if engine == "latex" {
+        crate::WORKER_LATEX
+    } else if engine != "typst" && output == "pdf" && route != "worker" {
         crate::WORKER_OFFICE
     } else {
         crate::WORKER
     };
     // a PDF standard the worker cannot write would fail every job later at the drone
     let standard = attr(&view, TEMPLATE, "pdfStandard").unwrap_or("");
-    let standards: &[&str] = if worker == crate::WORKER_OFFICE {
+    let standards: &[&str] = if worker == crate::WORKER_LATEX {
+        // \DocumentMetadata in the LaTeX worker
+        &["", "a-2b", "a-3b"]
+    } else if worker == crate::WORKER_OFFICE {
         &["", "a-1b", "a-2b", "a-3b"]
     } else if engine == "docx" && output == "pdf" {
         // the built-in DOCX converter of the worker `templates` writes PDF/A-2b only
@@ -169,7 +179,7 @@ pub(crate) fn usable_template(
         return Err(error(
             "tpl.bad_template",
             "the template's PDF standard cannot be written on its route",
-            json!({ "pdfStandard": standard, "hint": "LibreOffice writes a-1b, a-2b, a-3b; Typst also a-2u, a-2a, a-3u, a-3a, a-4, ua-1" }),
+            json!({ "pdfStandard": standard, "hint": "LibreOffice writes a-1b, a-2b, a-3b; LaTeX a-2b, a-3b; Typst also a-1b, a-2u, a-2a, a-3u, a-3a, a-4, ua-1" }),
         ));
     }
     let e_invoice = attr(&view, TEMPLATE, "eInvoice").unwrap_or("").trim();
