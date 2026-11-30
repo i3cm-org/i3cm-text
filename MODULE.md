@@ -15,6 +15,7 @@ Contents:
 - [Filters and aspects](#filters-and-aspects)
 - [The data of a document](#the-data-of-a-document)
 - [Operations for people](#operations-for-people)
+- [Base templates of other modules](#base-templates-of-other-modules)
 - [The drone job contract](#the-drone-job-contract)
 - [Errors](#errors)
 - [Limits](#limits)
@@ -30,7 +31,8 @@ Contents:
    holds the data, a hash of the template's state and the name of the worker that will
    render it.
 3. A drone takes open jobs by lock: from the filter `@tpl:openJobs` if it runs the worker
-   `templates`, from `@tpl:openOfficeJobs` if it runs the worker `templates-office`. It
+   `templates`, from `@tpl:openOfficeJobs` if it runs the worker `templates-office`, from
+   `@tpl:openLatexJobs` if it runs the worker `templates-latex`. It
    asks `tpl:jobInput` for the worker's task and inputs and runs the worker.
 4. The drone hands the file to `tpl:store`. The operation files it as a `dms:Document`
    that concerns the job's objects, attaches `tpl:Generated` and closes the job. A worker
@@ -56,8 +58,8 @@ The module does not render. Every document goes through a drone.
 The module is called `tpl`. It requires the modules `base` and `dms`. It has one room,
 `tpl`. Templates, assets, jobs, runs and the settings live there.
 
-The two workers are in `worker/` (`templates`) and `worker-office/` (`templates-office`).
-They are described in [README.md](README.md).
+The three workers are in `worker/` (`templates`), `worker-office/` (`templates-office`)
+and `worker-latex/` (`templates-latex`). They are described in [README.md](README.md).
 
 ## Types
 
@@ -73,7 +75,7 @@ with tags (`engine` `odt`).
 |---|---|---|
 | `name` | string, indexed | Name of the template |
 | `kind` | `letter`, `invoice`, `dunning`, `minutes`, `report`, `other`; indexed | Kind of document |
-| `engine` | `typst`, `docx`, `odt` | The engine that fills the template |
+| `engine` | `typst`, `docx`, `odt`, `latex` | The engine that fills the template. All formats are offered alike |
 | `output` | `pdf`, `docx`, `odt` | Format of the result |
 | `pdfRoute` | `office`, `worker`; optional | Only for `output` `pdf` from `docx` or `odt`: `office` (the default) converts with LibreOffice in the worker `templates-office`; `worker` uses the built-in converter of the worker `templates`, which exists for `docx` only and only in a worker build with the feature `docx-pdf` |
 | `eInvoice` | `factur-x-en16931`, `factur-x-basic`; optional | Embeds an electronic invoice (EN 16931, CII) in the PDF as Factur-X / ZUGFeRD, in this profile. Only with `engine` `typst` and `output` `pdf`; the PDF is PDF/A-3b. See [E-invoices](#e-invoices) |
@@ -82,6 +84,7 @@ with tags (`engine` `odt`).
 | `dataRule` | string, optional | JSON: how the data are read, see [The data of a document](#the-data-of-a-document) |
 | `forType` | string, optional, indexed | The template is made for objects of this type; `request` and `startRun` refuse others. Empty means any type |
 | `titlePattern` | string, optional | Title and file name of generated documents; `{field}` or `{a.b.c}` takes a value from the data, see [The title pattern](#the-title-pattern) |
+| `purpose` | string, optional, indexed | What the template is for, set by the module that brings it, for example `accounting:invoice`. One template per purpose and room by convention; the kernel does not enforce it. See [Base templates of other modules](#base-templates-of-other-modules) |
 | `status` | `draft`, `active`, `retired`; indexed | A template that is not `active` can be used only by someone who may write it |
 
 Texts:
@@ -91,8 +94,8 @@ Texts:
 
 Reference ends on a template: `assets`, `jobs`, `runs`, `generated`.
 
-Possible combinations of `engine` and `output` are `typst` with `pdf`, `docx` with `docx`
-or `pdf`, and `odt` with `odt` or `pdf`. ODT to PDF goes only through LibreOffice: `odt`
+Possible combinations of `engine` and `output` are `typst` with `pdf`, `latex` with `pdf`,
+`docx` with `docx` or `pdf`, and `odt` with `odt` or `pdf`. ODT to PDF goes only through LibreOffice: `odt`
 with `pdf` and `pdfRoute` `worker` is not possible. `request` and `startRun` refuse
 anything else with `tpl.bad_template`.
 
@@ -114,7 +117,7 @@ One document to make.
 | Attribute | Type | Meaning |
 |---|---|---|
 | `state` | `open`, `done`, `failed`; indexed | State of the job |
-| `worker` | string, indexed | The worker that renders the job, chosen at the request: `templates` or `templates-office` |
+| `worker` | string, indexed | The worker that renders the job, chosen at the request: `templates`, `templates-office` or `templates-latex` |
 | `requestedAt` | date and time | When the job was opened |
 | `documentDate` | date | Date of the document: the parameter `documentDate` of the request, else the UTC day of the request |
 | `templateHash` | string | Hash of the template's state when the job was opened, see [The template hash](#the-template-hash) |
@@ -261,12 +264,15 @@ Named filters:
 |---|---|---|
 | `@tpl:openJobs` | `tpl:Job` | `state = 'open' and worker = 'templates'` |
 | `@tpl:openOfficeJobs` | `tpl:Job` | `state = 'open' and worker = 'templates-office'` |
+| `@tpl:openLatexJobs` | `tpl:Job` | `state = 'open' and worker = 'templates-latex'` |
 | `@tpl:failedJobs` | `tpl:Job` | `state = 'failed'` |
 | `@tpl:activeTemplates` | `tpl:Template` | `status = 'active'` |
 
 `@tpl:openJobs` is the work list of drones that run the worker `templates` (Typst, and
 DOCX or ODT without LibreOffice). `@tpl:openOfficeJobs` is the work list of drones that run
-`templates-office` (DOCX or ODT to PDF with LibreOffice). A job is in exactly one of them.
+`templates-office` (DOCX or ODT to PDF with LibreOffice). `@tpl:openLatexJobs` is the work
+list of drones that run `templates-latex` (LaTeX to PDF with pdfLaTeX). A job is in exactly
+one of them.
 
 Aspects:
 
@@ -496,8 +502,8 @@ caller's identity before anything is written:
 7. Every asset of the template can be read and has a name that is set, unique among the
    assets and not `template`. Otherwise `tpl.bad_asset`. This is checked here so that a
    drone never takes a job it cannot run.
-8. The template's `engine` can write its `output`: `typst` writes `pdf`, `docx` writes
-   `docx` or `pdf`, `odt` writes `odt` or `pdf`, and `odt` to `pdf` not with `pdfRoute`
+8. The template's `engine` can write its `output`: `typst` and `latex` write `pdf`, `docx`
+   writes `docx` or `pdf`, `odt` writes `odt` or `pdf`, and `odt` to `pdf` not with `pdfRoute`
    `worker`. Otherwise `tpl.bad_template`.
 9. The template's `pdfStandard`, if set, can be written on its route. Otherwise
    `tpl.bad_template`. A standard the worker cannot write would otherwise fail every job
@@ -506,6 +512,7 @@ caller's identity before anything is written:
    | Route | Allowed `pdfStandard` |
    |---|---|
    | Worker `templates-office` (LibreOffice) | none, `a-1b`, `a-2b`, `a-3b` |
+   | Worker `templates-latex` (pdfLaTeX) | none, `a-2b`, `a-3b` |
    | Worker `templates`, `docx` to `pdf` (`pdfRoute` `worker`) | none, `a-2b` |
    | Worker `templates`, every other job | none, `a-1b`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `ua-1` |
 
@@ -522,9 +529,10 @@ caller's identity before anything is written:
 14. The caller may create a `dms:Document` in the room of the first object. Otherwise
     `tpl.no_target_rights`.
 
-Both operations also choose the job's worker here. A template with `engine` `docx` or
-`odt` and `output` `pdf` gets `templates-office`, unless its `pdfRoute` is `worker`. Every
-other template gets `templates`.
+Both operations also choose the job's worker here. A template with `engine` `latex` gets
+`templates-latex`. A template with `engine` `docx` or `odt` and `output` `pdf` gets
+`templates-office`, unless its `pdfRoute` is `worker`. Every other template gets
+`templates`.
 
 | `engine` | `output` | `pdfRoute` | Worker |
 |---|---|---|---|
@@ -535,6 +543,7 @@ other template gets `templates`.
 | `odt` | `odt` | any | `templates` |
 | `odt` | `pdf` | not set or `office` | `templates-office` |
 | `odt` | `pdf` | `worker` | refused: `tpl.bad_template` |
+| `latex` | `pdf` | any | `templates-latex` |
 
 `docx` to `pdf` with `pdfRoute` `worker` needs a worker `templates` built with the feature
 `docx-pdf`. The default build does not have it. The request cannot know the drone's build
@@ -673,6 +682,35 @@ run), `tpl.run_cursor`, `tpl.template_inactive`, `tpl.no_content`, `tpl.bad_data
 `tpl.order_result`. Errors of the kernel, for example of the query, and of the data
 operation are passed on.
 
+## Base templates of other modules
+
+A module that needs documents, for example invoices, can bring its base templates along.
+The attribute `purpose` is how it finds them again.
+
+`purpose` says what a template is for, in the form `<ns>:<purpose>`, for example
+`accounting:invoice`. The module that brings the template sets it. The attribute is
+indexed. By convention there is one template per purpose and room; the kernel does not
+enforce this.
+
+What the module does when it is activated or upgraded:
+
+1. Query `tpl:Template` in its room with `purpose = '<ns:purpose>'`.
+2. If one exists, do nothing. Never overwrite it: an author may have changed it.
+3. If none exists, create the template in one order: the `tpl:Template` object with its
+   attributes (`name`, `kind`, `engine`, `output`, `purpose`, `status` and the rest), its
+   content (the template file), one `tpl:Asset` per file the template uses, each with its
+   content and linked to the template.
+
+The step is idempotent: running it again changes nothing. An upgrade of the module
+therefore never replaces a template a tenant has adapted.
+
+Recommendation: to bring a new version of a base template, use a new purpose or leave the
+change to an author.
+
+The module then asks for documents with `tpl:request`, naming the template it found by
+its purpose. All formats are offered alike: a base template may be Typst, DOCX, ODT or
+LaTeX.
+
 ## The drone job contract
 
 This section is what a drone must implement to render jobs of this module.
@@ -686,7 +724,8 @@ go through `store` and `fail`. It never attaches a `tpl:Attempt` (see
 ### The loop
 
 1. List the filter for the worker the drone runs (type `tpl:Job`): `@tpl:openJobs` for
-   `templates`, `@tpl:openOfficeJobs` for `templates-office`.
+   `templates`, `@tpl:openOfficeJobs` for `templates-office`, `@tpl:openLatexJobs` for
+   `templates-latex`.
 2. Lock a job. The lock is the kernel's; it keeps two drones from working on the same job.
 3. Call `tpl:jobInput` with `{"id": <job>}`.
 4. Run the worker named in `worker` with `task` and the inputs. For each input, read the
@@ -753,11 +792,11 @@ Answer:
 }
 ```
 
-- `worker`: the job's `worker`, `templates` or `templates-office`. Both are in this
-  repository, in `worker/` and `worker-office/`. A drone runs a job only with the worker
+- `worker`: the job's `worker`: `templates`, `templates-office` or `templates-latex`. All
+  three are in this repository, in `worker/`, `worker-office/` and `worker-latex/`. A drone runs a job only with the worker
   named here.
 - `task`: the worker's task, to be passed on unchanged. See
-  [Task](README.md#task) in the README. Both workers take the same task.
+  [Task](README.md#task) in the README. All workers take the same task.
 
   | Field | Source | If absent |
   |---|---|---|
@@ -1079,7 +1118,8 @@ cargo test -p tpl-logic
 
 Beyond these tests, the module was tested end to end against a running kernel with a
 drone in job mode: a Typst template to PDF, a DOCX template, and a DOCX template to PDF
-with the worker `templates-office` and LibreOffice. The ODT paths are covered by the
+with the worker `templates-office` and LibreOffice, and a LaTeX template to PDF with the
+worker `templates-latex` and TeX Live. The ODT paths are covered by the
 native tests of the library and of the operations.
 
 ## Known limitations
@@ -1096,6 +1136,10 @@ native tests of the library and of the operations.
   and the tenant's allow-list.
 - A result larger than 16 MiB cannot be stored (`tpl.result_too_large`).
 - ODT to PDF needs the worker `templates-office`. There is no built-in converter for ODT.
+- LaTeX templates write PDF only, with no standard, `a-2b` or `a-3b`, and never with an
+  e-invoice. A LaTeX template can read the files its process can read in the tool
+  container; see [SECURITY.md](SECURITY.md) for what the deployment must do.
+- `purpose` is a convention. Nothing stops two templates with the same purpose in a room.
 - DOCX to PDF with `pdfRoute` `worker` works only with a worker `templates` built with the
   feature `docx-pdf`. The request does not check this; with the default build the jobs
   fail at the drone with `worker.bad_task`.

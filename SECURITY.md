@@ -274,6 +274,59 @@ against a fake tool host; no test in this repository runs LibreOffice.
   only `docx` or `odt` to `pdf` is accepted, `pdfStandard` only `a-1b`, `a-2b`, `a-3b` or none, and
   the output name is made plain. Test: `tasks_are_checked`.
 
+## LaTeX engine and worker `templates-latex`
+
+Enforced in `src/latex.rs` and `worker-latex/src/lib.rs`. Tests are in `tests/latex.rs`
+and `worker-latex/tests/latex.rs`; the worker tests run natively against a fake tool host.
+
+A LaTeX template is a program. TeX is a full programming language, and the engine does
+not read or restrict the LaTeX of a template. What is protected is listed here; what is
+not follows below.
+
+| Protection | Where enforced | Test |
+|---|---|---|
+| Values are escaped. Every printed value is written through `latex::escape`: each character with a meaning in LaTeX becomes a command that prints it, the value starts with `{}` so that it cannot become an argument of the command before it, and invisible and control characters are dropped. Data cannot become LaTeX commands. | `escape`, formatter in `make_env` | `values_never_become_commands`, `escaping_of_the_review` |
+| No escaping bypass. The filters `safe`, `escape` and `e` are removed. Only `image()` writes unescaped, and its output is built from a checked name and numbers. | `make_env` | `values_never_become_commands`, `templates_are_checked` |
+| `image()` names only assets: plain relative names of letters, digits, `.`, `_`, `-`, `/`, no segment starting with a dot, not `main.…`, type PNG, JPEG or PDF, sizes above 0 and at most 2000 mm. | `make_env` | `templates_are_checked` |
+| Fuel, recursion limit and output cap as in the DOCX engine; template size limit. Errors: `latex.render_failed`, `latex.too_large`. | `make_env`, `fill` | `templates_are_checked` |
+| No shell escape. pdfLaTeX runs with `-no-shell-escape` and `shell_escape=f`, in the arguments and in the environment. pdfLaTeX has no Lua. | `pdflatex_args`, `pdflatex_env` | `two_passes_in_the_sandbox` |
+| Writing is limited. `openout_any=p` lets TeX write only below its working directory: no absolute paths, no `..`, no hidden files. | `pdflatex_args`, `pdflatex_env` | `two_passes_in_the_sandbox` |
+| No other format. `-no-parse-first-line` and `parse_first_line=f`: the first line of a template cannot select another format. | `pdflatex_args` | `review_findings` |
+| No helper programs. `MKTEXPK`, `MKTEXTFM`, `MKTEXMF`, `MKTEXTEX` and `MKTEXFMT` are 0, so TeX starts no program to make missing fonts or formats. | `pdflatex_env` | `two_passes_in_the_sandbox` |
+| Bounded run. Each of the two passes has 60 seconds (`latex.timeout`); the files carried to the second pass may weigh 16 MiB, the PDF 64 MiB (`latex.too_large`). | `run_job` | `errors` |
+| Asset names. Only picture assets are placed in the working directory. One named like TeX's own files (`main.…`) or with a segment starting with a dot is refused (`latex.bad_asset`), so an asset cannot replace the source or the files of the first pass. | `run_job` | `review_findings` |
+| Error texts carry only TeX's message. The description of `latex.compile_failed` is the first error line of TeX's output, at most 200 characters, without the context lines after it. Those lines show the text being typeset, which may come from the data or from a file the template read. The log is not fetched. | `tex_error` | `review_findings` |
+| The PDF standard asked for is the one written. The engine sets `\DocumentMetadata` itself and refuses a template, or a filled source, that contains the word. That check is a convenience: it gives an early, clear error, but a template can build the command while TeX runs. The guard is the check of the result: with a PDF standard, a PDF without the matching PDF/A mark is refused with `latex.pdf_standard`. | `fill`; `marked_pdfa`, `run_job` | `the_pdf_standard_comes_from_the_options`, `escaping_of_the_review`, `review_findings` |
+| Reproducible date. `SOURCE_DATE_EPOCH` is the document date and `FORCE_SOURCE_DATE` is 1; the run does not take the date from the clock. | `pdflatex_env` | `two_passes_in_the_sandbox` |
+
+### Reading is not limited by TeX
+
+A run with a real TeX Live (the official TeX Live 2026 image, scheme `small`) confirmed
+that the limits on writing, on shell escape and on time hold. It also showed that reading
+is not restricted.
+
+The worker also sets `openin_any=p`. In current TeX Live this setting has no effect:
+**TeX does not limit reading.** A template can read every file that its process can read
+in the tool container, by absolute path, with `\input`, `\openin` and the like, and it can
+print what it read into the PDF.
+
+What limits reading is therefore not TeX but the runner and the container:
+
+- **A runner that isolates each task is required for production use of the LaTeX worker.**
+  Such a runner gives each task its own user id and its own directory with mode 700, so
+  that the directories of other tasks and the runner's spool are unreadable for it. For
+  this the runner runs as root inside the container. The worker cannot check which runner
+  it gets; providing an isolating one is the deployment's duty.
+- **A retest with an isolating runner showed:** reading the runner's environment
+  (`/proc/1/environ`) and the spool from a template is refused; public files of the image
+  stay readable; the error text of a failed job no longer shows file content.
+- **With a runner that does not isolate tasks, an operating rule applies instead:** one
+  LaTeX runner container per drone; the drone works on one job at a time; the drone serves
+  one tenant; and there are no secrets in the container. The worker cannot enforce any of
+  this either.
+- **Public files of the image stay readable either way**, for example `/etc/passwd` and
+  the TeX Live tree. Treat everything in the image as readable by every template.
+
 ## What the host must add
 
 The library bounds single dimensions of a document. It does not bound time or memory. The
@@ -316,8 +369,9 @@ long-lived native process without them.
   offsets). The built-in `check_pdf` checks the structure only. Sample outputs were
   validated with Mustang-CLI 2.26.0 (veraPDF for PDF/A, Schematron for the XML): the
   e-invoice example in both profiles and a minimal invoice with VAT category `O` were
-  PDF/A-3b compliant with valid XML; a Typst letter as PDF/A-3b and PDF/A-2b and a DOCX
-  to PDF/A-2b through LibreOffice were PDF/A compliant. That is one validator version on
+  PDF/A-3b compliant with valid XML; a Typst letter as PDF/A-3b and PDF/A-2b, a DOCX to
+  PDF/A-2b through LibreOffice, and a LaTeX letter as PDF/A-2b and a LaTeX invoice as
+  PDF/A-3b through pdfLaTeX were PDF/A compliant. That is one validator version on
   a few samples, not a guarantee for every template: content a template brings, such as
   fonts or images, can still make a PDF non-conforming. No validator runs in the normal
   tests or at render time. Validate the PDFs of your own templates; the README says how.
@@ -344,6 +398,23 @@ long-lived native process without them.
   content. A template can produce a document with misleading text or links. In DOCX, the
   engine copies every part it does not treat as a template unchanged, whatever it
   contains. Scan or restrict templates on upload if recipients must be protected.
+- **LaTeX templates read files.** TeX does not limit reading (`openin_any` has no effect
+  in current TeX Live). A template of the worker `templates-latex` can read every file its
+  process can read in the tool container and put it into the PDF. What keeps one tenant's
+  files from another tenant's template is the runner's per-task isolation, which is
+  required for production use; with a runner that does not isolate, only the operating
+  rule (a runner container per drone, one job at a time, one tenant, no secrets in the
+  container) does. The worker cannot enforce either. Public files of the image are
+  readable in any case.
+- **LaTeX templates are programs.** The engine escapes data but does not restrict the
+  LaTeX of a template. A template can loop until the time limit, fill the working
+  directory, or produce any content. The checks on `\DocumentMetadata` in the source can
+  be circumvented at TeX time; the PDF/A mark check on the result is what holds. That
+  check reads the mark only; it does not validate PDF/A. Two LaTeX samples were found
+  PDF/A compliant by a validator (see the README); that holds for those samples.
+- **TeX Live.** The image the runner offers is the deployment's choice. Its packages run
+  with the template; a bug in TeX or in a package is contained by the container, not by
+  this crate.
 - **LibreOffice.** The worker `templates-office` hands a tenant's filled DOCX to
   LibreOffice. The engine copies every part it does not treat as a template unchanged, so
   LibreOffice parses tenant content: XML parts, pictures, fonts. A bug there is contained

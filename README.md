@@ -2,13 +2,14 @@
 
 Fill a document template with JSON data and get a document back.
 
-The crate has three engines and one data model:
+The crate has four engines and one data model. All formats are offered alike:
 
 | Engine | Template | Result |
 |---|---|---|
 | Typst (`typst_engine`) | Typst source text | PDF, optionally PDF/A or PDF/UA |
 | DOCX (`docx`) | Word document with Jinja-style tags in its text | DOCX; PDF with the feature `docx-pdf` |
 | ODT (`odt`) | OpenDocument text with the same tags in its text | ODT |
+| LaTeX (`latex`) | LaTeX source with `\VAR{…}` and `\BLOCK{…}` tags | LaTeX source; the worker `templates-latex` typesets it to PDF, optionally PDF/A |
 
 All engines take the same inputs: the template, the data as a `serde_json::Value`, a map of
 assets (images, fonts, includes) and `Options`. All format numbers, money and dates by the
@@ -21,7 +22,9 @@ language, the filters, the limits and the error ids.
 The directory `worker/` wraps the library as a WebAssembly component (`wasm32-wasip2`),
 the worker `templates`. The directory `worker-office/` holds a second worker,
 `templates-office`. It fills a DOCX or ODT template like the first and then converts the
-result to PDF with LibreOffice, which runs as a tool outside the component.
+result to PDF with LibreOffice, which runs as a tool outside the component. The directory
+`worker-latex/` holds a third worker, `templates-latex`. It fills a LaTeX template and
+typesets it with pdfLaTeX, which also runs as a tool outside the component.
 
 The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
 objects, opens a job for each document and files the result as a `dms:Document`. The
@@ -90,6 +93,8 @@ Public functions:
 | `odt::fill(template, data, assets, options)` | The filled ODT |
 | `odt::check(template, options)` | Syntax check without data; the parts that carry tags |
 | `odt::body_text(odt)` | Text of `content.xml`, for tests and checks |
+| `latex::fill(template, data, assets, options)` | The filled LaTeX source |
+| `latex::escape(text)` | A text escaped for LaTeX, as the engine writes values |
 | `format::number`, `format::money`, `format::date` | The formatting rules used by all engines |
 | `check_asset_name(name)` | The rule for plain relative names: asset names of the Typst engine, names passed to `image()` in DOCX and ODT, and entry names of DOCX and ODT archives |
 | `is_font_name(name)` | Whether an asset counts as a font by its name |
@@ -507,6 +512,119 @@ Word's for letters and invoices, not identical.
 The other way from DOCX to PDF is LibreOffice. It is not part of the library; see
 [The worker `templates-office`](#the-worker-templates-office).
 
+## LaTeX templates
+
+A LaTeX template is a whole `.tex` document, from `\documentclass` to `\end{document}`,
+with placeholders. `latex::fill(template, data, assets, options)` fills it and returns the
+LaTeX source of the document. Turning that source into a PDF is not part of the library:
+the worker `templates-latex` runs pdfLaTeX on it. Code: `src/latex.rs`; tests:
+`tests/latex.rs`.
+
+The tag language is the one of the DOCX and ODT engines (Jinja, evaluated by MiniJinja),
+with another spelling, so that the tags do not clash with LaTeX:
+
+| Tag | Use |
+|---|---|
+| `\VAR{ customer.name }` | prints a value |
+| `\BLOCK{ for item in items }` … `\BLOCK{ endfor }` | loops and conditions (`if`, `elif`, `else`, `endif`, `set`) |
+| `\COMMENT{ … }` | a comment of the template; nothing is written |
+
+```latex
+\BLOCK{ for it in items }
+\VAR{it.pos} & \VAR{it.text} & \VAR{it.total | money(invoice.currency)} \\
+\BLOCK{ endfor }
+```
+
+- A tag ends at the first `}`. So no tag may contain a `}`.
+- The engine does not read LaTeX. A tag inside a LaTeX comment (`% \VAR{x}`) is still
+  evaluated. Use `\COMMENT{…}` to comment out a tag.
+- A template must be UTF-8 and contain `\documentclass` (`latex.bad_template`).
+- The filters `money`, `number` and `date` are those of the other engines, with the same
+  locale rules. The filters `safe`, `escape` and `e` do not exist.
+- The context is the same as in DOCX: the keys of the data, plus `data`, `today` and
+  `locale`.
+- Printing a missing value is an error (`latex.render_failed`); test with `is defined` or
+  use `default`. A value that is none prints nothing.
+
+### Escaping
+
+Every printed value is escaped for LaTeX, so data never become commands. The rules, as in
+`latex::escape`:
+
+| In the value | Written |
+|---|---|
+| start of every value that is not empty | `{}` first. So a value never becomes the optional argument (`[…]`) or the star of the command before it, such as `\\` or `\item` |
+| `\` | `\textbackslash{}` |
+| `{` `}` | `\{` `\}` |
+| `#` `$` `%` `&` `_` | `\#` `\$` `\%` `\&` `\_` |
+| `~` `^` | `\textasciitilde{}` `\textasciicircum{}` |
+| `<` `>` `\|` | `\textless{}` `\textgreater{}` `\textbar{}` |
+| `"` | `\textquotedbl{}` |
+| `[` `]` | `{[}` `{]}` |
+| no-break space (U+00A0) | `~` |
+| narrow no-break space (U+202F) | `\,` |
+| line ends inside the value: LF, CR LF, CR, U+2028, U+2029, U+0085 | `\newline{}`; several in a row give one |
+| line ends at the start or the end of the value | dropped (a `\newline` at the start of a paragraph is an error in TeX) |
+| tab | a space |
+| invisible characters: U+200B to U+200D, U+2060, U+FEFF, soft hyphen (U+00AD) | dropped |
+| other control characters | dropped |
+
+A value that is empty after this gives nothing, not even `{}`. The result of a filter is
+escaped like any value. There is no way to print a value unescaped.
+
+Characters pdfLaTeX cannot typeset pass the escaping and fail later, when TeX runs. An
+emoji in the data, for example, ends the job with `latex.compile_failed`.
+
+### Images
+
+`\VAR{image("logo.png", width_mm=40)}` places an asset with `\includegraphics`. It is the
+only output that is not escaped.
+
+- The name must be an asset, a plain relative path of letters, digits, `.`, `_`, `-` and
+  `/`. No segment may start with a dot, and the name may not start with `main.` (TeX's own
+  files).
+- The type must be PNG, JPEG or PDF (`.png`, `.jpg`, `.jpeg`, `.pdf`).
+- `width_mm` and `height_mm` are optional, above 0 and at most 2000. With both, the
+  picture is stretched to that size; with one, the aspect ratio is kept.
+- The template loads `graphicx` itself.
+
+### PDF standards
+
+`Options::pdf_standard` may be `a-2b` or `a-3b` (any case) or `None`. Any other value is
+`template.bad_option`; so is an e-invoice, which only the Typst engine embeds.
+
+For PDF/A the engine puts `\DocumentMetadata{pdfstandard=…, lang=…}` before the
+template. `lang` is the language part of the locale. A template may not contain
+`\DocumentMetadata` itself: the word `DocumentMetadata` in the template, or in the filled
+source, is `latex.bad_template`. A template could still build the command while TeX runs.
+So the worker also looks at the result: a PDF that does not carry the PDF/A mark that
+was asked for is refused with `latex.pdf_standard`.
+
+### Limits and errors
+
+The template may be at most `Limits::max_template_bytes`, the filled source at most
+`Limits::max_part_bytes` (`latex.too_large`). Loops are bounded by `Limits::jinja_fuel`.
+
+| Error id | Cause |
+|---|---|
+| `latex.bad_template` | Not UTF-8, no `\documentclass`, or the template sets `\DocumentMetadata` |
+| `latex.render_failed` | Syntax error in a tag, undefined value, filter or `image()` error, fuel exhausted. The description names the line and quotes it |
+| `latex.too_large` | Template, filled source, the files carried between the passes, or the PDF exceeds a limit |
+| `template.bad_option` | A PDF standard other than `a-2b` or `a-3b`, or an e-invoice |
+| `latex.bad_asset` | Worker: a picture asset is named like TeX's own files (`main.…`) or a segment starts with a dot |
+| `latex.compile_failed` | Worker: pdfLaTeX stopped or wrote no PDF. The description carries only TeX's first error message, at most 200 characters |
+| `latex.timeout` | Worker: a pass did not finish within 60 seconds |
+| `latex.pdf_standard` | Worker: the PDF is not marked with the PDF/A part that was asked for |
+| `latex.tool_error` | Worker: the host could not run the tool or fetch a file |
+
+### Examples
+
+`examples/latex/letter.tex` and `examples/latex/invoice.tex` are the letter and the
+invoice of the other engines, with `examples/data/letter.json` and
+`examples/data/invoice.json`. They use `babel`, `lmodern`, `graphicx`, `geometry` and
+`fancyhdr`; the invoice also `tabularx` and `booktabs`. The test `the_examples_fill` fills
+both.
+
 ## E-invoices (Factur-X / ZUGFeRD)
 
 The Typst engine can embed an electronic invoice in the PDF it writes. The invoice follows
@@ -821,7 +939,8 @@ PDF/A conformance was checked on sample outputs with the free Mustang validator
 (Mustang-CLI 2.26.0). It validates PDF/A with veraPDF and the embedded XML with the
 Factur-X and EN 16931 Schematron. The Typst samples were produced by this code with Typst
 0.15.1. The DOCX sample was filled by this code and converted to PDF/A-2b by LibreOffice
-(the Collabora Online image; its version was not recorded).
+(the Collabora Online image; its version was not recorded). The LaTeX samples were filled
+by this code and typeset by pdfLaTeX (TeX Live 2026, scheme `small`).
 
 | Sample | Result |
 |---|---|
@@ -831,13 +950,15 @@ Factur-X and EN 16931 Schematron. The Typst samples were produced by this code w
 | A letter from a Typst template as PDF/A-3b | PDF/A compliant |
 | A letter from a Typst template as PDF/A-2b | PDF/A compliant |
 | A DOCX template to PDF/A-2b through LibreOffice | PDF/A compliant |
+| A letter from a LaTeX template as PDF/A-2b | PDF/A compliant, no failed assertion |
+| An invoice from a LaTeX template as PDF/A-3b | PDF/A compliant, no failed assertion |
 
 - For the three e-invoices veraPDF reported no failed assertion.
 - Each of the three XML files has one warning, `PEPPOL-EN16931-R008` ("no empty
   elements"), for `ApplicableHeaderTradeDelivery`. The CII schema requires that element,
   and it stays empty when the invoice has no delivery date.
-- Mustang reports the three documents without an e-invoice as "invalid" overall, only
-  because they carry no e-invoice. Their PDF/A check passed.
+- Mustang reports the documents without an e-invoice as "invalid" overall, only because
+  they carry no e-invoice. Their PDF/A check passed.
 
 This is a check of sample outputs with one version of one validator. It is not a
 guarantee for every template. A template brings its own content, for example fonts and
@@ -1123,6 +1244,103 @@ node <base repository>/tools/typecat/pack.mjs worker worker-office \
 
 One one-page document took about 1.8 s end to end through a drone, from the open job to
 the stored PDF. No other figure was measured for this worker.
+
+## The worker `templates-latex`
+
+`worker-latex/` builds a third component for the same world
+(`worker-latex/wit/worker.wit`). Its name is `templates-latex`. It makes PDF from LaTeX
+templates:
+
+1. It fills the template with `latex::fill`. A template error ends the job before TeX is
+   called.
+2. It asks the host to run pdfLaTeX on the source, through the tool `pdflatex`, twice.
+   Page references such as "page 1 of 2" need the second pass.
+3. It fetches `main.pdf`, checks it and hands it over.
+
+The component does not contain TeX. The drone maps the tool name `pdflatex` to a runner in
+a container with TeX Live; the command `pdflatex` is found on that container's `PATH`.
+Because the worker needs a tool, it runs only in a drone. It cannot run as a preview.
+
+### Task, inputs, outputs
+
+The task has the fields of the worker `templates` (see [Task](#task)): `engine` must be
+`"latex"` and `output` `"pdf"` (both are the defaults), `pdfStandard` may be `"a-2b"`,
+`"a-3b"` (any case) or absent, and `eInvoice` may not be set. Anything else is
+`worker.bad_task`. `today` is required and must be a calendar date.
+
+Inputs are `template` (the `.tex` file) and the assets by name. Only picture assets
+(`.png`, `.jpg`, `.jpeg`, `.pdf`) are handed to pdfLaTeX; other assets are not placed.
+
+The output is one file, `<name>.pdf`, with the same rule for `name` as in the worker
+`templates`. The only metric is `bytes`. `tool-version` is `templates-latex <version>,
+pdfLaTeX`; it does not name the version of TeX Live.
+
+The worker sets its own limits: 4 MiB for the template, 16 MiB for the filled source,
+64 MiB for the PDF.
+
+### The tool call
+
+The worker places the source as `main.tex` and the pictures under their asset names in the
+working directory of the tool run. Each pass runs
+
+```
+pdflatex -no-shell-escape -interaction=nonstopmode -halt-on-error -file-line-error
+  -no-parse-first-line
+  -cnf-line=parse_first_line=f -cnf-line=shell_escape=f
+  -cnf-line=openin_any=p -cnf-line=openout_any=p
+  main.tex
+```
+
+with a time limit of 60 seconds per pass and this environment:
+
+| Variable | Value | Purpose |
+|---|---|---|
+| `shell_escape` | `f` | no shell escape, also for kpathsea's own lookups |
+| `openout_any` | `p` | writing only below the working directory: no absolute paths, no `..`, no hidden files |
+| `openin_any` | `p` | set, but it does not limit reading; see [SECURITY.md](SECURITY.md) |
+| `MKTEXPK`, `MKTEXTFM`, `MKTEXMF`, `MKTEXTEX`, `MKTEXFMT` | `0` | no helper programs that would make missing fonts or formats |
+| `HOME` | `{cwd}` | the run's own directory as home |
+| `TEXMFVAR` | `{cwd}/texmf-var` | the run's own directory as cache |
+| `SOURCE_DATE_EPOCH` | midnight UTC of `today`, in seconds | the date TeX writes into the PDF |
+| `FORCE_SOURCE_DATE` | `1` | makes TeX use that date |
+
+- `{cwd}` is a placeholder. The drone replaces it with the absolute working directory of
+  the tool run.
+- `-no-parse-first-line` and `parse_first_line=f`: the first line of the template cannot
+  choose another format (`%&…`).
+- After the first pass the worker fetches `main.aux`, `main.toc`, `main.lof`, `main.lot`
+  and `main.out`, as far as they exist, and places them for the second pass. Together they
+  may weigh at most 16 MiB (`latex.too_large`).
+- The log is not fetched. An error message comes from TeX's output: the first line that
+  starts with `! ` or has the form `file.tex:line: message`, without the context lines
+  after it. Those lines show the text being typeset, which may come from the data.
+- The result must start with `%PDF-`. With a PDF standard it must carry the PDF/A mark
+  (`pdfaid:part` 2 or 3, conformance B) in its metadata, else `latex.pdf_standard`.
+
+pdfLaTeX has no Lua, so a template cannot reach the operating system that way.
+
+### The TeX Live image
+
+Which TeX Live the runner offers is a choice of the deployment. A template can use the
+packages that image holds, and no others: nothing is installed at run time. The worker was
+tested with the official TeX Live 2026 image in the scheme `small`. Packages outside that
+scheme are not there; `lastpage` is one, which is why the invoice example does without it.
+A template that needs more needs a larger image.
+
+### Build and pack
+
+```sh
+cd worker-latex
+cargo build --release --target wasm32-wasip2
+# result: target/wasm32-wasip2/release/i3cm_worker_templates_latex.wasm
+cargo test
+```
+
+```sh
+node <base repository>/tools/typecat/pack.mjs worker worker-latex \
+  --wasm worker-latex/target/wasm32-wasip2/release/i3cm_worker_templates_latex.wasm \
+  --out <dir>
+```
 
 ## Performance
 
