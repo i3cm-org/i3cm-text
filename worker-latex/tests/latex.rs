@@ -17,7 +17,8 @@ impl Fake {
     fn ok() -> Fake {
         Fake {
             calls: RefCell::new(vec![]),
-            pdf: b"%PDF-1.7 x".to_vec(),
+            pdf: b"%PDF-1.7 <pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+                .to_vec(),
             exit: Some(0),
             timed_out: false,
             log: "",
@@ -48,7 +49,7 @@ impl ToolHost for Fake {
             exit_code: self.exit,
             timed_out: self.timed_out,
             stderr: String::new(),
-            stdout: String::new(),
+            stdout: self.log.to_string(),
             files: out,
         })
     }
@@ -168,4 +169,64 @@ fn tasks() {
             .as_deref(),
         Some("a-3b")
     );
+}
+
+#[test]
+fn review_findings() {
+    // the error names the message, not the text around it
+    let f = Fake {
+        exit: Some(1),
+        log: "./main.tex:1: Undefined control sequence.\nl.1 root:x:0:0:root:/root:/bin/bash \\foo\n",
+        ..Fake::ok()
+    };
+    let e = run_job(&job(""), T, &Assets::new(), &f).unwrap_err();
+    assert!(
+        e.description
+            .contains("main.tex:1: Undefined control sequence.")
+            && !e.description.contains("root:x"),
+        "{}",
+        e.description
+    );
+    // the standard asked for must be in the PDF
+    let f = Fake {
+        pdf: b"%PDF-1.7 plain".to_vec(),
+        ..Fake::ok()
+    };
+    assert_eq!(
+        run_job(&job(r#", "pdfStandard": "a-2b""#), T, &Assets::new(), &f)
+            .unwrap_err()
+            .id,
+        "latex.pdf_standard"
+    );
+    assert_eq!(
+        run_job(
+            &job(r#", "pdfStandard": "a-3b""#),
+            T,
+            &Assets::new(),
+            &Fake::ok()
+        )
+        .unwrap_err()
+        .id,
+        "latex.pdf_standard"
+    );
+    assert!(
+        run_job(
+            &job(""),
+            T,
+            &Assets::new(),
+            &Fake {
+                pdf: b"%PDF-1.7 plain".to_vec(),
+                ..Fake::ok()
+            }
+        )
+        .is_ok()
+    );
+    // assets named like TeX's files or hidden
+    for name in ["main.pdf", ".x.png", "a/.b.png"] {
+        let mut a = Assets::new();
+        a.insert(name.into(), vec![1]);
+        assert!(run_job(&job(""), T, &a, &Fake::ok()).is_err(), "{name}");
+    }
+    // the first line cannot choose another format
+    assert!(pdflatex_args().contains(&"-no-parse-first-line".to_string()));
 }

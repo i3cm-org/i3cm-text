@@ -139,6 +139,8 @@ pub fn pdflatex_args() -> Vec<String> {
         "-interaction=nonstopmode",
         "-halt-on-error",
         "-file-line-error",
+        "-no-parse-first-line",
+        "-cnf-line=parse_first_line=f",
         "-cnf-line=shell_escape=f",
         "-cnf-line=openin_any=p",
         "-cnf-line=openout_any=p",
@@ -191,30 +193,39 @@ pub struct Done {
     pub bytes: Vec<u8>,
 }
 
-/// The first error TeX reports in its log (`file:line: message`), or the last lines.
-fn tex_error(log: &str) -> String {
-    let lines: Vec<&str> = log.lines().collect();
-    if let Some(i) = lines
-        .iter()
-        .position(|l| l.starts_with('!') || l.contains(".tex:"))
-    {
-        return lines[i..lines.len().min(i + 3)]
-            .join(" ")
-            .chars()
-            .take(400)
-            .collect();
-    }
-    lines
-        .iter()
-        .rev()
-        .take(5)
-        .rev()
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(400)
-        .collect()
+/// The first error message TeX printed (`./main.tex:12: Undefined control sequence.`), without
+/// the context lines after it: those show the text being typeset, which may come from the
+/// data or from a file the template read.
+fn tex_error(output: &str) -> String {
+    let message = output
+        .lines()
+        .find_map(|l| {
+            if let Some(m) = l.strip_prefix("! ") {
+                return Some(m.to_string());
+            }
+            let (place, m) = l.split_once(".tex:")?;
+            let (line, m) = m.split_once(": ")?;
+            line.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| format!("{place}.tex:{line}: {m}"))
+        })
+        .unwrap_or_else(|| "no error message (see the exit code)".into());
+    message.chars().take(200).collect()
+}
+
+/// Files of a pass the next pass needs: cross references, contents, lists, bookmarks.
+const CARRIED: [&str; 5] = ["main.aux", "main.toc", "main.lof", "main.lot", "main.out"];
+/// What the carried files may weigh together.
+const MAX_CARRIED: usize = 16 << 20;
+
+/// Whether a PDF carries the PDF/A identification `part` with conformance B.
+fn marked_pdfa(pdf: &[u8], part: &str) -> bool {
+    let text = String::from_utf8_lossy(pdf);
+    text.contains(&format!("<pdfaid:part>{part}</pdfaid:part>"))
+        && (text.contains("<pdfaid:conformance>B</pdfaid:conformance>")
+            || text.contains("pdfaid:conformance=\"B\""))
+        || text.contains(&format!("pdfaid:part=\"{part}\""))
+            && text.contains("pdfaid:conformance=\"B\"")
 }
 
 pub fn run_job(
@@ -229,16 +240,23 @@ pub fn run_job(
         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         if PICTURES.contains(&ext.as_str()) {
             i3cm_templates::check_asset_name(name)?;
+            if name.starts_with("main.") || name.split('/').any(|s| s.starts_with('.')) {
+                return Err(Error::new(
+                    "latex.bad_asset",
+                    format!(
+                        "{name}: an asset may not be named like TeX's own files or start with a dot"
+                    ),
+                )
+                .hint("Rename the asset."));
+            }
             files.push((name.clone(), bytes.clone()));
         }
     }
     let env = pdflatex_env(&job.options.today);
-    let mut aux: Option<Vec<u8>> = None;
+    let mut carried: Vec<(String, Vec<u8>)> = vec![];
     for pass in 1..=2 {
         let mut f = files.clone();
-        if let Some(a) = &aux {
-            f.push(("main.aux".into(), a.clone()));
-        }
+        f.extend(carried.iter().cloned());
         let run = tools.run(CMD, &pdflatex_args(), &env, f, TIMEOUT_S)?;
         if run.timed_out {
             return Err(Error::new(
@@ -248,39 +266,58 @@ pub fn run_job(
             .hint("Look for loops in the template that never end, or for very large data."));
         }
         if run.exit_code != Some(0) || !run.files.iter().any(|f| f == "main.pdf") {
-            let log = if run.files.iter().any(|f| f == "main.log") {
-                String::from_utf8_lossy(&tools.fetch("main.log")?).into_owned()
-            } else {
-                format!("{}\n{}", run.stdout, run.stderr)
-            };
+            // the message comes from TeX's own output; the log is not fetched (it can be large)
             return Err(Error::new(
                 "latex.compile_failed",
-                format!("pdfLaTeX stopped (pass {pass}): {}", tex_error(&log)),
+                format!("pdfLaTeX stopped (pass {pass}): {}", tex_error(&run.stdout)),
             )
             .hint("Fix the template at the named line; values from the data are escaped."));
         }
-        if pass == 1 && run.files.iter().any(|f| f == "main.aux") {
-            aux = Some(tools.fetch("main.aux")?);
+        if pass == 1 {
+            let mut size = 0;
+            for name in CARRIED.iter().filter(|n| run.files.iter().any(|f| f == *n)) {
+                let bytes = tools.fetch(name)?;
+                size += bytes.len();
+                if size > MAX_CARRIED {
+                    return Err(Error::new(
+                        "latex.too_large",
+                        "the files of the first pass exceed the size limit",
+                    )
+                    .hint("Look for loops that write to the contents or the cross references."));
+                }
+                carried.push((name.to_string(), bytes));
+            }
+            continue;
         }
-        if pass == 2 {
-            let bytes = tools.fetch("main.pdf")?;
-            if !bytes.starts_with(b"%PDF-") {
+        let bytes = tools.fetch("main.pdf")?;
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(Error::new(
+                "latex.compile_failed",
+                "pdfLaTeX wrote something that is not a PDF",
+            ));
+        }
+        if bytes.len() as u64 > job.options.limits.max_total_bytes {
+            return Err(
+                Error::new("latex.too_large", "the PDF exceeds the size limit")
+                    .hint("Look for loops over large data."),
+            );
+        }
+        // the PDF standard asked for must be the one written (a template could build its own
+        // \DocumentMetadata at TeX time)
+        if let Some(standard) = &job.options.pdf_standard {
+            let part = &standard[2..3];
+            if !marked_pdfa(&bytes, part) {
                 return Err(Error::new(
-                    "latex.compile_failed",
-                    "pdfLaTeX wrote something that is not a PDF",
-                ));
+                    "latex.pdf_standard",
+                    format!("the PDF is not marked as PDF/A-{part}b"),
+                )
+                .hint("Do not set the PDF standard in the template; its settings set it."));
             }
-            if bytes.len() as u64 > job.options.limits.max_total_bytes {
-                return Err(
-                    Error::new("latex.too_large", "the PDF exceeds the size limit")
-                        .hint("Look for loops over large data."),
-                );
-            }
-            return Ok(Done {
-                file_name: format!("{}.pdf", job.name),
-                bytes,
-            });
         }
+        return Ok(Done {
+            file_name: format!("{}.pdf", job.name),
+            bytes,
+        });
     }
     unreachable!("two passes")
 }

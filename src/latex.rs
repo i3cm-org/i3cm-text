@@ -3,8 +3,10 @@
 //!
 //! Placeholders use a syntax that does not clash with LaTeX: `\VAR{ customer.name }` for a
 //! value, `\BLOCK{ for item in items }` … `\BLOCK{ endfor }` for loops and conditions,
-//! `\#{ … }` for comments. Every value is escaped for LaTeX (`& % $ # _ { } ~ ^ \ < > | "`,
-//! line feeds become `\newline{}`), so data never turn into commands. The filters `money`,
+//! `\COMMENT{ … }` for comments (none of them may contain `}`). Every value is escaped for
+//! LaTeX (`& % $ # _ { } ~ ^ \ < > | " [ ]`, line feeds inside a value become `\newline{}`) and
+//! starts with `{}`, so data never turn into commands or into the argument of a command before
+//! them. Tags inside LaTeX comments (`% \VAR{x}`) are still evaluated. The filters `money`,
 //! `number` and `date` are those of the other engines; `image("logo.png", width_mm=40)`
 //! places an asset with `\includegraphics`.
 //!
@@ -37,8 +39,35 @@ fn pdf_standard(name: &str) -> Option<&'static str> {
 /// A value written into LaTeX: every character with a meaning of its own is replaced by a
 /// command that prints it.
 pub fn escape(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+    // line ends of every kind become line feeds; at the edges of a value they are dropped
+    // (a \newline at the start of a paragraph is an error in TeX)
+    let text: String = s
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' => '\n',
+            '\t' => ' ',
+            c => c,
+        })
+        .collect();
+    let text = text.trim_matches('\n');
+    if text.is_empty() {
+        return String::new();
+    }
+    // `{}` first: a value never becomes the optional argument (`[…]`) or star of a command
+    // before it, such as `\\` or `\item`
+    let mut o = String::with_capacity(text.len() + 8);
+    o.push_str("{}");
+    let mut last_newline = false;
+    for c in text.chars() {
+        if c == '\n' {
+            if !last_newline {
+                o.push_str("\\newline{}");
+            }
+            last_newline = true;
+            continue;
+        }
+        last_newline = false;
         match c {
             '\\' => o.push_str("\\textbackslash{}"),
             '{' => o.push_str("\\{"),
@@ -54,7 +83,12 @@ pub fn escape(s: &str) -> String {
             '>' => o.push_str("\\textgreater{}"),
             '|' => o.push_str("\\textbar{}"),
             '"' => o.push_str("\\textquotedbl{}"),
-            '\n' => o.push_str("\\newline{}"),
+            '[' => o.push_str("{[}"),
+            ']' => o.push_str("{]}"),
+            '\u{a0}' => o.push('~'),
+            '\u{202f}' => o.push_str("\\,"),
+            // invisible characters pdfLaTeX does not know
+            '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{ad}' => {}
             // other control characters have no place in a document
             c if c.is_control() => {}
             c => o.push(c),
@@ -73,7 +107,7 @@ fn syntax() -> SyntaxConfig {
     SyntaxConfig::builder()
         .block_delimiters("\\BLOCK{", "}")
         .variable_delimiters("\\VAR{", "}")
-        .comment_delimiters("\\#{", "}")
+        .comment_delimiters("\\COMMENT{", "}")
         .build()
         .expect("valid delimiters")
 }
@@ -110,10 +144,13 @@ fn make_env(options: &Options, assets: Arc<Assets>) -> Environment<'static> {
             kwargs.assert_all_used()?;
             let fail = |m: String| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, m);
             crate::check_asset_name(&name).map_err(|e| fail(e.description))?;
-            // the name goes into \includegraphics as it is: plain characters only
+            // the name goes into \includegraphics as it is: plain characters only, no hidden
+            // files and none of the files TeX writes itself
             if !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+                || name.split('/').any(|seg| seg.starts_with('.'))
+                || name.starts_with("main.")
             {
                 return Err(fail(format!(
                     "image: {name}: use letters, digits, '.', '_', '-' and '/' only"
@@ -214,6 +251,13 @@ pub fn fill(
             }
         })?;
     let filled = String::from_utf8(capped.buf).map_err(|_| bad("output is not UTF-8"))?;
+    // also after filling: tags could have put the name together (it can still be built at
+    // TeX time; the worker checks the PDF it gets)
+    if filled.contains("DocumentMetadata") {
+        return Err(bad("the template sets \\DocumentMetadata itself").hint(
+            "Remove it; the PDF standard comes from the template's settings (pdfStandard).",
+        ));
+    }
     Ok(match metadata {
         Some(standard) => {
             let lang = options.locale.split(['-', '_']).next().unwrap_or("de");

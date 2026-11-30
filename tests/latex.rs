@@ -50,7 +50,7 @@ fn the_examples_fill() {
     )
     .unwrap();
     assert!(
-        invoice.contains("1.447,04\u{a0}€")
+        invoice.contains("1.447,04~€")
             && invoice.contains("Austausch Filtersatz F7\\newline{}(Material und Einbau)")
     );
     assert!(!invoice.contains("\\VAR{") && !invoice.contains("\\BLOCK{"));
@@ -152,9 +152,31 @@ fn templates_are_checked() {
 #[test]
 fn comments_are_template_comments() {
     let out = fill(
-        &format!("{DOC}a\\#{{ not in the output }}b\\end{{document}}"),
+        &format!("{DOC}a\\COMMENT{{ not in the output }}b\\end{{document}}"),
         &json!({}),
     )
     .unwrap();
     assert!(out.contains("ab"));
+}
+
+#[test]
+fn escaping_of_the_review() {
+    let e = latex::escape;
+    // a value never becomes an argument of the command before it
+    assert_eq!(e("[10cm] x"), "{}{[}10cm{]} x");
+    assert_eq!(e("*x"), "{}*x");
+    // line ends: none at the edges, one \newline inside, of any kind
+    assert_eq!(e("\na\r\nb\u{2028}c\n\n"), "{}a\\newline{}b\\newline{}c");
+    assert_eq!(e("a\tb"), "{}a b");
+    // invisible characters go, the narrow space becomes a thin space
+    assert_eq!(
+        e("a\u{200b}b\u{feff}\u{ad}c\u{202f}d\u{a0}e"),
+        "{}abc\\,d~e"
+    );
+    assert_eq!(e(""), "");
+    assert_eq!(e("\n"), "");
+    // a template cannot assemble \DocumentMetadata from tags either
+    let t = "\\Document\\VAR{ 'Metadata' }{pdfstandard=a-1b}\\documentclass{article}\\begin{document}x\\end{document}";
+    let out = fill(t, &json!({})).unwrap();
+    assert!(out.contains("\\Document{}Metadata") && !out.contains("DocumentMetadata{"));
 }
