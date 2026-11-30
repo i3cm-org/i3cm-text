@@ -569,8 +569,8 @@ Every printed value is escaped for LaTeX, so data never become commands. The rul
 | invisible characters: U+200B to U+200D, U+2060, U+FEFF, soft hyphen (U+00AD) | dropped |
 | other control characters | dropped |
 
-A value that is empty after this gives nothing, not even `{}`. The result of a filter is
-escaped like any value. There is no way to print a value unescaped.
+A value that is empty, that holds only line ends, or that holds only characters that are
+dropped gives nothing, not even `{}`. The result of a filter is escaped like any value. There is no way to print a value unescaped.
 
 Characters pdfLaTeX cannot typeset pass the escaping and fail later, when TeX runs. An
 emoji in the data, for example, ends the job with `latex.compile_failed`.
@@ -594,7 +594,8 @@ only output that is not escaped.
 `template.bad_option`; so is an e-invoice, which only the Typst engine embeds.
 
 For PDF/A the engine puts `\DocumentMetadata{pdfstandard=…, lang=…}` before the
-template. `lang` is the language part of the locale. A template may not contain
+template. `lang` is the language part of the locale (`de` for `de-DE`). It is `de` when
+that part is empty or not made of ASCII letters. A template may not contain
 `\DocumentMetadata` itself: the word `DocumentMetadata` in the template, or in the filled
 source, is `latex.bad_template`. A template could still build the command while TeX runs.
 So the worker also looks at the result: a PDF that does not carry the PDF/A mark that

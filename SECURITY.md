@@ -18,8 +18,13 @@ The library is built for a multi-tenant service. Assume:
 What must hold:
 
 1. A render sees only its own template, data and assets. It cannot read host files,
-   environment, network or other tenants' inputs.
-2. A template cannot run code outside the engine's interpreter.
+   environment, network or other tenants' inputs. For LaTeX templates this holds only for
+   the filling step inside the library. TeX then runs in a tool container and reads any
+   file its process can read there; the runner and the container must provide the
+   isolation. See [LaTeX engine and worker `templates-latex`](#latex-engine-and-worker-templates-latex).
+2. A template cannot run code outside the engine's interpreter. For LaTeX the interpreter
+   that matters is TeX itself, a full programming language, which the library does not
+   restrict; it runs without shell escape, in the tool container.
 3. Data cannot become markup or code unless the template explicitly asks for that.
 4. A render cannot take down the host. The library bounds what it can; the host bounds time
    and memory.
@@ -357,6 +362,21 @@ which LibreOffice runs. This repository does not configure them. The deployment 
    A container that cannot reach anything makes a missed reference harmless.
 9. **Make only the working directory of the run writable**, and give each run a fresh one.
 10. **Limit its memory and time** beyond the worker's 120 seconds.
+
+For the worker `templates-latex` the host provides the runner and the container in which
+pdfLaTeX runs. A LaTeX template is a program that can read every file its process can
+read; see [Reading is not limited by TeX](#reading-is-not-limited-by-tex). The deployment
+must:
+
+11. **Run the pdfLaTeX container without network access.**
+12. **Use a runner that isolates each task:** its own user id and its own directory with
+    mode 700, with the runner running as root inside the container. Without it, the
+    operating rule of the LaTeX section applies.
+13. **Limit memory, CPU and disk for the container.** Give it a bounded scratch space, for
+    example a tmpfs of fixed size; the worker bounds only the time of each pass.
+14. **Make only the run's own directory writable.**
+15. **Keep secrets out of the image and the container.** Public files of the image are
+    readable by every template.
 
 When the library is used natively, without WebAssembly, items 1 and 2 need a separate
 process with operating-system limits. Do not run untrusted Typst templates in a
