@@ -7,7 +7,6 @@
 \usepackage{graphicx}
 \usepackage{tabularx}
 \usepackage{booktabs}
-\usepackage{lastpage}
 \usepackage[left=25mm,right=20mm,top=25mm,bottom=32mm]{geometry}
 \usepackage{fancyhdr}
 \pagestyle{fancy}
@@ -15,7 +14,7 @@
 \renewcommand{\headrulewidth}{0pt}
 \fancyfoot[L]{\scriptsize \VAR{sender.name}\\ \VAR{sender.street}\\ \VAR{sender.city}}
 \fancyfoot[C]{\scriptsize USt-IdNr. \VAR{sender.vat_id}\\ \VAR{sender.register}}
-\fancyfoot[R]{\scriptsize IBAN \VAR{sender.iban}\\ BIC \VAR{sender.bic}\\ Seite \thepage{} von \pageref{LastPage}}
+\fancyfoot[R]{\scriptsize IBAN \VAR{sender.iban}\\ BIC \VAR{sender.bic}\\ Seite \thepage}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0.5em}
 
