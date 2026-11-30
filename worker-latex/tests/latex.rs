@@ -172,7 +172,7 @@ fn tasks() {
 }
 
 #[test]
-fn review_findings() {
+fn error_text_pdf_mark_asset_names_and_first_line() {
     // the error names the message, not the text around it
     let f = Fake {
         exit: Some(1),

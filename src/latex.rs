@@ -94,7 +94,8 @@ pub fn escape(s: &str) -> String {
             c => o.push(c),
         }
     }
-    o
+    // a value of characters that were all dropped gives nothing, like an empty one
+    if o == "{}" { String::new() } else { o }
 }
 
 /// LaTeX made by `image()`: the only output the formatter writes unescaped.

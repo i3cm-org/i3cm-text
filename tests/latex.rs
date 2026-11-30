@@ -160,7 +160,7 @@ fn comments_are_template_comments() {
 }
 
 #[test]
-fn escaping_of_the_review() {
+fn escape_edge_cases() {
     let e = latex::escape;
     // a value never becomes an argument of the command before it
     assert_eq!(e("[10cm] x"), "{}{[}10cm{]} x");
@@ -175,6 +175,7 @@ fn escaping_of_the_review() {
     );
     assert_eq!(e(""), "");
     assert_eq!(e("\n"), "");
+    assert_eq!(e("\u{200b}\u{7}"), "");
     // a template cannot assemble \DocumentMetadata from tags either
     let t = "\\Document\\VAR{ 'Metadata' }{pdfstandard=a-1b}\\documentclass{article}\\begin{document}x\\end{document}";
     let out = fill(t, &json!({})).unwrap();
