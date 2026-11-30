@@ -1,0 +1,7 @@
+{
+  "name": "templates-latex",
+  "version": "0.1.0",
+  "world": "i3cm:worker@0.1.0",
+  "description": "Fills a LaTeX template with data and typesets it to PDF (PDF/A) with pdfLaTeX",
+  "tools": ["pdflatex"]
+}
