@@ -7,10 +7,14 @@
 //! (the `.tex` file) and the assets by name (pictures for `image()`). Output: one blob
 //! `<name>.pdf`.
 //!
-//! pdfLaTeX runs twice (page references such as "page 1 of 2" need a second pass), each time
-//! without shell escape, with kpathsea in paranoid mode for reading and writing (no absolute
-//! paths, no `..`, no hidden files) and without the helper programs that would make missing
-//! fonts. pdfLaTeX has no Lua, so a template cannot reach the operating system that way.
+//! pdfLaTeX runs twice (page references and contents need a second pass), each time without
+//! shell escape, with writing limited by kpathsea's paranoid mode (no absolute paths, no `..`,
+//! no hidden files) and without the helper programs that would make missing fonts. pdfLaTeX
+//! has no Lua, so a template cannot reach the operating system that way.
+//!
+//! Reading is not limited by TeX: `openin_any` has no effect in current TeX Live (it is still
+//! set, for older versions). A template can read every file its process can read; the runner's
+//! isolation of each task (own UID, own directory) keeps other tasks' files out of reach.
 
 use i3cm_templates::{Assets, Error, Options};
 
@@ -132,7 +136,8 @@ pub fn parse_task(task: &str) -> Result<Job, Error> {
 }
 
 /// The arguments of one pass: no shell escape, stop at the first error, file names and line
-/// numbers in messages, kpathsea paranoid for reading and writing.
+/// numbers in messages, no format chosen by the first line, kpathsea paranoid for writing
+/// (`openin_any` is set too but has no effect in current TeX Live).
 pub fn pdflatex_args() -> Vec<String> {
     [
         "-no-shell-escape",

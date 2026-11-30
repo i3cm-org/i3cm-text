@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "i3cm-worker-templates-latex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "i3cm-templates",
  "serde_json",
