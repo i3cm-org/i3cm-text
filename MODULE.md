@@ -252,9 +252,10 @@ A narrower right does not work:
 - A condition such as `templateJobs.exists()` cannot work either. The carrier must read
   the object before the link exists.
 
-This right is not passed on to callers. The operations first check, in the caller's
-identity, that the caller can read each object. The data are read in the caller's identity
-too. So the carrier reads only what the caller could.
+This right is not passed on to callers. `request` and `startRun` first check, in the
+caller's identity, that the caller can read each object, and read the data in that identity
+too. `store` links the document to the objects the job recorded then; it does not check them
+again. So the carrier links only objects the requester could read when asking.
 
 ## Filters and aspects
 
