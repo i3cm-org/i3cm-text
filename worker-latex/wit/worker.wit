@@ -1,3 +1,4 @@
+// Copy of wit/worker/worker.wit from i3cm-base v0.11.1; only this line added.
 package i3cm:worker@0.1.0;
 
 /// A worker: a WebAssembly component that turns inputs into outputs (texts, files, a verdict).

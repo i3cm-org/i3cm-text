@@ -1099,14 +1099,19 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module: the
 catalog part built from `i3cm/`, the component, the files in `i3cm/i18n/` and the sources.
-The module requires `dms`, so the packer needs the `dms` module repository to resolve
-`dms:Document`. Pass it with `--module`:
+Check out the base repository at the tag `v0.11.1`, the kernel the module was tested
+against; the `dms` types must match the kernel the module is installed into. The same
+checkout provides the packer, the directory `types` and the sources of the `dms` types.
+
+The module requires `dms`, so the packer needs the `dms` sources to resolve
+`dms:Document`. The base repository ships them under `deploy/modules/src/dms`. Pass this
+directory with `--module`:
 
 ```sh
 node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module <dms repository>
+  --module <base repository>/deploy/modules/src/dms
 ```
 
 The tests of the operations run natively, without a kernel. They use a fake `Host` that
