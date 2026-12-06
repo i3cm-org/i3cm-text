@@ -1,0 +1,40 @@
+# Decision records
+
+Decisions that shape this repository, in the format of MADR (Markdown Architectural Decision
+Records). Each record states its context, the decision, the alternatives considered and the
+consequences. A record is never rewritten in substance: a later decision supersedes it and the old
+record points to its successor. Decisions for the next milestone that are made but not built carry the status "accepted, not
+yet built"; everything else about the milestone is described in
+[next-milestone.md](../next-milestone.md).
+
+Status values: **accepted** — decided by the product owner and in effect; **accepted (implemented
+on `main`)** — chosen during development, built and in effect, open to revision; **accepted
+(recorded from the implementation)** — a rule the code already follows, written down as a record;
+**accepted for now** — in effect, with a known open question; **accepted, not yet built** — decided
+for the next milestone. Records 0001 and 0002 carry the date of the decision; the others carry the
+day they were recorded.
+
+New records start from [the template](0000-template.md).
+
+| Record | Decision | Status |
+|---|---|---|
+| [0001](0001-latex-only-with-isolating-runner.md) | LaTeX in production only with a runner that isolates each task | accepted |
+| [0002](0002-carrier-reads-every-type.md) | The module's carrier reads every type | accepted |
+| [0003](0003-docx-tag-language.md) | DOCX tag language: a subset of docxtpl, block tags lifted automatically | accepted (implemented) |
+| [0004](0004-two-routes-docx-to-pdf.md) | Two routes from DOCX to PDF; LibreOffice is the default | accepted |
+| [0005](0005-odt-same-tag-language.md) | ODT uses the same tag language as DOCX | accepted (implemented) |
+| [0006](0006-small-locale-table.md) | Locale formatting from a small built-in table instead of ICU4X | accepted (implemented) |
+| [0007](0007-no-typst-packages-or-plugins.md) | No Typst packages or plugins in tenant templates | accepted (implemented) |
+| [0008](0008-one-tool-free-worker-component.md) | One tool-free worker component; tools in separate workers | accepted (implemented) |
+| [0009](0009-document-in-room-of-source.md) | A generated document is filed in the room of the source object | accepted (implemented) |
+| [0010](0010-template-hash.md) | Jobs record a template hash, not the object version | accepted (recorded) |
+| [0011](0011-data-read-at-request.md) | Data are read at the request, with the requester's rights, and stored with the job | accepted (recorded) |
+| [0012](0012-data-operations-allow-list.md) | Data operations only from a tenant allow-list | accepted (recorded) |
+| [0013](0013-module-does-not-render.md) | The module does not render; every document goes through a drone | accepted for now |
+| [0014](0014-deterministic-engines.md) | Engines are deterministic and touch no file system, network or clock | accepted (recorded) |
+| [0015](0015-package-allow-lists.md) | Template packages are checked against allow-lists before filling | accepted (recorded) |
+| [0016](0016-e-invoice-amounts-computed-once.md) | E-invoice amounts are computed once; templates cannot attach files | accepted (recorded) |
+| [0017](0017-authors-docx-odt-typst-for-integrators.md) | Authors maintain templates in DOCX and ODT; Typst is for integrators | accepted, not yet built |
+| [0018](0018-final-pdf-through-libreoffice.md) | The final PDF from a DOCX or ODT template always comes from LibreOffice | accepted, not yet built |
+| [0019](0019-e-invoice-stays.md) | The e-invoice (Factur-X) stays in the module | accepted, not yet built |
+| [0020](0020-mandatory-module-text.md) | Templates, runs and results move into the mandatory module `text` | accepted, not yet built |

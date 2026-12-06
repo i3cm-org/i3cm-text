@@ -1,0 +1,119 @@
+# Operations and hooks
+
+The module's operations are code in `ops/`, a WebAssembly component the kernel runs in the order
+of the call. They are called as
+
+```
+POST /v1/modules/tpl/ops/{op}
+```
+
+with a JSON body. Every parameter, answer and error is specified in
+[MODULE.md, Operations for people](../../MODULE.md#operations-for-people) and
+[The drone job contract](../../MODULE.md#the-drone-job-contract). This page gives the overview.
+
+| Operation | Called by | Acts as | Does |
+|---|---|---|---|
+| `request` | people, agents, modules | caller, then carrier `tpl:system` | opens one job for one document |
+| `startRun` | people, agents, modules | caller, then carrier | opens one job per object of a query page, in a run |
+| `jobInput` | drone | drone | answers the worker, its task and the inputs of a job |
+| `store` | drone | carrier, after checking the drone | files the result as a `dms:Document` and closes the job |
+| `fail` | drone | carrier, after checking the drone | records a failure; retries up to 3 attempts |
+
+The operations that write act as the module's carrier `tpl:system` (`impersonates: ["system"]`
+in `i3cm/module.ts`). No profile lets a person or a drone write a job, a run or a generated
+document directly; these writes happen only here.
+
+## `request` and `startRun`
+
+Both run the same checks **in the caller's identity** before anything is written, in this order:
+
+1. the template can be read (`tpl.not_found`);
+2. it is `active`, or the caller may write it (`tpl.template_inactive`);
+3. it has content (`tpl.no_content`);
+4. its `dataRule` is valid (`tpl.bad_data_rule`);
+5. a data operation named in the rule is on the tenant's allow-list (`tpl.operation_not_allowed`);
+6. at most 100 assets (`tpl.too_many_assets`);
+7. every asset is readable and has a set, unique name other than `template` (`tpl.bad_asset`);
+8. the engine can write the output (`tpl.bad_template`);
+9. the `pdfStandard` can be written on the job's route (`tpl.bad_template`);
+10. `eInvoice`, if set, is a known profile with `typst` → `pdf` and no standard or `a-3b`
+    (`tpl.bad_template`);
+11. `documentDate`, if given, is a calendar date (`tpl.bad_params`);
+12. every object can be read (`tpl.not_found`);
+13. every object carries the template's `forType`, if set (`tpl.wrong_type`);
+14. the caller may create a `dms:Document` in the room of the first object, or in the room `tpl`
+    without objects (`tpl.no_target_rights`).
+
+Checks 7 to 10 exist so that a drone never takes a job it cannot run. Check 14 exists because the
+document holds data read with the caller's rights and lands where everyone who reads that room
+sees it ([0009](../decisions/0009-document-in-room-of-source.md)).
+
+### `request`
+
+```json
+{ "template": "T", "object": "I", "title": "optional", "documentDate": "2026-11-29" }
+```
+
+```json
+{ "job": "J", "title": "Rechnung R-1", "dataHash": "sha256:…" }
+```
+
+`objects` (a list) may name several objects, at most 50 together with `object`; the first
+decides the target room. A repeated call opens a second job: send an `Idempotency-Key`.
+
+### `startRun`
+
+```json
+{ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue" }
+```
+
+```json
+{ "run": "RUN", "jobs": ["J0"], "skipped": [ { "object": "I2", "errorId": "tpl.no_target_rights" } ], "next": null }
+```
+
+- Exactly one of `filter` (a named filter) and `where` (an expression).
+- One call takes one page of at most `limit` (1 to 50) objects. Continue with `after` set to
+  `next` and `run` set to the run's id. A continuation must give the run's `cursor`; otherwise
+  `tpl.run_cursor` (409). After the last page the cursor is `!complete`.
+- An object that fails its own checks is listed in `skipped` and gets no job. A failing data
+  operation instead fails the whole call: the kernel aborts the order of a failed operation call.
+- The query runs in the caller's identity, so a run covers only objects the caller may read.
+
+## `jobInput`, `store`, `fail`
+
+These are the drone's side; the loop and the retry rules are in
+[interfaces.md](interfaces.md#the-drone-job-contract).
+
+- `jobInput {id}` answers `{worker, task, inputs}`. It recomputes the template hash and answers
+  `tpl.template_changed` (409) if the template changed since the request.
+- `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?}` checks that
+  the caller may create `tpl:Attempt` on the job (`tpl.not_a_renderer`), checks the template hash
+  again, checks the media type against the template's `output`, reads the upload (at most 16 MiB,
+  `tpl.result_too_large`) and writes in one order: the document in the job's target room with the
+  file, `tpl:Generated`, the job closed as `done`, the job's data cleared, and a link
+  `dms:Document.concerns` to each subject. For a job already `done` it answers the document filed
+  before and writes nothing.
+- `fail {id, status: "failed" | "retry", errorId, description, hint?}` adds one to `attempts` on
+  every call. `failed` closes the job; `retry` keeps it open until 3 attempts are reached. A
+  closed job loses its data text.
+
+`store` and `fail` write only if the job still has the version the operation read
+(`expectVersions`), so two reports of the same job cannot both be written.
+
+## Calling the module from another module
+
+A module calls the operations through the kernel's `call` of the module interface, in the same
+order and identity, for example `tpl:request` with the template it found by its `purpose` (see
+[tenant-admin/templates.md](../tenant-admin/templates.md#base-templates-of-other-modules)). A
+module that provides data for templates offers an operation named `ns:…Data` that answers a JSON
+object; the tenant must put it on the allow-list.
+
+## Hooks
+
+The module declares **no hooks** today: no `before` or `commit` hooks on its types, no lifecycle
+hooks for activation or upgrade, no schedules. Everything it enforces happens inside its
+operations and through its profiles.
+
+The next milestone plans hooks (for example a check before a job is deleted and a check when a
+template is activated); they are described in [next-milestone.md](../next-milestone.md) and are
+**not built**.

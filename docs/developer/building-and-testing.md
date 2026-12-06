@@ -1,0 +1,114 @@
+# Building and testing
+
+The repository holds four Cargo projects with their own lock files and a module definition:
+
+| Directory | Crate | Target |
+|---|---|---|
+| `.` | `i3cm-templates` (library, examples, tests) | native |
+| `worker/` | worker `templates` | `wasm32-wasip2` |
+| `worker-office/` | worker `templates-office` | `wasm32-wasip2` |
+| `worker-latex/` | worker `templates-latex` | `wasm32-wasip2` |
+| `ops/` | workspace: `tpl-logic` (logic, native tests), `tpl-ops` (component) | `wasm32-wasip2` for `tpl-ops` |
+| `i3cm/` | types, profiles, filters, aspects, display texts (TypeScript) | compiled by the kernel's `typecat` |
+| `tools/worker-bench/` | runs a worker under wasmtime with a memory cap and measures | native |
+| `tools/einvoice-check/` | validates Factur-X XML against XSD and Schematron (Python) | — |
+
+Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
+for packing and type checks Node 22 and a checkout of
+[i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module was tested with
+(`v0.11.1`).
+
+## Library
+
+```sh
+cargo test
+cargo run --release --example render -- \
+  examples/typst/invoice.typ examples/data/invoice.json /tmp/out.pdf examples/assets/logo.png
+cargo run --release --features docx-pdf --example render -- \
+  examples/docx/invoice.docx examples/data/invoice.json /tmp/out.pdf examples/assets/logo.png
+```
+
+Features: `bundled-fonts` (default; Typst's fonts compiled in) and `docx-pdf` (off; DOCX to PDF
+through `office2pdf`). The DOCX examples are generated with
+`cargo run --example build_docx_templates` so that they stay reproducible.
+
+Tests by engine: `tests/typst.rs`, `tests/docx.rs`, `tests/odt.rs`, `tests/latex.rs`,
+`tests/einvoice.rs`. [SECURITY.md](../../SECURITY.md) names the test behind every protection.
+
+## Workers
+
+```sh
+cd worker && cargo build --release --target wasm32-wasip2
+# target/wasm32-wasip2/release/i3cm_worker_templates.wasm
+cd worker-office && cargo build --release --target wasm32-wasip2 && cargo test
+cd worker-latex && cargo build --release --target wasm32-wasip2 && cargo test
+```
+
+| Build of `templates` | Flags | Size | gzip |
+|---|---|---|---|
+| default, with bundled fonts | none | 37 MB | 15 MB |
+| without bundled fonts | `--no-default-features` | 28 MB | 9 MB |
+| with DOCX to PDF | `--features docx-pdf` | 47 MB | 18.5 MB |
+
+The office and LaTeX workers use the library without default features. Their tests run natively
+against a fake tool host; no test in this repository runs LibreOffice or TeX.
+
+Pack a worker with the kernel's packer (sign with `--key` for production):
+
+```sh
+node <kernel checkout>/tools/typecat/pack.mjs worker worker-office \
+  --wasm worker-office/target/wasm32-wasip2/release/i3cm_worker_templates_office.wasm \
+  --out <dir>
+```
+
+## Module
+
+```sh
+cd ops
+cargo build --release --target wasm32-wasip2 -p tpl-ops
+# target/wasm32-wasip2/release/tpl_ops.wasm
+cargo test -p tpl-logic
+```
+
+The tests of `tpl-logic` run without a kernel: a fake `Host` serves prepared objects and records
+the orders (`ops/logic/src/tests/`).
+
+Pack the module; it requires `dms`, whose sources the kernel checkout ships:
+
+```sh
+node <kernel checkout>/tools/typecat/pack.mjs <kernel checkout>/types . \
+  --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
+  --version <x.y.z> --out <dir> \
+  --module <kernel checkout>/deploy/modules/src/dms
+```
+
+The `dms` types must match the kernel the module is installed into.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
+workflow, against the kernel tag `v0.11.1`:
+
+1. `cargo fmt --check` in the library and the three workers;
+2. `typecat check` of the module against the kernel's types and the `dms` sources;
+3. `cargo clippy -D warnings` and `cargo test --locked` for `tpl-logic`, the library and the three
+   workers.
+
+## Tests beyond CI
+
+- **External e-invoice validation** (`#[ignore]`): set `I3CM_EINVOICE_CHECK` to a command such as
+  `python3 tools/einvoice-check/check.py --xsd-root <dir> --xslt <xslt>` and run
+  `cargo test --test einvoice -- --ignored`. It checks nine invoice cases in both profiles.
+- **End to end:** the module was tested against a running kernel with drones: Typst to PDF, DOCX,
+  DOCX to PDF through LibreOffice, and LaTeX to PDF through TeX Live. The ODT paths are covered by
+  native tests only.
+- **PDF/A:** sample outputs were checked with Mustang-CLI 2.26.0 (veraPDF and the Factur-X and
+  EN 16931 Schematron); see [README.md, Validating the PDF](../../README.md#validating-the-pdf).
+
+## Rules for changes
+
+- Typst, `typst-layout` and `typst-pdf` are pinned to exactly 0.15.1. The e-invoice
+  post-processing depends on the PDF layout Typst writes; a change of the pin needs the e-invoice
+  tests and a look at the post-processing.
+- Every protection in [SECURITY.md](../../SECURITY.md) has a test; a new one gets one.
+- Product code depends only on the kernel repository, pinned to a tag or commit.

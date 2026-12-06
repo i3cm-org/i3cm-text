@@ -1202,7 +1202,8 @@ native tests of the library and of the operations.
 - DOCX to PDF with `pdfRoute` `worker` works only with a worker `templates` built with the
   feature `docx-pdf`. The request does not check this; with the default build the jobs
   fail at the drone with `worker.bad_task`.
-- The data of a finished job are gone. A document can be checked against `dataHash`, but
-  not made again from the job.
+- The data are cleared from a finished job; earlier versions of the job, kept by the
+  kernel's versioning, may still hold them. A document can be checked against `dataHash`,
+  but the module does not make it again from the job.
 - A renderer that attaches a `tpl:Attempt` to a job makes the job unlockable. The module
   cannot detach it.

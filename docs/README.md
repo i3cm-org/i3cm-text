@@ -1,0 +1,63 @@
+# Documentation
+
+This repository makes documents from data with templates. It holds a Rust library with four
+engines (Typst, DOCX, ODT, LaTeX), three worker components that run the library in drones, and
+the i3cm module `tpl`, which keeps templates as objects, opens a job per document and files the
+result as a document of the tenant.
+
+The pages here are the reference. Three files at the top of the repository go deeper into single
+subjects and are linked where they matter:
+
+- [README.md](../README.md): the library, the engines, the tag languages, e-invoices, the
+  workers' tasks;
+- [MODULE.md](../MODULE.md): the module `tpl` as the code implements it, parameter by parameter;
+- [SECURITY.md](../SECURITY.md): the threat model, every protection with the test that covers it,
+  and what the host must add.
+
+| You want to | Read |
+|---|---|
+| Understand how the parts fit together | [architecture.md](architecture.md), then [decisions/](decisions/README.md) for why |
+| Write or check a template | [developer/template-language.md](developer/template-language.md) |
+| Call the module from a program or an agent | [developer/operations.md](developer/operations.md), [developer/interfaces.md](developer/interfaces.md) |
+| Write a drone or run a worker | [developer/interfaces.md](developer/interfaces.md#the-drone-job-contract) |
+| Look up an error id | [developer/interfaces.md](developer/interfaces.md#error-ids) |
+| Build and test the code | [developer/building-and-testing.md](developer/building-and-testing.md) |
+| Install the module and the workers, run drones | [operator/README.md](operator/README.md), [operator/workers-and-drones.md](operator/workers-and-drones.md) |
+| Know what the deployment must provide for security | [operator/security.md](operator/security.md) |
+| Set the module up in a tenant | [tenant-admin/README.md](tenant-admin/README.md), [tenant-admin/templates.md](tenant-admin/templates.md) |
+| See what comes next | [next-milestone.md](next-milestone.md) (planned, not built) |
+
+## Map
+
+```
+docs/
+  README.md                       this page
+  architecture.md                 library, module, workers, drones, boundaries
+  next-milestone.md               the planned mandatory module `text` and its open questions
+  developer/
+    types.md                      the types of the module
+    operations.md                 request, startRun, jobInput, store, fail; hooks
+    interfaces.md                 worker interface, drone contract, data model,
+                                  Idempotency-Key, error ids
+    template-language.md          Typst, DOCX/ODT tags, LaTeX tags, formatting
+    building-and-testing.md       build, pack, test, CI
+  operator/
+    README.md                     install and upgrade
+    workers-and-drones.md         the three workers, drones, tools, limits,
+                                  Factur-X validation
+    security.md                   the duties of the deployment
+  tenant-admin/
+    README.md                     activate, profiles, settings, drone accounts
+    templates.md                  templates, assets, base templates, everyday tasks
+  decisions/                      decision records (context, decision, consequences)
+```
+
+## State of this documentation
+
+The documentation describes what is built on `main`: the module `tpl`, tested against the kernel
+tag `v0.11.1` of [i3cm-base](https://github.com/i3cm-org/i3cm-base). The next milestone, the
+mandatory module `text` for kernel 0.12, is specified but not built; it is described only in
+[next-milestone.md](next-milestone.md) and always marked as planned.
+
+i3cm is young. Interfaces, data formats and module contracts will change until 1.0. Pin exact
+versions.

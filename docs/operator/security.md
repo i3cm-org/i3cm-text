@@ -1,0 +1,65 @@
+# Security duties of the deployment
+
+Templates, data and assets come from tenants and are untrusted. The library and the workers
+enforce what they can inside the WebAssembly sandbox; the rest is the deployment's duty. This
+page lists those duties. The reasons, every protection and the residual risks are in
+[SECURITY.md](../../SECURITY.md).
+
+## All workers
+
+1. **Limit time.** Run every worker with a deadline per job (wasmtime epoch interruption or
+   fuel). This is the only defence against a Typst template that loops forever.
+2. **Limit memory** with a store limiter (the kernel and `tools/worker-bench` use 256 MiB).
+3. **Use a fresh instance per job.** Never reuse a store between tenants.
+4. **Limit input sizes** (number and size of assets, size of the data) before they reach the
+   component. The library limits only the template.
+5. **Grant nothing to the component:** no preopened directories, no environment variables, no
+   network.
+6. **Set `today` and `locale` on the host side**; never take limits from tenant input. (The module
+   does this: the document date comes from the job.)
+7. **Treat every result as tenant content.** Serve PDFs and office files as downloads with the
+   right media type; never render them in a privileged context.
+
+When the library is used natively instead of in WebAssembly, items 1 and 2 need a separate process
+with operating-system limits.
+
+## LibreOffice (`templates-office`)
+
+8. **No network** for the LibreOffice container. The checks on template packages are static
+   allow-lists; a container that cannot reach anything makes a missed reference harmless.
+9. **Only the working directory of the run writable**, fresh for each run.
+10. **Limit memory and time** of the container beyond the worker's 120 seconds.
+
+LibreOffice parses tenant content (XML parts, pictures, fonts). A bug there is contained by this
+container, not by the library.
+
+## pdfLaTeX (`templates-latex`)
+
+A LaTeX template is a program, and TeX does not limit reading.
+
+11. **No network** for the TeX container.
+12. **A runner that isolates each task**: its own user id and its own directory with mode 700, the
+    runner running as root inside the container. This is required for production use. Without it,
+    only the operating rule applies: one TeX container per drone, one job at a time, one tenant,
+    no secrets in the container.
+13. **Limit memory, CPU and disk** of the container, for example a tmpfs of fixed size as scratch
+    space; the worker bounds only the time of each pass.
+14. **Only the run's own directory writable.**
+15. **No secrets in the image or the container.** Public files of the image (`/etc/passwd`, the TeX
+    Live tree) stay readable by every template in any case.
+
+## Module and tenants
+
+- The carrier `tpl:system` reads every type in the tenant, but only inside the module's operations
+  and after the caller's own checks ([0002](../decisions/0002-carrier-reads-every-type.md)).
+- Data operations run with the requester's rights; tenants decide which ones templates may call
+  ([0012](../decisions/0012-data-operations-allow-list.md)).
+- A document is filed in the room of the first object; data from other rooms land there. Template
+  authors scope their data rules accordingly
+  ([0009](../decisions/0009-document-in-room-of-source.md)).
+- Drone tokens belong in the drone's environment, never in templates, images or tool containers.
+
+## Reporting
+
+Report a suspected vulnerability privately to the maintainers of the repository, not in a public
+issue. Include the template, data and assets that reproduce it.
