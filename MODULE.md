@@ -584,6 +584,11 @@ Request and answer:
 
 `title` is `null` if the job has no title.
 
+`request` has no check of its own against a repeated call: a second call opens a second
+job and so a second document. A client that may send the call again after a lost answer
+must therefore send the kernel's header `Idempotency-Key` (see
+[Repeating a call](#repeating-a-call)).
+
 The job is created in the room `tpl` with `state` `open`, `attempts` `0`, the `worker`,
 the `documentDate`, the `templateHash`, the data text and the target room. It is linked to the template, the
 caller (`requestedBy`) and the objects (`subjects`).
@@ -650,6 +655,13 @@ A call with `run` must give `after` equal to that cursor. Otherwise it answers 4
 `params.cursor` names the cursor. So a repeated call after a lost answer cannot open the
 jobs of a page twice.
 
+This protects a continuation only. A first call, without `run`, has no cursor to compare
+against: repeated, it creates a second run with the same jobs. And a repeated continuation
+answers `tpl.run_cursor`, not the lost answer. A client that may send a first call again
+must therefore send the kernel's header `Idempotency-Key` with it, and should send it with
+each continuation too (see [Repeating a call](#repeating-a-call)). The repeat then gets
+the first answer, with `run`, `jobs`, `skipped` and `next`.
+
 When a call takes the last page (`next` is `null`), the run's cursor becomes `!complete`.
 A complete run cannot be continued: every further call with that `run` answers
 `tpl.run_cursor`. Start a new run for new objects.
@@ -682,6 +694,39 @@ run), `tpl.run_cursor`, `tpl.template_inactive`, `tpl.no_content`, `tpl.bad_data
 `tpl.operation_not_allowed`, `tpl.too_many_assets`, `tpl.bad_asset`, `tpl.bad_template`,
 `tpl.order_result`. Errors of the kernel, for example of the query, and of the data
 operation are passed on.
+
+### Repeating a call
+
+The operations of this module are called through `POST /v1/modules/tpl/ops/{op}`. The
+kernel takes a header `Idempotency-Key` on that endpoint, and the callers of this module
+must use it where a repeated call would otherwise run twice:
+
+| Call | Without the header, a repeat | Header |
+|---|---|---|
+| `request` | opens a second job | required for a call that may be repeated |
+| `startRun` without `run` | creates a second run | required for a call that may be repeated |
+| `startRun` with `run` | answers `tpl.run_cursor` instead of the lost answer | recommended |
+| `fail` | adds one more to `attempts` | required |
+| `jobInput` | answers the same | not needed |
+| `store` | answers the document filed before | recommended |
+
+How the kernel treats the header:
+
+- The key has 1 to 255 visible characters, for example a UUID. Keys belong to the account.
+- The first request with a key runs. A repeat with the same key, the same operation and
+  the same body returns the stored answer with the header `Idempotent-Replay: true` and
+  writes nothing. The answer is stored in the same transaction as the data, so a repeat
+  after a crash or a lost connection finds it.
+- The same key with another operation or another body is 409 `idempotency.conflict`. A
+  repeat while the first request still runs is 409 `idempotency.in_progress`.
+- Only successful answers are stored. After an error (4xx or 5xx) the key is free again,
+  and the repeat runs as a new request.
+- The kernel keeps a stored answer for a limited time (see the kernel's limits). A repeat
+  after that runs again.
+
+So a caller makes one key for each call it intends, keeps it until it has an answer, and
+sends every repeat of that call with the same key and an unchanged body. A new intention,
+such as a second failure of the same job, gets a new key.
 
 ## Base templates of other modules
 
@@ -738,6 +783,11 @@ go through `store` and `fail`. It never attaches a `tpl:Attempt` (see
 A drone may repeat any of these calls after a lost answer. `jobInput` answers the same for
 the same job. `store` answers the same document for a job already done. A call for a job
 that is closed otherwise answers 409 `tpl.job_closed`; the drone then drops the job.
+
+`fail` is different: every call that runs adds one to `attempts`. A drone must therefore
+send `fail` with the header `Idempotency-Key` and repeat it with the same key and the same
+body, so that a repeat after a lost answer is not counted as a further attempt. It should
+send the header with `store` as well. See [Repeating a call](#repeating-a-call).
 
 Any other answer of `jobInput` or `store` with an error id of this module (`tpl.…`) is a
 failure of the job. The drone reports it with `fail`: `status` `failed`, and `errorId`,
@@ -970,7 +1020,10 @@ Records a failure.
 | `description` | string, required | The worker's description |
 | `hint` | string, optional | The worker's hint |
 
-Every call adds one to `attempts`, whatever the `status`.
+Every call adds one to `attempts`, whatever the `status`. The operation cannot tell a
+repeat of a call from a new failure. The drone must send the header `Idempotency-Key` and
+use the same key when it repeats the call (see [Repeating a call](#repeating-a-call));
+without it, a `retry` repeated after a lost answer uses up two of the three attempts.
 
 - `failed` closes the job: `state` becomes `failed`.
 - `retry` closes the job as `failed` if `attempts` has now reached 3. Otherwise the job
