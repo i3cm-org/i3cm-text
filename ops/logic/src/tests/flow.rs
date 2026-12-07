@@ -25,13 +25,22 @@ fn caller() -> Fake {
         .with("L2", json!({ "id": "L2", "parts": [{ "type": "sales:Line", "attributes": { "text": "B" } }] }))
         // L3 is not readable by the caller
         .may("I", "create@dms:Document")
+        // the caller holds its assignment at its request room already
+        .may("R_REQ", "read")
+        .rooms3()
 }
 
 fn system() -> Fake {
     let mut s = Fake::default()
         .me("SYS")
         .creating(json!({ "job": "J", "doc": "D", "run": "RUN", "job0": "J0", "job1": "J1" }));
-    s.rooms = json!({ "tpl": "R_TPL" });
+    s = s
+        .rooms3()
+        .with(
+            "R_REQ",
+            json!({ "id": "R_REQ", "room": "R_REQS", "rooms": ["R_REQS"] }),
+        )
+        .with("I", invoice());
     s.query_items = vec![json!({ "id": "SET" })];
     s.views.insert("SET".into(), json!({ "id": "SET", "parts": [{ "type": "tpl:Settings", "attributes": { "dataOperations": ["sales:invoiceData"] } }] }));
     s
@@ -46,7 +55,7 @@ fn request_reads_data_with_the_callers_rights() {
     let ops = s.ops();
     let create = &ops[0];
     assert_eq!(create["op"], "create");
-    assert_eq!(create["room"], "tpl");
+    assert_eq!(create["room"], "R_REQ");
     let values = &create["types"]["tpl:Job"];
     assert_eq!(values["state"], "open");
     assert_eq!(values["documentDate"], "2026-11-29");

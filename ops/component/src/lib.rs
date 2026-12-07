@@ -42,6 +42,9 @@ impl tpl_logic::Host for Kernel<'_> {
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.0.may(id, art)
     }
+    fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
+        parse(self.0.room_children(room, limit, cursor)?)
+    }
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
         self.0.upload(handle)
     }
@@ -98,6 +101,10 @@ impl Guest for Tpl {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::fail(&caller, &Kernel(&system), &params)
             }
+            // hooks run without impersonating: a lifecycle hook's connection is the carrier
+            // already, a `before` hook's is the identity of the order that runs it
+            "guardJobDelete" => tpl_logic::guard_job_delete(&caller, &params),
+            "migrate012" => tpl_logic::migrate012(&caller, &params),
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",

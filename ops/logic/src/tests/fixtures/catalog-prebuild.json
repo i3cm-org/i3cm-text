@@ -1,0 +1,340 @@
+{
+  "format": "prebuild",
+  "modules": [
+    {
+      "name": "tpl",
+      "version": "0.2.0",
+      "requires": [
+        "base",
+        "dms"
+      ],
+      "rooms": [
+        "tpl",
+        "tpl/active",
+        "tpl/requests"
+      ],
+      "profiles": [
+        {
+          "name": "tpl:user",
+          "includes": [],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read"
+              ],
+              "types": [
+                "tpl:Template",
+                "tpl:Asset"
+              ],
+              "room": "tpl/active"
+            }
+          ]
+        },
+        {
+          "name": "tpl:requester",
+          "includes": [],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read"
+              ],
+              "types": [
+                "tpl:Job",
+                "tpl:Run"
+              ],
+              "room": "tpl/active"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "delete"
+              ],
+              "types": [
+                "tpl:Job"
+              ],
+              "room": "tpl/active"
+            }
+          ]
+        },
+        {
+          "name": "tpl:author",
+          "includes": [
+            "tpl:user"
+          ],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read",
+                "write",
+                "create",
+                "delete"
+              ],
+              "types": [
+                "tpl:Template",
+                "tpl:Asset"
+              ],
+              "room": "tpl"
+            }
+          ]
+        },
+        {
+          "name": "tpl:admin",
+          "includes": [],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read",
+                "write",
+                "create",
+                "delete"
+              ],
+              "types": [
+                "tpl:Settings"
+              ],
+              "room": "tpl"
+            }
+          ]
+        },
+        {
+          "name": "tpl:renderer",
+          "includes": [],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read"
+              ],
+              "types": [
+                "tpl:Job",
+                "tpl:Template",
+                "tpl:Asset"
+              ],
+              "room": "tpl"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "create"
+              ],
+              "types": [
+                "tpl:Attempt"
+              ],
+              "room": "tpl"
+            }
+          ]
+        },
+        {
+          "name": "tpl:keeper",
+          "includes": [],
+          "rights": [
+            {
+              "sign": "+",
+              "art": [
+                "read"
+              ],
+              "types": [
+                "*"
+              ],
+              "room": "root"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "read",
+                "create",
+                "write"
+              ],
+              "types": [
+                "dms:Document",
+                "tpl:Generated"
+              ],
+              "room": "root"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "read",
+                "write",
+                "create"
+              ],
+              "types": [
+                "tpl:Job",
+                "tpl:Run"
+              ],
+              "room": "tpl"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "place",
+                "remove"
+              ],
+              "types": [
+                "tpl:Template"
+              ],
+              "room": "tpl/active"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "create",
+                "delete"
+              ],
+              "types": [
+                "base:Room"
+              ],
+              "room": "tpl/requests"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "grant"
+              ],
+              "types": [
+                "base:Assignment"
+              ],
+              "room": "tpl/requests"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "delete"
+              ],
+              "types": [
+                "tpl:Job"
+              ],
+              "room": "tpl/requests"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "place"
+              ],
+              "types": [
+                "tpl:Job",
+                "tpl:Run"
+              ],
+              "room": "tpl/requests"
+            },
+            {
+              "sign": "+",
+              "art": [
+                "remove"
+              ],
+              "types": [
+                "tpl:Job",
+                "tpl:Run"
+              ],
+              "room": "tpl"
+            }
+          ]
+        }
+      ],
+      "carriers": [
+        {
+          "name": "tpl:system",
+          "profiles": [
+            "tpl:keeper"
+          ]
+        }
+      ],
+      "operations": [
+        {
+          "name": "request",
+          "impersonates": [
+            "tpl:system"
+          ]
+        },
+        {
+          "name": "startRun",
+          "impersonates": [
+            "tpl:system"
+          ]
+        },
+        {
+          "name": "jobInput",
+          "impersonates": []
+        },
+        {
+          "name": "store",
+          "impersonates": [
+            "tpl:system"
+          ]
+        },
+        {
+          "name": "fail",
+          "impersonates": [
+            "tpl:system"
+          ]
+        },
+        {
+          "name": "guardJobDelete",
+          "impersonates": [],
+          "hookOnly": true
+        },
+        {
+          "name": "migrate012",
+          "impersonates": [],
+          "hookOnly": true
+        }
+      ],
+      "hooks": [
+        {
+          "type": "tpl:Job",
+          "on": "delete",
+          "phase": "before",
+          "op": "guardJobDelete"
+        },
+        {
+          "on": "activate",
+          "phase": "after",
+          "op": "migrate012"
+        },
+        {
+          "on": "upgrade",
+          "phase": "after",
+          "op": "migrate012"
+        }
+      ],
+      "placements": [
+        {
+          "name": "activeTemplate",
+          "type": "tpl:Template",
+          "on": "status",
+          "is": [
+            "active"
+          ],
+          "action": "place",
+          "target": "@tpl/active",
+          "fallback": "@tpl"
+        }
+      ],
+      "filters": {
+        "tpl:openJobs": {
+          "type": "tpl:Job",
+          "where": "state = 'open' and worker = 'templates'"
+        },
+        "tpl:openOfficeJobs": {
+          "type": "tpl:Job",
+          "where": "state = 'open' and worker = 'templates-office'"
+        },
+        "tpl:openLatexJobs": {
+          "type": "tpl:Job",
+          "where": "state = 'open' and worker = 'templates-latex'"
+        },
+        "tpl:failedJobs": {
+          "type": "tpl:Job",
+          "where": "state = 'failed'"
+        },
+        "tpl:activeTemplates": {
+          "type": "tpl:Template",
+          "where": "status = 'active'"
+        }
+      }
+    }
+  ]
+}

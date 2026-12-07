@@ -1,0 +1,26 @@
+{
+  "profiles": [
+    {
+      "name": "dms:reader",
+      "includes": [],
+      "rights": [
+        { "sign": "+", "art": ["read"], "types": ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], "room": "root" }
+      ]
+    },
+    {
+      "name": "dms:clerk",
+      "includes": ["dms:reader"],
+      "rights": [
+        { "sign": "+", "art": ["write", "create", "delete"], "types": ["dms:Document", "dms:Image", "dms:Binder"], "room": "root" },
+        { "sign": "+", "art": ["place", "remove"], "types": ["dms:Document", "dms:Image", "dms:Binder"], "room": "root" }
+      ]
+    },
+    {
+      "name": "test:roomReader",
+      "includes": [],
+      "rights": [
+        { "sign": "+", "art": ["read"], "types": ["base:Room"], "room": "root" }
+      ]
+    }
+  ]
+}

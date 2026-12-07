@@ -1,4 +1,4 @@
-//! Reading the kernel's object view: `{"id", "room", "types": [{"type"}], "parts": [{"type",
+//! Reading the kernel's object view: `{"id", "room", "rooms", "types": [{"type"}], "parts": [{"type",
 //! "attributes"}], "content", "texts", "references": {end: [ids]}, "referencesTruncated", "_version"}`.
 
 use serde_json::{Map, Value};
@@ -70,8 +70,17 @@ pub fn version(view: &Value) -> i64 {
     view.get("_version").and_then(Value::as_i64).unwrap_or(0)
 }
 
-pub fn room(view: &Value) -> Option<&str> {
-    view.get("room").and_then(Value::as_str)
+/// The rooms the object lies in, as far as the reader may read the room objects.
+pub fn rooms(view: &Value) -> Vec<String> {
+    view.get("rooms")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn has_content(view: &Value) -> bool {

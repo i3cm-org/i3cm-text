@@ -12,16 +12,19 @@
 //!   that room, so only someone who could file it there may ask for it.
 //!
 //! The job is written by the module's carrier: it holds the data as text `data`, its hash, the
-//! template's state (hash), the date of the document and the target room.
+//! template's state (hash), the date of the document and the target room. Jobs and runs lie in
+//! the caller's request room under `tpl/requests` (see `rooms`); the room work comes last,
+//! after every check and every read.
 
 use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
-use crate::view::{attr, has_content, part, refs, room, version};
+use crate::rooms::{in_room, prepare};
+use crate::view::{attr, has_content, part, refs, rooms, version};
 use crate::{
     DOCUMENT, Host, JOB, LINK_JOB_REQUESTER, LINK_JOB_RUN, LINK_JOB_SUBJECTS, LINK_JOB_TEMPLATE,
-    LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, MODULE_ROOM, RUN, TEMPLATE, TEXT_DATA,
-    bad_param, created, error, id_list, module_room, opt_str, required,
+    LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, RUN, TEMPLATE, TEXT_DATA, bad_param,
+    created, error, id_list, module_room, opt_str, required,
 };
 
 /// The cursor of a run whose last page was taken.
@@ -246,21 +249,48 @@ fn check_type(template: &TemplateInfo, view: &Value, id: &str) -> Result<(), Str
 }
 
 /// The room the document will go to, after checking that the caller could file it there.
+///
+/// 1. With the caller's handle: the first object can be read, and the caller may create a
+///    document in one of its rooms (`may` on the object needs no right on a room object).
+/// 2. With the carrier's handle: the rooms the object lies in (the caller may not read room
+///    objects, and then sees none).
+/// 3. One room: that one. Several: the one room the caller reads and may file in; otherwise
+///    `tpl.target_ambiguous`, naming only rooms the caller reads.
 fn target_room(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Result<String, String> {
+    let create = format!("create@{DOCUMENT}");
     let Some(first) = ids.first() else {
         let room = module_room(system)?;
-        if caller.may(&room, &format!("create@{DOCUMENT}"))? {
+        if caller.may(&room, &create)? {
             return Ok(room);
         }
         return Err(no_target());
     };
-    let view = caller.get(first).map_err(|_| unreadable(first))?;
-    if !caller.may(first, &format!("create@{DOCUMENT}"))? {
+    caller.get(first).map_err(|_| unreadable(first))?;
+    if !caller.may(first, &create)? {
         return Err(no_target());
     }
-    room(&view)
-        .map(String::from)
-        .ok_or_else(|| unreadable(first))
+    let all = rooms(&system.get(first).map_err(|_| unreadable(first))?);
+    match all.as_slice() {
+        [] => Err(unreadable(first)),
+        [one] => Ok(one.clone()),
+        _ => {
+            let mut candidates = vec![];
+            for r in &all {
+                if caller.may(r, &create)? {
+                    candidates.push(r.clone());
+                }
+            }
+            if candidates.len() == 1 {
+                return Ok(candidates.remove(0));
+            }
+            Err(error(
+                "tpl.target_ambiguous",
+                "the first object lies in several rooms, and the room for the document is not clear",
+                json!({ "object": first, "rooms": candidates, "count": candidates.len(),
+                    "hint": "ask for the document on an object that lies in one room, or for the right to read and file in exactly one of its rooms" }),
+            ))
+        }
+    }
 }
 
 fn no_target() -> String {
@@ -308,7 +338,8 @@ pub(crate) fn job_ops(
         values["title"] = json!(title);
     }
     let mut ops = vec![
-        json!({ "op": "create", "ref": local, "room": MODULE_ROOM, "types": { JOB: values } }),
+        // the room is set by the caller of this function: the request room
+        json!({ "op": "create", "ref": local, "types": { JOB: values } }),
         json!({ "op": "link", "reference": LINK_JOB_TEMPLATE, "from": local, "to": template.id }),
         json!({ "op": "link", "reference": LINK_JOB_REQUESTER, "from": local, "to": me }),
         json!({ "op": "text", "id": local, "textType": TEXT_DATA, "content": text }),
@@ -382,9 +413,13 @@ pub fn request(
     {
         values["title"] = json!(t.chars().take(200).collect::<String>());
     }
-    let result = system.order(&Value::Array(ops.clone()))?;
+    let values = ops[0]["types"][JOB].clone();
+    // last: the request room, and `requester` there in the same order as the job
+    let (room, mut all) = prepare(caller, system)?;
+    in_room(&mut ops, &room);
+    all.extend(ops);
+    let result = system.order(&Value::Array(all))?;
     let job = created(&result, "job")?;
-    let values = &ops[0]["types"][JOB];
     Ok(json!({ "job": job, "title": values.get("title"), "dataHash": values["dataHash"] }))
 }
 
@@ -488,7 +523,7 @@ pub fn start_run(
         }
         None => {
             let ops = vec![
-                json!({ "op": "create", "ref": "run", "room": MODULE_ROOM, "types": { RUN: {
+                json!({ "op": "create", "ref": "run", "types": { RUN: {
                     "filter": condition, "requestedAt": now, "total": 0, "cursor": null } } }),
                 json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": "run", "to": template.id }),
                 json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": "run", "to": me }),
@@ -546,6 +581,13 @@ pub fn start_run(
     if locals.is_empty() && run_id == "run" {
         // nothing to do on this page: no empty run is left behind
         return Ok(json!({ "run": null, "jobs": [], "skipped": skipped, "next": next }));
+    }
+    // last: the request room, only when this call creates a run or a job
+    if !ops.is_empty() {
+        let (room, mut all) = prepare(caller, system)?;
+        in_room(&mut ops, &room);
+        all.extend(ops);
+        ops = all;
     }
     let total = done_before + locals.len() as i64;
     // the cursor moves on even for a page without jobs, so that it is not taken again

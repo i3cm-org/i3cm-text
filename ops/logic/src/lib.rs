@@ -7,15 +7,24 @@
 //! with the rights of the person asking and opens a job that holds them. A drone takes open jobs
 //! by lock (filter `@tpl:openJobs`), asks `jobInput` for the worker's task and inputs, runs the
 //! worker and hands the result to `store`, or the worker's error to `fail`.
+//!
+//! Rights come from rooms, without conditions: jobs and runs lie in the requester's own room
+//! under `tpl/requests` (`rooms`), a hook keeps open jobs from being deleted (`hooks`), and a
+//! lifecycle hook moves the jobs of earlier versions there (`migrate`).
 
 pub mod data;
 pub mod drone;
+pub mod hooks;
+pub mod migrate;
 pub mod request;
+pub mod rooms;
 pub mod view;
 
 use serde_json::{Value, json};
 
 pub use drone::{fail, job_input, store};
+pub use hooks::guard_job_delete;
+pub use migrate::migrate012;
 pub use request::{request, start_run};
 
 pub const CARRIER_SYSTEM: &str = "tpl:system";
@@ -88,6 +97,15 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// What lies directly in a room and this identity may read: `{"objects": [{"id", "types"}],
+    /// "rooms": [{"id"}], "roomsMore", "next"}`; pass `next` as `cursor` (empty at first).
+    fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
+        Err(error(
+            "tpl.no_room_children",
+            "rooms cannot be listed here",
+            json!({}),
+        ))
+    }
     /// The bytes of a completed upload of this identity.
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
         Err(error("tpl.no_upload", "no such upload", json!({})))
@@ -116,7 +134,11 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// HTTP status of a module error.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "tpl.job_closed" | "tpl.template_changed" | "tpl.run_cursor" => 409,
+        "tpl.job_closed"
+        | "tpl.template_changed"
+        | "tpl.run_cursor"
+        | "tpl.job_open"
+        | "tpl.migration_too_large" => 409,
         "tpl.not_found" | "tpl.no_module_room" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"
@@ -129,7 +151,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"
         | "tpl.no_content"
-        | "tpl.too_many_objects" => 422,
+        | "tpl.too_many_objects"
+        | "tpl.target_ambiguous" => 422,
         _ => 400,
     }
 }
