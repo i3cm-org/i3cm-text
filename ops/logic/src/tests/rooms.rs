@@ -15,12 +15,8 @@ use crate::{ASSET, DOCUMENT, Host, JOB, RUN, TEMPLATE};
 
 const KEEPER: &str = "tpl:keeper";
 
-fn eid(e: &str) -> String {
-    serde_json::from_str::<Value>(e)
-        .ok()
-        .and_then(|v| v["error_id"].as_str().map(String::from))
-        .unwrap_or_else(|| e.to_string())
-}
+/// A case of T04 to T15 by name, as a function of the catalog.
+type Case = (&'static str, fn(&Catalog));
 
 fn ok(r: Result<Value, String>) -> Value {
     r.unwrap_or_else(|e| panic!("unexpected error: {e}"))
@@ -741,7 +737,7 @@ fn t16_requester_assigned_by_hand() {
 #[test]
 fn t17_every_keeper_row_is_needed() {
     let cat = Catalog::load();
-    let cases: [(&str, fn(&Catalog)); 12] = [
+    let cases: [Case; 12] = [
         ("T04", t04),
         ("T05", t05),
         ("T06", t06),
