@@ -189,15 +189,18 @@ unchanged.
 |---|---|---|
 | `tpl.bad_params` | 400 | a parameter is missing or wrong; `params.param` names it |
 | `tpl.not_found` | 404 | template, object, job or run does not exist or cannot be read |
-| `tpl.no_module_room` | 404 | the room `tpl` is missing |
+| `tpl.no_module_room` | 404 | the room `tpl`, `tpl/active` or `tpl/requests` is missing |
 | `tpl.job_closed` | 409 | the job is no longer open |
 | `tpl.template_changed` | 409 | the template changed after the request |
 | `tpl.run_cursor` | 409 | `after` is not the run's cursor |
+| `tpl.job_open` | 409 | a job that is not `done` or `failed` was to be deleted |
+| `tpl.migration_too_large` | 409 | `migrate012` without sections: too many jobs and runs to move in one call |
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |
 | `tpl.bad_data_rule` | 422 | invalid `dataRule`, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | data operation not on the allow-list |
 | `tpl.bad_template` | 422 | engine, output, route, standard or e-invoice do not fit |
+| `tpl.target_ambiguous` | 422 | the first object lies in several rooms and not exactly one is readable and allows filing; `params.rooms`, `params.count` |
 | `tpl.result_too_large` | 422 | result over 16 MiB |
 | `tpl.data_too_large` | 422 | data text over 4 MiB |
 | `tpl.too_many_objects` | 422 | more than 50 objects, or more than 100 at a followed end |

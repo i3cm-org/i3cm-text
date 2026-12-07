@@ -18,6 +18,8 @@ with a JSON body. Every parameter, answer and error is specified in
 | `jobInput` | drone | drone | answers the worker, its task and the inputs of a job |
 | `store` | drone | carrier, after checking the drone | files the result as a `dms:Document` and closes the job |
 | `fail` | drone | carrier, after checking the drone | records a failure; retries up to 3 attempts |
+| `guardJobDelete` | the kernel only (hook) | the deleting identity | lets a job be deleted only when it is `done` or `failed` |
+| `migrate012` | the kernel only (hook) | the carrier | moves jobs and runs of earlier versions into request rooms |
 
 The operations that write act as the module's carrier `tpl:system` (`impersonates: ["system"]`
 in `i3cm/module.ts`). No profile lets a person or a drone write a job, a run or a generated
@@ -41,8 +43,14 @@ Both run the same checks **in the caller's identity** before anything is written
 11. `documentDate`, if given, is a calendar date (`tpl.bad_params`);
 12. every object can be read (`tpl.not_found`);
 13. every object carries the template's `forType`, if set (`tpl.wrong_type`);
-14. the caller may create a `dms:Document` in the room of the first object, or in the room `tpl`
-    without objects (`tpl.no_target_rights`).
+14. the caller may create a `dms:Document` where the document goes: in a room of the first object,
+    or in the room `tpl` without objects (`tpl.no_target_rights`); an object in several rooms
+    needs exactly one room the caller reads and may file in (`tpl.target_ambiguous`).
+
+Then, last, the room work: the caller's request room below `tpl/requests` is found or created
+as the carrier, and `tpl:requester` is assigned there if the caller does not read the room yet;
+the run and the jobs are created in that room in the same order
+([MODULE.md, Rooms and rights](../../MODULE.md#rooms-and-rights)).
 
 Checks 7 to 10 exist so that a drone never takes a job it cannot run. Check 14 exists because the
 document holds data read with the caller's rights and lands where everyone who reads that room
@@ -110,10 +118,13 @@ object; the tenant must put it on the allow-list.
 
 ## Hooks
 
-The module declares **no hooks** today: no `before` or `commit` hooks on its types, no lifecycle
-hooks for activation or upgrade, no schedules. Everything it enforces happens inside its
-operations and through its profiles.
+Since 0.2.0 the module declares three hooks, both handlers marked `hookOnly`:
 
-The next milestone plans hooks (for example a check before a job is deleted and a check when a
-template is activated); they are described in [next-milestone.md](../next-milestone.md) and are
-**not built**.
+| Hook | Handler | Does |
+|---|---|---|
+| `before` `delete` on `tpl:Job` | `guardJobDelete` | refuses the delete with `tpl.job_open` (409) unless the job is `done` or `failed`; for everyone |
+| `activate` | `migrate012` | moves jobs and runs from the room `tpl` into request rooms, one page per call (`more`, `state`) |
+| `upgrade` | `migrate012` | the same; which of the two runs depends on the tenant's history |
+
+Details: [MODULE.md, Hooks](../../MODULE.md#hooks). The module has no schedules. The placement
+rule `activeTemplate` is not a hook: the kernel applies it.

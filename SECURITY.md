@@ -382,6 +382,36 @@ When the library is used natively, without WebAssembly, items 1 and 2 need a sep
 process with operating-system limits. Do not run untrusted Typst templates in a
 long-lived native process without them.
 
+## Rights in the module (0.2.0)
+
+The module `tpl` grants rights through rooms; no right carries a condition
+([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). What protects
+whom:
+
+| Protection | Where | Test |
+|---|---|---|
+| Users read only active templates and their assets: they hold `read` in `tpl/active`, where only the placement rule `activeTemplate` puts templates | `i3cm/module.ts` (profile `user`, `placements`) | `t14_profile_rows_replace_the_old_conditions` |
+| An account reads only its own jobs and runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `t04_a_first_request_makes_the_room_and_the_assignment`, `t05_later_calls_reuse_room_and_assignment`, `t07_one_room_per_account` |
+| `tpl:requester` assigned the usual way (with the profile's rooms) gives nothing: its fixed room `tpl/active` holds no job | `i3cm/module.ts` (profile `requester`) | `t16_requester_assigned_by_hand` |
+| An open job cannot be deleted, by anyone | `ops/logic/src/hooks.rs` | `t08_only_done_or_failed_jobs_go`, `t14_profile_rows_replace_the_old_conditions` |
+| The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `target_room` in `ops/logic/src/request.rs` | `t09_target_room_in_three_steps` |
+| The migration assigns nothing, so an account whose `tpl:user` was withdrawn does not get its jobs back by the upgrade | `ops/logic/src/migrate.rs` | `t11_migration_moves_jobs_and_runs` |
+| The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `t17_every_keeper_row_is_needed`, `t18_the_carrier_must_hold_what_it_grants` |
+
+These tests run against `World`, a model of the kernel, not against the kernel itself.
+
+Residual risks of the rights:
+
+- **`tpl:requester` assigned by hand at `tpl/requests`, `tpl` or `root`** (with
+  `profileRooms: false`) lets its holder read every account's jobs, including the data of open
+  jobs. Only the module should assign this profile. The kernel cannot yet reserve a profile to
+  a module's carrier; tenant administrators must not assign it (see
+  [MODULE.md](MODULE.md#never-assign-tplrequester-by-hand-elsewhere)).
+- **A template created directly in `tpl/active`** is readable by every user whatever its
+  status. Only authors can do that.
+- **Losing `tpl:user` does not end access to one's own jobs:** `tpl:requester` at the request
+  room stays until an administrator ends it.
+
 ## Residual risks
 
 - **PDF/A conformance is checked on samples only.** An e-invoice PDF is written as

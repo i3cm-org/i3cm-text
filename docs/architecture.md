@@ -79,8 +79,11 @@ The module brings templates into an i3cm tenant. It consists of:
 
 - **Types and profiles** (`i3cm/`, TypeScript compiled by the kernel's `typecat`): the types
   `tpl:Template`, `tpl:Asset`, `tpl:Job`, `tpl:Attempt`, `tpl:Run`, `tpl:Settings` and
-  `tpl:Generated`; one room `tpl`; the profiles `user`, `author`, `admin`, `renderer` and
-  `keeper`; the carrier `system`; five named filters; three aspects. See
+  `tpl:Generated`; the rooms `tpl`, `tpl/active` and `tpl/requests`; the placement rule
+  `activeTemplate`; the profiles `user`, `requester`, `author`, `admin`, `renderer` and
+  `keeper`, all without conditions; the carrier `system`; the hooks `guardJobDelete` and
+  `migrate012`; five named filters; three aspects. Version 0.2.0 is a pre-build pending kernel
+  support ([0021](decisions/0021-rights-through-rooms-without-conditions.md)). See
   [developer/types.md](developer/types.md).
 - **The operations component** (`ops/`): the crate `tpl-logic` holds the logic against a small
   `Host` trait, the crate `tpl-ops` connects it to the kernel's module interface. The component

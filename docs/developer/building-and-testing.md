@@ -67,11 +67,25 @@ node <kernel checkout>/tools/typecat/pack.mjs worker worker-office \
 cd ops
 cargo build --release --target wasm32-wasip2 -p tpl-ops
 # target/wasm32-wasip2/release/tpl_ops.wasm
-cargo test -p tpl-logic
+TPL_CATALOG=$PWD/logic/src/tests/fixtures/catalog-prebuild.json cargo test -p tpl-logic
 ```
 
-The tests of `tpl-logic` run without a kernel: a fake `Host` serves prepared objects and records
-the orders (`ops/logic/src/tests/`).
+The tests of `tpl-logic` run without a kernel (`ops/logic/src/tests/`). A fake `Host` serves
+prepared objects and records the orders. `World` is a stateful model of the kernel's rooms,
+placements, assignments, rights, orders, hooks and transactions; it reads the module's catalog
+from the file `TPL_CATALOG` names and fails every test that builds it when the variable or the
+file is missing. Profiles of other modules come from `fixtures/foreign-profiles.json`.
+
+Until the kernel's `typecat` knows placement rules, `tools/prebuild-catalog.mjs` writes that
+catalog from `i3cm/module.ts` (Node 22):
+
+```sh
+node --experimental-strip-types tools/prebuild-catalog.mjs          # write
+node --experimental-strip-types tools/prebuild-catalog.mjs --check  # fail if out of date
+```
+
+The file is never edited by hand. Against a kernel with placement rules, `typecat` writes the
+catalog instead and the script goes.
 
 Pack the module; it requires `dms`, whose sources the kernel checkout ships:
 
@@ -90,9 +104,13 @@ The `dms` types must match the kernel the module is installed into.
 workflow, against the kernel tag `v0.11.1`:
 
 1. `cargo fmt --check` in the library and the three workers;
-2. `typecat check` of the module against the kernel's types and the `dms` sources;
-3. `cargo clippy -D warnings` and `cargo test --locked` for `tpl-logic`, the library and the three
-   workers.
+2. while 0.2.0 is a pre-build: `tools/prebuild-catalog.mjs --check` instead of `typecat check`
+   (the kernel tag's `typecat` does not know placement rules); against a kernel that does,
+   `typecat check` of the module against the kernel's types and the `dms` sources comes back;
+3. `cargo clippy -D warnings` and `cargo test --locked` for `tpl-logic` (with `TPL_CATALOG`), the
+   library and the three workers.
+
+The pre-build is not packed: the shared workflow packs only on a tag.
 
 ## Tests beyond CI
 

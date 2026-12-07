@@ -2,7 +2,9 @@
 
 ## Templates and assets
 
-A template is a `tpl:Template` in the room `tpl`; its content is the template file. Every file the
+A template is a `tpl:Template` in the room `tpl`; its content is the template file. Create
+templates there, not in `tpl/active`: a template created directly in `tpl/active` is readable by
+every user whatever its status. Every file the
 template uses (logo, fonts, Typst includes, pictures) is a `tpl:Asset`, linked to the template and
 named as the template uses it. Authors (`tpl:author`) create and change both.
 
@@ -34,7 +36,8 @@ Writing the template itself: [../developer/template-language.md](../developer/te
 ### Status
 
 - `draft`: only authors can use it, for trying it out.
-- `active`: every `tpl:user` can read it and ask for documents.
+- `active`: every `tpl:user` can read it and ask for documents. A rule places it in the room
+  `tpl/active` as well, where users read it; with any other status that placement is taken back.
 - `retired`: no longer offered; existing documents keep their reference.
 
 Retiring, renaming, or changing the title pattern, data rule, kind, `forType` or texts does not
