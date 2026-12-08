@@ -185,6 +185,10 @@ unchanged.
 
 ### Module (`tpl.…`)
 
+`tpl.job_open`, `tpl.target_ambiguous`, `tpl.migration_too_large` and the rooms `tpl/active`
+and `tpl/requests` belong to version 0.2.0, a pre-build that cannot be loaded into a released
+kernel yet (see the top of [MODULE.md](../../MODULE.md)).
+
 | Id | Status | Meaning |
 |---|---|---|
 | `tpl.bad_params` | 400 | a parameter is missing or wrong; `params.param` names it |

@@ -350,9 +350,11 @@ Version 0.2.0 has no `selfService` notes: they only mattered for rights with con
 An author's right to create templates at `tpl` reaches `tpl/active`, so an author can create
 a template directly in `tpl/active`. Such a template is readable by every user whatever its
 status: the placement rule only manages the placement it made itself; a placement made by
-hand stays. `request` still rejects such a draft for users with `tpl.template_inactive`.
-Create templates in the room `tpl`; the rule places them in `tpl/active` once they are
-active.
+hand stays. `request` and `startRun` still reject such a draft for users with
+`tpl.template_inactive`. The same holds for an asset created with the room `tpl/active`: it
+stays readable to users when its template goes back to `draft` or `retired`. This happens by
+mistake more easily than on purpose (for example a client that creates an object "in the room of the template" and takes `room` from the template's object view, which for an active template may name `tpl/active`). Create templates and assets in the room
+`tpl`; the rule places templates in `tpl/active` once they are active.
 
 Only `tpl:keeper` names `tpl:Generated`. Neither `tpl:user` nor `tpl:author` reads it
 through a profile of this module.
@@ -422,7 +424,13 @@ an account gets `tpl:requester` at its next `request` or `startRun`.
 - Where the kernel does not offer answers in sections, the hook counts first, without
   writing, and moves everything in one call up to 1,000 jobs and runs. Above that it writes
   nothing and fails with `tpl.migration_too_large` (409, `params.count`, `params.limit`).
-  Count the jobs and runs in `tpl` before an upgrade on such a kernel.
+  Jobs and runs without an account count too, and they stay: more than 1,000 of them block
+  the hook on such a kernel for good. Count the jobs and runs in `tpl` before an upgrade on
+  such a kernel.
+- Moving jobs takes the room-tree lock, as `request` does. A call of the hook can therefore
+  end with `order.retry` while requests run. Where the kernel runs the hook while it syncs
+  the module, the module then stays pending in the tenant until the next sync. Upgrade when
+  the tenant is quiet, or sync again after such a failure.
 - If the hook cannot read an object of the page, the call ends with that error instead of
   skipping the object. This is deliberate: a migration that skips objects it cannot read
   would report totals that are not true. What earlier pages moved stays moved; a new run
@@ -451,7 +459,10 @@ Changes in behaviour against 0.1.9:
 2. `tpl:user` and `tpl:author` may have to be assigned again (see the table).
 3. Whoever loses `tpl:user` keeps `tpl:requester` at their request room and still reads
    their jobs there, until the tenant administrator ends that assignment. In 0.1.9 this
-   ended with the profile.
+   ended with the profile. When you take `tpl:user` from an account, also end its
+   `tpl:requester` assignment; it lies in the room `tpl/requests/<account id>`. Any account
+   whose `request` or `startRun` creates a job gets `tpl:requester`, also one that reads
+   active templates through another profile than `tpl:user`.
 4. A job that is not `done` or `failed` cannot be deleted by anyone, administrators
    included (`tpl.job_open`, 409, instead of "not found"). See [`guardJobDelete`](#guardjobdelete)
    for how to end a job no drone finishes.
@@ -459,9 +470,10 @@ Changes in behaviour against 0.1.9:
    [Where the document goes](#where-the-document-goes).
 6. An account that already reads its request room for another reason does not get
    `tpl:requester`, see [Request rooms](#request-rooms).
-7. An author can create a template directly in `tpl/active`; it is then readable by users
-   in every status (see [Profiles and the carrier](#profiles-and-the-carrier)). `request`
-   still rejects it for users with `tpl.template_inactive`.
+7. An author can create a template or an asset directly in `tpl/active`; it is then
+   readable by users in every status (see [Profiles and the carrier](#profiles-and-the-carrier)).
+   `request` and `startRun` still reject such a template for users with
+   `tpl.template_inactive`.
 
 Nothing else changes: templates, engines, workers, e-invoices, data rules, titles, error
 ids and the drone job contract are as in 0.1.9.

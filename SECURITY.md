@@ -384,6 +384,9 @@ long-lived native process without them.
 
 ## Rights in the module (0.2.0)
 
+Version 0.2.0 is a pre-build that cannot be loaded into a released kernel yet (see the top of
+[MODULE.md](MODULE.md)); this section describes it, not 0.1.9.
+
 The module `tpl` grants rights through rooms; no right carries a condition
 ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). What protects
 whom:
@@ -407,12 +410,19 @@ Residual risks of the rights:
   jobs. Only the module should assign this profile. The kernel cannot yet reserve a profile to
   a module's carrier; tenant administrators must not assign it (see
   [MODULE.md](MODULE.md#never-assign-tplrequester-by-hand-elsewhere)).
-- **A template created directly in `tpl/active`** is readable by every user whatever its
-  status. Only authors can do that. The placement rule only manages the placements it made
-  itself, so a placement made by hand stays. `request` still rejects such a draft for users
-  with `tpl.template_inactive`.
+- **A template or an asset created directly in `tpl/active`** is readable by every user
+  whatever its status (or its template's status). Only authors can do that, and it happens
+  more easily by mistake than on purpose (for example a client that creates an object "in the room of the template" and takes `room` from the template's object view, which for an active template may name `tpl/active`). The placement rule only manages the
+  placements it made itself, so a placement made by hand stays. `request` and `startRun`
+  still reject such a draft for users with `tpl.template_inactive`.
 - **Losing `tpl:user` does not end access to one's own jobs:** `tpl:requester` at the request
-  room stays until an administrator ends it.
+  room stays until an administrator ends it. When you take `tpl:user` from an account, also
+  end its `tpl:requester` assignment at the room `tpl/requests/<account id>`.
+- **`tpl:requester` goes to any account whose request creates a job,** also to one that reads
+  active templates through another profile than `tpl:user`.
+- **A job's `targetRoom` tells the requester the id of the room the document goes to,** also
+  where the kernel hides that room from them. They may file documents there anyway; they
+  learn nothing but the id.
 
 ## Residual risks
 

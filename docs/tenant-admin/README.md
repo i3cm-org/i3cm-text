@@ -63,6 +63,10 @@ room for another reason (for example a right on `base:Room`) is not assigned `tp
 by the module and does not see its jobs; assign `tpl:requester` to that account at its own
 request room only.
 
+**Taking `tpl:user` away does not end access to one's own jobs.** The account keeps
+`tpl:requester` at its request room. When you take `tpl:user` from an account, also end its
+`tpl:requester` assignment at `tpl/requests/<account id>` (find it with `GET /v1/assignments`).
+
 A job that is not `done` or `failed` cannot be deleted, not even by an administrator. To end a
 job no drone will finish, assign yourself `tpl:renderer` and call
 `tpl:fail {"id", "status": "failed", "errorId", "description"}`; then delete it.

@@ -9,17 +9,23 @@
 //!   assignment's room otherwise, and in every room below.
 //! * `World::call`, `World::order_as` and each `World::lifecycle` are one transaction each: a
 //!   failure restores the state from their start, across all orders inside.
-//! * Placements remember who made them: the placement rule manages only its own (and moves an
-//!   object to the rule's fallback room rather than take its last placement); `remove` of an
-//!   object's last placement is `object.last_room`, of a placement the rule owns
-//!   `placement.owned`.
-//! * Every call of a handle is logged (`World::log`), so tests can check the order of reads and
+//! * Placements carry their origin, by hand or by the placement rule, and both can lie in the
+//!   same room. The rule manages only its own (and moves an object to the rule's fallback room
+//!   rather than take its last placement). `place` and `remove` by hand answer as the kernel
+//!   does: `object.not_found` for an object the caller cannot read, `rights.denied` without the
+//!   right, `object.not_in_room` for a room the object is not in, `placement.owned` where only
+//!   the rule's placement lies (where one by hand lies next to it, only that one ends), and
+//!   `object.last_room` for the last placement. `placement.denied` comes only from the rule.
+//! * Every host call is recorded (`World::calls`), so tests can check the order of reads and
 //!   writes.
+//! * An account reads its own account object, as the kernel shows the caller its own account.
 //!
-//! Assumption, to be checked against the kernel: on `delete` the `before` hooks run before the
-//! rights of the delete are checked. A caller who cannot read the job therefore gets the hook's
-//! `tpl.not_found`; a kernel that checks rights first would answer `object.not_found` or
-//! `rights.denied` instead.
+//! Assumptions of this model, to be checked against the kernel:
+//!
+//! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
+//!   who cannot read the job therefore gets the hook's `tpl.not_found`.
+//! * When the rule takes back its placement, the carrier needs `remove` in the target room
+//!   (the carrier's row for the rule carries it). The kernel may not ask for it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +83,8 @@ struct State {
     short_pages: Option<usize>,
     /// (object, room) placements the placement rule made.
     rule_placed: BTreeSet<(String, String)>,
+    /// (object, room) where a placement by hand lies next to the rule's own.
+    hand_too: BTreeSet<(String, String)>,
 }
 
 pub struct World {
@@ -84,6 +92,8 @@ pub struct World {
     st: RefCell<State>,
     depth: Cell<u32>,
     log: RefCell<Vec<String>>,
+    /// Objects whose `get` fails with the given error id, for every identity.
+    get_fails: RefCell<BTreeMap<String, String>>,
 }
 
 fn kerr(id: &str, description: &str) -> String {
@@ -128,6 +138,7 @@ impl World {
             st: RefCell::new(st),
             depth: Cell::new(0),
             log: RefCell::new(vec![]),
+            get_fails: RefCell::new(BTreeMap::new()),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -337,6 +348,16 @@ impl World {
         self.log.borrow().clone()
     }
 
+    /// From now on every `get` of `id` fails with the kernel error `error_id` (as a room that
+    /// vanished after a query, or a passing failure); `None` ends it.
+    pub fn fail_get(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.get_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
     pub fn clear_calls(&self) {
         self.log.borrow_mut().clear();
     }
@@ -540,8 +561,8 @@ impl World {
     }
 
     fn readable(&self, st: &State, who: &str, o: &Obj) -> bool {
-        // an account reads itself
-        if o.id == who {
+        // an account reads its own account object (the kernel shows it as `base:Carrier`)
+        if o.id == who && o.types.iter().any(|t| t == ACCOUNT) {
             return true;
         }
         self.all_types(st, who, o, "read")
@@ -1033,28 +1054,41 @@ impl World {
                     let id = res(&locals, &op["id"]);
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
-                    let ok = (kind == "remove" || self.readable(&st, who, o))
-                        && o.types
-                            .iter()
-                            .all(|t| self.grants(&st, who, kind, t, &room));
-                    if !ok {
-                        return Err(kerr("placement.denied", &format!("{kind} in {room}")));
+                    if !self.readable(&st, who, o) {
+                        return Err(not_found(&id));
                     }
-                    if kind == "remove" && o.rooms.contains(&room) {
-                        if st.rule_placed.contains(&(id.clone(), room.clone())) {
-                            return Err(kerr("placement.owned", "the placement belongs to a rule"));
-                        }
-                        if o.rooms.len() == 1 {
-                            return Err(kerr("object.last_room", "an object keeps one room"));
-                        }
+                    if !o
+                        .types
+                        .iter()
+                        .all(|t| self.grants(&st, who, kind, t, &room))
+                    {
+                        return Err(denied(&format!("{kind} in {room}")));
                     }
-                    let o = st.objects.get_mut(&id).unwrap();
+                    let key = (id.clone(), room.clone());
+                    let there = o.rooms.contains(&room);
+                    let by_rule = st.rule_placed.contains(&key);
+                    let by_hand = there && (!by_rule || st.hand_too.contains(&key));
                     if kind == "place" {
-                        if !o.rooms.contains(&room) {
-                            o.rooms.push(room);
+                        if !there {
+                            st.objects.get_mut(&id).unwrap().rooms.push(room);
+                        } else if !by_hand {
+                            st.hand_too.insert(key);
                         }
+                    } else if !there {
+                        return Err(kerr("object.not_in_room", "the object is not in the room"));
+                    } else if !by_hand {
+                        return Err(kerr("placement.owned", "the placement belongs to a rule"));
+                    } else if by_rule {
+                        // the placement by hand ends; the object stays through the rule
+                        st.hand_too.remove(&key);
+                    } else if o.rooms.len() == 1 {
+                        return Err(kerr("object.last_room", "an object keeps one room"));
                     } else {
-                        o.rooms.retain(|r| *r != room);
+                        st.objects
+                            .get_mut(&id)
+                            .unwrap()
+                            .rooms
+                            .retain(|r| *r != room);
                     }
                 }
                 "delete" => {
@@ -1164,8 +1198,9 @@ impl World {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let wanted = is.iter().any(|v| v == value);
-                let there = o.rooms.contains(&target);
-                if wanted && !there {
+                let key = (id.clone(), target.clone());
+                let own = st.rule_placed.contains(&key);
+                if wanted && !own {
                     if !self.readable(&st, SYSTEM, o)
                         || !o
                             .types
@@ -1174,9 +1209,13 @@ impl World {
                     {
                         return Err(kerr("placement.denied", "rule activeTemplate: place"));
                     }
-                    st.objects.get_mut(id).unwrap().rooms.push(target.clone());
-                    st.rule_placed.insert((id.clone(), target.clone()));
-                } else if !wanted && st.rule_placed.contains(&(id.clone(), target.clone())) {
+                    if o.rooms.contains(&target) {
+                        st.hand_too.insert(key.clone());
+                    } else {
+                        st.objects.get_mut(id).unwrap().rooms.push(target.clone());
+                    }
+                    st.rule_placed.insert(key);
+                } else if !wanted && own {
                     if !o
                         .types
                         .iter()
@@ -1184,7 +1223,11 @@ impl World {
                     {
                         return Err(kerr("placement.denied", "rule activeTemplate: remove"));
                     }
-                    st.rule_placed.remove(&(id.clone(), target.clone()));
+                    st.rule_placed.remove(&key);
+                    if st.hand_too.remove(&key) {
+                        // the placement by hand stays
+                        continue;
+                    }
                     let o = st.objects.get_mut(id).unwrap();
                     o.rooms.retain(|r| *r != target);
                     if o.rooms.is_empty() {
@@ -1313,13 +1356,18 @@ pub struct Handle<'a> {
 
 impl Host for Handle<'_> {
     fn me(&self) -> String {
+        self.w.note(&self.who, "me", "");
         self.who.clone()
     }
     fn get(&self, id: &str) -> Result<Value, String> {
         self.w.note(&self.who, "get", id);
+        if let Some(e) = self.w.get_fails.borrow().get(id) {
+            return Err(kerr(e, "prepared failure"));
+        }
         self.w.view(&self.who, id)
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.w.note(&self.who, "ends", &format!("{id} {end}"));
         let v = self.w.view(&self.who, id)?;
         let ids: Vec<Value> = v["references"][end]
             .as_array()
@@ -1377,6 +1425,7 @@ impl Host for Handle<'_> {
             .ok_or_else(|| kerr("text.not_found", text_type))
     }
     fn rooms(&self) -> Result<Value, String> {
+        self.w.note(&self.who, "rooms", "");
         Ok(json!(self.w.st.borrow().module_rooms))
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
@@ -1384,9 +1433,11 @@ impl Host for Handle<'_> {
         Ok(self.w.may(&self.who, id, art))
     }
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
+        self.w.note(&self.who, "room_children", room);
         self.w.room_children(&self.who, room, limit, cursor)
     }
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
+        self.w.note(&self.who, "upload", handle);
         let st = self.w.st.borrow();
         let data = st
             .uploads
@@ -1398,6 +1449,8 @@ impl Host for Handle<'_> {
         Ok(data.clone())
     }
     fn put_upload(&self, data: &[u8]) -> Result<String, String> {
+        self.w
+            .note(&self.who, "put_upload", &data.len().to_string());
         let mut st = self.w.st.borrow_mut();
         let n = st.uploads.len() + 1;
         let h = format!("upl_{n}");

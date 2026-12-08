@@ -1,5 +1,8 @@
 # Templates in a tenant
 
+This page describes version 0.2.0, a pre-build that cannot be loaded into a released kernel
+yet (see the top of [MODULE.md](../../MODULE.md)).
+
 ## Templates and assets
 
 A template is a `tpl:Template` in the room `tpl`; its content is the template file. Create

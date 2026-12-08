@@ -143,8 +143,21 @@ fn t04(cat: &Catalog) {
     assert!(
         log[first_room..].iter().all(|l| !l.starts_with("N get")
             && !l.starts_with("N query")
-            && !l.starts_with("N text")),
+            && !l.starts_with("N text")
+            && !l.starts_with("N ends")
+            && !l.starts_with("N upload")),
         "no read of the caller after the room work started: {log:?}"
+    );
+    // the carrier only looks for rooms, reads them and writes after that
+    assert!(
+        log[first_room..]
+            .iter()
+            .all(|l| !l.starts_with("tpl:system ")
+                || l.starts_with("tpl:system query base:Room")
+                || l.starts_with("tpl:system get ")
+                || l.starts_with("tpl:system order ")
+                || l.starts_with("tpl:system me ")),
+        "no other carrier call after the room work started: {log:?}"
     );
     let orders: Vec<&String> = log.iter().filter(|l| l.contains(" order ")).collect();
     assert_eq!(orders.len(), 2, "room, then assignment and job: {orders:?}");
@@ -321,6 +334,25 @@ fn t07(cat: &Catalog) {
         vec![r1]
     );
     assert_eq!(s.w.rooms_named("N").len(), 2, "no third room");
+    // (c) a room found by the search is gone when read: skipped, a new one is made
+    let s = setup(cat);
+    let gone = s.w.add_room("N", &s.w.room("tpl/requests"));
+    s.w.fail_get(&gone, Some("object.not_found"));
+    let job = ok(request(&s, "N", &s.doc))["job"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rooms = s.w.obj(&job).unwrap().rooms;
+    assert_eq!(rooms.len(), 1);
+    assert_ne!(rooms[0], gone);
+    // (d) any other error of the read ends the call, and nothing is written
+    let s = setup(cat);
+    let room = s.w.add_room("N", &s.w.room("tpl/requests"));
+    s.w.fail_get(&room, Some("order.retry"));
+    let before = s.w.snapshot_ids();
+    let e = err(request(&s, "N", &s.doc));
+    assert_eq!(e["error_id"], "order.retry");
+    assert_eq!(s.w.snapshot_ids(), before, "nothing written");
 }
 
 fn t08(cat: &Catalog) {
@@ -394,6 +426,9 @@ fn t09(cat: &Catalog) {
         .unwrap()
         .to_string();
     assert_eq!(w.obj(&job).unwrap().parts[JOB]["targetRoom"], json!(s.docs));
+    // R reads its request room through reading rooms: a room, no requester assignment
+    the_room(w, "R");
+    assert_eq!(requester_count(w, "R"), 0);
     // (c) two rooms, may file in both
     let e = err(request(&s, "R2", &both));
     assert_eq!(e["error_id"], "tpl.target_ambiguous");
@@ -508,7 +543,14 @@ fn t10(cat: &Catalog) {
     let e = err(request(&s, "N", &s.doc));
     assert_eq!(e["error_id"], "tpl.no_module_room");
     assert_eq!(e["status"], 404);
+    assert_eq!(e["params"]["room"], "tpl/requests");
     assert_eq!(s.w.snapshot_ids(), before, "nothing written");
+    // a request without an object needs the room tpl
+    let s = setup(cat);
+    s.w.forget_module_room("tpl");
+    let e = err(s.w.call("N", "request", json!({ "template": s.t })));
+    assert_eq!(e["error_id"], "tpl.no_module_room");
+    assert_eq!(e["params"]["room"], "tpl");
 }
 
 /// Five jobs and two runs of two accounts in the room `tpl`, one job open, one without a
@@ -613,7 +655,7 @@ fn t12(cat: &Catalog) {
     let k8 = keeper_row(cat, &["place"], "tpl/requests");
     w.set_catalog(cat.without_row(KEEPER, k8));
     let e = err(w.lifecycle("upgrade", Some(first["state"].clone())));
-    assert_eq!(e["error_id"], "placement.denied");
+    assert_eq!(e["error_id"], "rights.denied");
     assert_eq!(w.in_room(&w.room("tpl"), JOB).len(), 252);
 }
 
@@ -763,6 +805,43 @@ fn t14(cat: &Catalog) {
     ));
     let rooms = w.obj(&second).unwrap().rooms;
     assert!(rooms.contains(&tpl) && rooms.contains(&active), "{rooms:?}");
+    // an asset an author creates with the room tpl/active is readable to users, though its
+    // template is a draft they cannot read
+    let third = w.object(
+        &[(TEMPLATE, json!({ "name": "Third", "status": "draft" }))],
+        &[&tpl],
+    );
+    let r = ok(w.order_as(
+        "AU",
+        json!([{ "op": "create", "ref": "a", "room": "tpl/active",
+                 "types": { ASSET: { "name": "x.png" } } },
+               { "op": "link", "reference": "tpl:Asset.template", "from": "a", "to": third }]),
+    ));
+    let loose = r["a"].as_str().unwrap();
+    assert!(w.handle("N").get(&third).is_err());
+    assert!(w.handle("N").get(loose).is_ok());
+    // remove from a room the object is not in
+    let e = err(w.order_as(
+        "G",
+        json!([{ "op": "remove", "id": second, "room": s.docs }]),
+    ));
+    assert_eq!(e["error_id"], "object.not_in_room");
+    // a placement by hand next to the rule's own: removing it by hand works, and the object
+    // stays in tpl/active through the rule
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "place", "id": s.t, "room": "tpl/active" }]),
+    ));
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "remove", "id": s.t, "room": "tpl/active" }]),
+    ));
+    assert!(w.obj(&s.t).unwrap().rooms.contains(&active));
+    let e = err(w.order_as(
+        "G",
+        json!([{ "op": "remove", "id": s.t, "room": "tpl/active" }]),
+    ));
+    assert_eq!(e["error_id"], "placement.owned");
 }
 
 fn t15(cat: &Catalog) {
