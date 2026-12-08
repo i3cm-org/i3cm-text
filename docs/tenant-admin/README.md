@@ -17,9 +17,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" $SERVER/v1/modules/tpl/activate
 ```
 
 The module requires `base` and `dms` (both always active). Activation creates the rooms `tpl`,
-`tpl/active` and `tpl/requests`, the profiles and the carrier `tpl:system`. The module brings rights that reach the root room (its
-carrier files documents in every room and reads every type to link them), so activation reports
-them as `red`; that is expected ([0002](../decisions/0002-carrier-reads-every-type.md)).
+`tpl/active` and `tpl/requests`, the profiles and the carrier `tpl:system`. The module brings
+rights that reach the root room (its carrier files documents in every room and reads every
+type to link them), so activation reports them as `red`; that is expected
+([0002](../decisions/0002-carrier-reads-every-type.md)).
+
+This page describes version 0.2.0, a pre-build that cannot be loaded into a released kernel
+yet (see the top of [MODULE.md](../../MODULE.md)). For 0.1.9, profiles carry conditions and
+there are no request rooms.
 
 ## Profiles
 

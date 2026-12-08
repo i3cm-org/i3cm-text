@@ -118,7 +118,8 @@ object; the tenant must put it on the allow-list.
 
 ## Hooks
 
-Since 0.2.0 the module declares three hooks, both handlers marked `hookOnly`:
+Since 0.2.0 (a pre-build that cannot be loaded into a released kernel yet, see the top of
+[MODULE.md](../../MODULE.md)) the module declares three hooks, both handlers marked `hookOnly`:
 
 | Hook | Handler | Does |
 |---|---|---|

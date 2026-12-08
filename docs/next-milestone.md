@@ -6,13 +6,18 @@
 > here is final. Where a point is undecided it is listed under [Open questions](#open-questions);
 > do not build on it.
 
+> **Pre-build 0.2.0.** On a branch, version 0.2.0 of `tpl` already builds two parts of this
+> page: rights through rooms instead of conditions, and the hook that refuses deleting an open
+> job (see the top of [MODULE.md](../MODULE.md)). It still carries the namespace `tpl` and needs
+> kernel support that is not released. The rest of this page is still planned.
+
 ## Why
 
 The kernel is moving to version 0.12. Two of its changes affect this module directly:
 
 - **Rights without conditions.** Kernel 0.12 refuses module packages whose rights carry
-  conditions (`when`). The module `tpl` uses conditions today (active templates, own jobs). It
-  must express the same with rooms.
+  conditions (`when`). The module `tpl` 0.1.9 uses conditions (active templates, own jobs);
+  the pre-build 0.2.0 expresses the same with rooms.
 - **Templates, runs and results become a base function.** The kernel's direction is that making
   texts and documents from data through templates belongs to every installation. The module that
   carries it becomes a **mandatory module** named `text`, which takes over `tpl`. The repository
@@ -55,8 +60,9 @@ Points marked **decided** are decisions of the product owner (records
   the workers are meant to refuse it, following the rule that nothing falls back silently.
 - *proposed* — **Documents are never overwritten.** Making a document again creates a new document that refers
   to the old one.
-- *proposed* — **Hooks.** Checks that today are conditions or not done at all (deleting an open job, checking a
-  template when it becomes active) are meant to move into hooks of the module.
+- *proposed* — **Hooks.** Checks that in 0.1.9 are conditions or not done at all are meant to move into hooks of
+  the module. The pre-build 0.2.0 has the hook for deleting an open job; checking a template
+  when it becomes active is still planned.
 
 What stays: the threat model, the engines' sandboxes and the requirement of an isolating runner
 for LaTeX in production. A rule about who may write which engine is a rule about roles, not a

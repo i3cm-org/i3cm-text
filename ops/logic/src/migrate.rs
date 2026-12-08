@@ -84,6 +84,8 @@ fn move_page(
     let mut orphans = 0;
     let mut by_account: Vec<(String, Vec<String>)> = vec![];
     for id in &p.ids {
+        // Deliberate: an object that cannot be read now (gone since the listing, or a kernel
+        // error) ends the call; nothing is left half done without an error.
         let view = host.get(id)?;
         match refs(&view, "requestedBy").into_iter().next() {
             None => orphans += 1,
@@ -111,10 +113,11 @@ fn move_page(
 
 /// The hook's logic with the protocol as a parameter, so that every kernel can be tested.
 pub fn migrate(host: &dyn Host, params: &Value, sections: Sections) -> Result<Value, String> {
-    let on = opt_str(params, "on")?.unwrap_or("upgrade");
+    // only an explicit `upgrade` counts as one: anything else takes the safe way
+    let upgrade = opt_str(params, "on")? == Some("upgrade");
     let in_sections = match sections {
         Sections::Both => true,
-        Sections::UpgradeOnly => on == "upgrade",
+        Sections::UpgradeOnly => upgrade,
         Sections::None => false,
     };
     let rooms = module_rooms(host)?;

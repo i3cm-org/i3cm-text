@@ -2,6 +2,9 @@
 //! test host `World` with the rights of the catalog. Unless a case says otherwise, an account
 //! has `tpl:user` and `dms:clerk` and reads no room objects; "reads rooms" adds
 //! `test:roomReader`.
+//!
+//! The case numbers (T04 to T19, V3, V4) and the row names K1 to K9 of `tpl:keeper` are local to
+//! this file and to the comments in `i3cm/module.ts`; they only name the cases.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -52,8 +55,10 @@ fn setup(cat: &Catalog) -> Setup {
             json!({ "name": "Letter", "kind": "letter", "engine": "typst", "output": "pdf",
             "status": "active", "titlePattern": "Letter {number}" }),
         )],
-        &[&tpl, &act],
+        &[&tpl],
     );
+    // the active template lies in tpl/active through the rule, as the kernel would place it
+    w.placed_by_rule(&t, &act);
     w.set_content(
         &t,
         json!({ "mediaType": "text/x-typst", "filename": "letter.typ" }),
@@ -122,8 +127,29 @@ fn old(w: &World, type_: &str, state: &str, by: &str) -> String {
 
 fn t04(cat: &Catalog) {
     let s = setup(cat);
+    s.w.clear_calls();
     let r = ok(request(&s, "N", &s.doc));
     let job = r["job"].as_str().unwrap().to_string();
+    // the room work comes after every read of the caller and of the data, right before the job
+    let log = s.w.calls();
+    let first_room = log
+        .iter()
+        .position(|l| l.starts_with("tpl:system query base:Room"))
+        .expect("a search for the request room");
+    assert!(
+        log[..first_room].iter().all(|l| !l.contains(" order ")),
+        "nothing written before the room work: {log:?}"
+    );
+    assert!(
+        log[first_room..].iter().all(|l| !l.starts_with("N get")
+            && !l.starts_with("N query")
+            && !l.starts_with("N text")),
+        "no read of the caller after the room work started: {log:?}"
+    );
+    let orders: Vec<&String> = log.iter().filter(|l| l.contains(" order ")).collect();
+    assert_eq!(orders.len(), 2, "room, then assignment and job: {orders:?}");
+    assert!(orders[0].ends_with("order create:base:Room"));
+    assert!(orders[1].contains("create:base:Assignment") && orders[1].contains("create:tpl:Job"));
     assert_eq!(r["title"], "Letter 1");
     assert!(r["dataHash"].as_str().unwrap().starts_with("sha256:"));
     let room = the_room(&s.w, "N");
@@ -165,6 +191,83 @@ fn t05(cat: &Catalog) {
         vec![room.clone()]
     );
     assert_eq!(s.w.in_room(&room, JOB).len(), 4);
+
+    // Q may file documents only in `docs`; its objects alternate between `docs` and `other`
+    let w = &s.w;
+    let other = w.add_room("other", ROOT);
+    w.account("Q");
+    w.assign("Q", "tpl:user", None);
+    w.assign("Q", "dms:reader", None);
+    w.assign("Q", "dms:clerk", Some(&s.docs));
+    let q: Vec<String> = [&other, &s.docs, &other, &s.docs]
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            w.object(
+                &[(
+                    DOCUMENT,
+                    json!({ "title": format!("Q{i}"), "number": i.to_string(), "batch": "q" }),
+                )],
+                &[r],
+            )
+        })
+        .collect();
+    let page = |after: Option<&str>, run: Option<&str>| {
+        let mut p =
+            json!({ "template": s.t, "type": DOCUMENT, "where": "batch = 'q'", "limit": 1 });
+        if let Some(a) = after {
+            p["after"] = json!(a);
+        }
+        if let Some(r) = run {
+            p["run"] = json!(r);
+        }
+        w.call("Q", "startRun", p)
+    };
+    // (a) a page with skipped hits only: no run, no room, no assignment
+    let r = ok(page(None, None));
+    assert_eq!(r["run"], Value::Null);
+    assert_eq!(r["skipped"].as_array().unwrap().len(), 1);
+    assert!(w.rooms_named("Q").is_empty());
+    assert_eq!(requester_count(w, "Q"), 0);
+    // a page with a job: room, assignment, run
+    let r = ok(page(Some(&q[0]), None));
+    let run = r["run"].as_str().unwrap().to_string();
+    let room = the_room(w, "Q");
+    assert_eq!(requester_count(w, "Q"), 1);
+    // (b) continuing a run on a page without a job writes the cursor only
+    w.clear_calls();
+    let r = ok(page(Some(&q[1]), Some(&run)));
+    assert_eq!(r["jobs"], json!([]));
+    let log = w.calls();
+    let orders: Vec<&String> = log.iter().filter(|l| l.contains(" order ")).collect();
+    assert_eq!(orders.len(), 1, "{log:?}");
+    assert!(
+        orders[0].starts_with("tpl:system order update") && !orders[0].contains("create:"),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("query base:Room")),
+        "{log:?}"
+    );
+    // (c) continuing a run with a new job: job and run update in one order, guarded by version
+    w.clear_calls();
+    let before = w.obj(&run).unwrap().version;
+    let r = ok(page(Some(&q[2]), Some(&run)));
+    assert_eq!(r["jobs"].as_array().unwrap().len(), 1);
+    let log = w.calls();
+    let orders: Vec<&String> = log.iter().filter(|l| l.contains(" order ")).collect();
+    assert_eq!(orders.len(), 1, "{log:?}");
+    assert!(
+        orders[0].contains("create:tpl:Job")
+            && orders[0].contains(",update")
+            && orders[0].ends_with(" expectVersions"),
+        "{log:?}"
+    );
+    assert!(!orders[0].contains("create:base:Room") && !orders[0].contains("Assignment"));
+    assert!(w.obj(&run).unwrap().version > before);
+    assert_eq!(w.obj(&run).unwrap().parts[RUN]["total"], 2);
+    assert_eq!(w.in_room(&room, JOB).len(), 2);
+    assert_eq!(requester_count(w, "Q"), 1);
 }
 
 fn t06(cat: &Catalog) {
@@ -184,6 +287,11 @@ fn t07(cat: &Catalog) {
         .unwrap()
         .to_string();
     let room = the_room(&s.w, "N");
+    assert_eq!(
+        Some(room.clone()),
+        s.w.injected_room(),
+        "the other room survives, the own one is gone"
+    );
     assert_eq!(s.w.obj(&job).unwrap().rooms, vec![room.clone()]);
     assert_eq!(
         s.w.assignments("N")
@@ -291,6 +399,10 @@ fn t09(cat: &Catalog) {
     assert_eq!(e["error_id"], "tpl.target_ambiguous");
     assert_eq!(e["status"], 422);
     assert_eq!(e["params"]["count"], 2);
+    assert_eq!(
+        room_set(&e),
+        room_set(&json!({ "params": { "rooms": [s.docs, other] } }))
+    );
     names_only_readable(w, "R2", &e);
     // (d) an active template as first object (rooms tpl and tpl/active), an author who reads rooms
     w.account("AU");
@@ -300,6 +412,10 @@ fn t09(cat: &Catalog) {
     let e = err(request(&s, "AU", &s.t));
     assert_eq!(e["error_id"], "tpl.target_ambiguous");
     assert_eq!(e["params"]["count"], 2);
+    assert_eq!(
+        room_set(&e),
+        room_set(&json!({ "params": { "rooms": [w.room("tpl"), w.room("tpl/active")] } }))
+    );
     names_only_readable(w, "AU", &e);
     // (e1) no object, a caller who reads rooms and may file in tpl
     let job = ok(w.call("R2", "request", json!({ "template": s.t })))["job"]
@@ -310,6 +426,9 @@ fn t09(cat: &Catalog) {
         w.obj(&job).unwrap().parts[JOB]["targetRoom"],
         json!(w.room("tpl"))
     );
+    // R2 reads room objects, so it reads its request room already and is not given
+    // `tpl:requester` (the documented remaining case)
+    assert_eq!(requester_count(w, "R2"), 0);
     // (e2) no object, a caller who reads no rooms
     assert_eq!(
         err(w.call("N", "request", json!({ "template": s.t })))["error_id"],
@@ -340,8 +459,10 @@ fn t09(cat: &Catalog) {
         r["skipped"],
         json!([{ "object": both, "errorId": "tpl.target_ambiguous" }])
     );
-    // (g) two rooms, a caller who reads no rooms
-    let e = err(request(&s, "N", &both));
+    // (g) two rooms, a caller who reads no rooms; a failing request leaves no room
+    user(w, "P");
+    w.clear_calls();
+    let e = err(request(&s, "P", &both));
     assert_eq!(e["error_id"], "tpl.target_ambiguous");
     assert_eq!(e["params"]["rooms"], json!([]));
     assert_eq!(e["params"]["count"], 0);
@@ -355,7 +476,29 @@ fn t09(cat: &Catalog) {
     );
     // (i) not readable
     let secret = w.object(&[("x:Secret", json!({}))], &[&s.docs]);
-    assert_eq!(err(request(&s, "N", &secret))["error_id"], "tpl.not_found");
+    assert_eq!(err(request(&s, "P", &secret))["error_id"], "tpl.not_found");
+    for failed in ["P", "H"] {
+        assert!(w.rooms_named(failed).is_empty(), "no room for {failed}");
+        assert_eq!(requester_count(w, failed), 0);
+    }
+    // the rolled-back transactions would hide early room work; the calls do not
+    let calls = w.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("create:base:Room") || c.contains("query base:Room")),
+        "no room work for a failing request: {calls:?}"
+    );
+}
+
+/// The rooms an error names, as a set.
+fn room_set(e: &Value) -> std::collections::BTreeSet<String> {
+    e["params"]["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect()
 }
 
 fn t10(cat: &Catalog) {
@@ -561,15 +704,65 @@ fn t14(cat: &Catalog) {
     ));
     assert!(w.handle("N").get(&s.t).is_ok());
     // known behaviour: an author who creates a draft directly in tpl/active makes it readable
-    // to users; the rule takes back only the placement it added, never the last one
+    // to users in every status; the rule only manages the placement it made itself
+    let active = w.room("tpl/active");
     let r = ok(w.order_as(
         "AU",
         json!([{ "op": "create", "ref": "t", "room": "tpl/active",
         "types": { TEMPLATE: { "name": "Early", "status": "draft" } } }]),
     ));
     let early = r["t"].as_str().unwrap();
-    assert_eq!(w.obj(early).unwrap().rooms, vec![w.room("tpl/active")]);
-    assert!(w.handle("N").get(early).is_ok());
+    let early_asset = w.part_of(early, "assets", &[(ASSET, json!({ "name": "e.png" }))]);
+    assert_eq!(w.obj(early).unwrap().rooms, vec![active.clone()]);
+    for status in ["draft", "active", "draft"] {
+        ok(w.order_as(
+            "AU",
+            json!([{ "op": "update", "id": early, "types": { TEMPLATE: { "status": status } } }]),
+        ));
+        assert!(w.handle("N").get(early).is_ok(), "N reads it ({status})");
+        assert!(
+            w.handle("N").get(&early_asset).is_ok(),
+            "N reads its asset ({status})"
+        );
+    }
+    assert_eq!(w.obj(early).unwrap().rooms, vec![active.clone()]);
+    // but a user cannot ask for documents with it
+    w.set_content(
+        early,
+        json!({ "mediaType": "text/x-typst", "filename": "early.typ" }),
+    );
+    assert_eq!(
+        err(w.call(
+            "N",
+            "request",
+            json!({ "template": early, "object": s.doc })
+        ))["error_id"],
+        "tpl.template_inactive"
+    );
+    // an object keeps its last room; the rule's own placement is not removed by hand
+    w.guardian("G");
+    let e = err(w.order_as(
+        "G",
+        json!([{ "op": "remove", "id": early, "room": "tpl/active" }]),
+    ));
+    assert_eq!(e["error_id"], "object.last_room");
+    let e = err(w.order_as(
+        "G",
+        json!([{ "op": "remove", "id": s.t, "room": "tpl/active" }]),
+    ));
+    assert_eq!(e["error_id"], "placement.owned");
+    // a second draft placed by hand in tpl and tpl/active: writing its status leaves the
+    // placement made by hand where it is
+    let second = w.object(
+        &[(TEMPLATE, json!({ "name": "Second", "status": "draft" }))],
+        &[&tpl, &active],
+    );
+    ok(w.order_as(
+        "AU",
+        json!([{ "op": "update", "id": second, "types": { TEMPLATE: { "status": "draft" } } }]),
+    ));
+    let rooms = w.obj(&second).unwrap().rooms;
+    assert!(rooms.contains(&tpl) && rooms.contains(&active), "{rooms:?}");
 }
 
 fn t15(cat: &Catalog) {
@@ -596,6 +789,9 @@ fn t15(cat: &Catalog) {
         let input = ok(w.call("D", "jobInput", json!({ "id": j })));
         assert_eq!(input["worker"], "templates");
     }
+    // the requester reads the inputs of its own open job, as in 0.1.9
+    let own = ok(w.call("N", "jobInput", json!({ "id": a2 })));
+    assert_eq!(own, ok(w.call("D", "jobInput", json!({ "id": a2 }))));
     // too large
     let e = err(w.call(
         "D",
@@ -617,12 +813,23 @@ fn t15(cat: &Catalog) {
     ));
     assert_eq!(e["error_id"], "tpl.not_a_renderer");
     // an old job in the room tpl: the requester does not read it at all
-    let e = err(w.call(
-        "N",
-        "fail",
-        json!({ "id": b2, "status": "failed", "errorId": "x", "description": "y" }),
-    ));
-    assert_eq!(e["error_id"], "tpl.not_found");
+    for (op, params) in [
+        ("jobInput", json!({ "id": b2 })),
+        (
+            "store",
+            json!({ "id": b2, "status": "done", "upload": "upl_n", "mediaType": "application/pdf" }),
+        ),
+        (
+            "fail",
+            json!({ "id": b2, "status": "failed", "errorId": "x", "description": "y" }),
+        ),
+    ] {
+        assert_eq!(
+            err(w.call("N", op, params))["error_id"],
+            "tpl.not_found",
+            "{op}"
+        );
+    }
     for (stored, failed) in [(&a1, &a2), (&b1, &b2)] {
         let r = ok(w.call("D", "store", json!({ "id": stored, "status": "done", "upload": "upl_d", "mediaType": "application/pdf" })));
         let doc = w.obj(r["document"].as_str().unwrap()).unwrap();
@@ -855,6 +1062,22 @@ fn t19_without_sections() {
         state = Some(r["state"].clone());
     }
     assert_eq!(calls, 3);
+    // (e) no `on` under UpgradeOnly: the fallback, all in one call
+    let s = with(450);
+    let params = json!({ "module": "tpl", "version": "0.2.0" });
+    let r =
+        ok(s.w.transaction(|| migrate(&s.w.handle(SYSTEM), &params, Sections::UpgradeOnly)));
+    assert_eq!(r, json!({ "moved": 450, "orphans": 0 }));
+    // (f) the threshold counts orphans too
+    let s = with(990);
+    for _ in 0..11 {
+        old(&s.w, JOB, "done", "GONE");
+    }
+    let before = s.w.snapshot_ids();
+    let e = err(once(&s, "upgrade", Sections::None));
+    assert_eq!(e["error_id"], "tpl.migration_too_large");
+    assert_eq!(e["params"]["count"], 1001);
+    assert_eq!(s.w.snapshot_ids(), before);
 }
 
 #[test]

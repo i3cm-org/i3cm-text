@@ -56,6 +56,10 @@ did as far as rights without conditions allow.
 - Behaviour changes against 0.1.9 are listed in MODULE.md, "Upgrading from 0.1.x": earlier jobs
   are visible again only after the next request, `user` and `author` may need to be assigned
   again, an open job cannot be deleted by anyone, `tpl.target_ambiguous` is new.
+- Two of these changes give more than 0.1.9 did. Whoever loses `tpl:user` keeps
+  `tpl:requester` at their request room and still reads their own jobs until an administrator
+  ends that assignment. A template an author creates directly in `tpl/active` is readable by
+  users in every status (`request` still rejects it with `tpl.template_inactive`).
 - Creating a request room takes the kernel's room-tree lock; concurrent first requests may end
   with `order.retry`, which is safe to repeat.
 - Until the kernel parts exist, the package is tested against a model of the kernel only and is

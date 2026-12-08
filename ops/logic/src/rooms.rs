@@ -66,8 +66,13 @@ fn find(system: &dyn Host, requests: &str, account: &str) -> Result<Vec<String>,
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
-        // a room object lies in its parent room
-        let Ok(view) = system.get(id) else { continue };
+        // a room object lies in its parent room; a room gone since the query is skipped, any
+        // other error ends the call (a room hidden by a passing error would be created twice)
+        let view = match system.get(id) {
+            Ok(v) => v,
+            Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => continue,
+            Err(e) => return Err(e),
+        };
         if crate::view::rooms(&view).iter().any(|r| r == requests) {
             out.push(id.to_string());
         }
@@ -99,6 +104,8 @@ pub(crate) fn request_room(
         .collect();
     match others.into_iter().next() {
         Some(other) => {
+            // Deliberate: if deleting the own empty room fails, the whole operation fails and
+            // its transaction takes the room back; it is not left standing.
             system.order(&json!([{ "op": "delete", "id": own }]))?;
             Ok(other)
         }

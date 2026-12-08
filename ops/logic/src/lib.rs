@@ -98,13 +98,11 @@ pub trait Host {
         Ok(false)
     }
     /// What lies directly in a room and this identity may read: `{"objects": [{"id", "types"}],
-    /// "rooms": [{"id"}], "roomsMore", "next"}`; pass `next` as `cursor` (empty at first).
+    /// "rooms": [{"id"}], "roomsMore", "next"}`; pass `next` as `cursor` (empty at first). The
+    /// kernel's connection and the stateful test host implement it; the default exists only for
+    /// test hosts that never list rooms.
     fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
-        Err(error(
-            "tpl.no_room_children",
-            "rooms cannot be listed here",
-            json!({}),
-        ))
+        unimplemented!("room_children is not offered by this test host")
     }
     /// The bytes of a completed upload of this identity.
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
@@ -230,10 +228,19 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
         .ok_or_else(|| {
             error(
                 "tpl.no_module_room",
-                "the module room tpl is missing in this tenant",
-                json!({ "hint": "activate the module again" }),
+                "a room of the module is missing in this tenant",
+                json!({ "room": MODULE_ROOM, "hint": "activate the module again" }),
             )
         })
+}
+
+/// The `error_id` of an error string, if it is a JSON error object.
+pub(crate) fn error_id(e: &str) -> Option<String> {
+    serde_json::from_str::<Value>(e)
+        .ok()?
+        .get("error_id")?
+        .as_str()
+        .map(String::from)
 }
 
 /// The id the kernel reported for a local name of an order.

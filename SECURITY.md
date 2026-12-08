@@ -390,7 +390,7 @@ whom:
 
 | Protection | Where | Test |
 |---|---|---|
-| Users read only active templates and their assets: they hold `read` in `tpl/active`, where only the placement rule `activeTemplate` puts templates | `i3cm/module.ts` (profile `user`, `placements`) | `t14_profile_rows_replace_the_old_conditions` |
+| Users read only active templates and their assets: they hold `read` in `tpl/active`, where the placement rule `activeTemplate` places active templates; authors must not create templates there | `i3cm/module.ts` (profile `user`, `placements`) | `t14_profile_rows_replace_the_old_conditions` |
 | An account reads only its own jobs and runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `t04_a_first_request_makes_the_room_and_the_assignment`, `t05_later_calls_reuse_room_and_assignment`, `t07_one_room_per_account` |
 | `tpl:requester` assigned the usual way (with the profile's rooms) gives nothing: its fixed room `tpl/active` holds no job | `i3cm/module.ts` (profile `requester`) | `t16_requester_assigned_by_hand` |
 | An open job cannot be deleted, by anyone | `ops/logic/src/hooks.rs` | `t08_only_done_or_failed_jobs_go`, `t14_profile_rows_replace_the_old_conditions` |
@@ -408,7 +408,9 @@ Residual risks of the rights:
   a module's carrier; tenant administrators must not assign it (see
   [MODULE.md](MODULE.md#never-assign-tplrequester-by-hand-elsewhere)).
 - **A template created directly in `tpl/active`** is readable by every user whatever its
-  status. Only authors can do that.
+  status. Only authors can do that. The placement rule only manages the placements it made
+  itself, so a placement made by hand stays. `request` still rejects such a draft for users
+  with `tpl.template_inactive`.
 - **Losing `tpl:user` does not end access to one's own jobs:** `tpl:requester` at the request
   room stays until an administrator ends it.
 

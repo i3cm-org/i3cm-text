@@ -18,7 +18,13 @@ Not tagged until it passes against such a kernel.
   (`tpl.job_open`, 409).
 - Hook `migrate012` on `activate` and `upgrade`: moves jobs and runs of earlier versions into
   request rooms; `tpl.migration_too_large` (409) on kernels without answers in sections.
-- `tpl.no_module_room` now covers all three rooms.
+- `tpl.no_module_room` now covers all three rooms and names the missing one in `params.room`.
 - Behaviour changes against 0.1.9: [MODULE.md, Upgrading from 0.1.x](MODULE.md#upgrading-from-01x).
 - Tests: a stateful model of the kernel (`World`) with the module's catalog; the catalog comes
   from `tools/prebuild-catalog.mjs` until the kernel's `typecat` knows placement rules.
+
+Open before the release:
+
+- Measure the cost of one page of `startRun` and of `migrate012` against the kernel's time
+  budget for an operation.
+- A mutation run over the room and right rows: each change must make a unit test fail.

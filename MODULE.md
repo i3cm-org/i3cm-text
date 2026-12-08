@@ -253,7 +253,8 @@ before they create the run and the jobs, and only if they create a run or a job:
 2. If there is none, they create it (one order). Creating a room holds the tenant's
    room-tree lock until the end of the operation.
 3. They look again. If another room of the same name appeared in the meantime, they delete
-   their own empty room and take the other one.
+   their own empty room and take the other one. If that delete fails, the call fails and
+   nothing is created; repeat it.
 4. They ask, in the caller's identity, whether the caller reads the room. If not, the
    carrier assigns `tpl:requester` to the caller at the room, in the same order that creates
    the run and the jobs.
@@ -287,7 +288,7 @@ the data text of open jobs:
 
 The profile's own fixed room is `tpl/active`, where no job or run ever lies. An assignment
 with the profile's rooms (`profileRooms: true`, the usual way of assigning a profile) gives
-nothing but read access to the room object `tpl/active`.
+no job and no run.
 
 ### Where the document goes
 
@@ -348,7 +349,8 @@ Version 0.2.0 has no `selfService` notes: they only mattered for rights with con
 
 An author's right to create templates at `tpl` reaches `tpl/active`, so an author can create
 a template directly in `tpl/active`. Such a template is readable by every user whatever its
-status: the placement rule takes back only the placement it added, never the last one.
+status: the placement rule only manages the placement it made itself; a placement made by
+hand stays. `request` still rejects such a draft for users with `tpl.template_inactive`.
 Create templates in the room `tpl`; the rule places them in `tpl/active` once they are
 active.
 
@@ -396,7 +398,8 @@ administrators and the carrier included. A job that no drone will finish (for ex
 because its worker was retired) is ended this way: the tenant administrator assigns
 `tpl:renderer` to themselves and calls
 `tpl:fail {id, status: "failed", errorId, description}`. The job is then `failed` and can be
-deleted. Until then it keeps its request room from being deleted (`room.not_empty`).
+deleted. The module itself never deletes request rooms; a tenant administrator who deletes
+one by hand gets the kernel's `room.not_empty` while an open job still lies in it.
 
 ### `migrate012`
 
@@ -420,6 +423,10 @@ an account gets `tpl:requester` at its next `request` or `startRun`.
   writing, and moves everything in one call up to 1,000 jobs and runs. Above that it writes
   nothing and fails with `tpl.migration_too_large` (409, `params.count`, `params.limit`).
   Count the jobs and runs in `tpl` before an upgrade on such a kernel.
+- If the hook cannot read an object of the page, the call ends with that error instead of
+  skipping the object. This is deliberate: a migration that skips objects it cannot read
+  would report totals that are not true. What earlier pages moved stays moved; a new run
+  picks up the rest.
 
 ## Upgrading from 0.1.x
 
@@ -453,7 +460,8 @@ Changes in behaviour against 0.1.9:
 6. An account that already reads its request room for another reason does not get
    `tpl:requester`, see [Request rooms](#request-rooms).
 7. An author can create a template directly in `tpl/active`; it is then readable by users
-   in every status (see [Profiles and the carrier](#profiles-and-the-carrier)).
+   in every status (see [Profiles and the carrier](#profiles-and-the-carrier)). `request`
+   still rejects it for users with `tpl.template_inactive`.
 
 Nothing else changes: templates, engines, workers, e-invoices, data rules, titles, error
 ids and the drone job contract are as in 0.1.9.
@@ -1209,7 +1217,7 @@ Errors:
 | `tpl.job_closed` | 409 | The job is `failed` |
 | `tpl.template_changed` | 409 | The template's hash differs from the job's `templateHash` |
 | `tpl.broken_job` | 400 | The job has no template |
-| `tpl.no_module_room` | 404 | The job has no `targetRoom` and the room `tpl` is missing |
+| `tpl.no_module_room` | 404 | The job has no `targetRoom` and the room `tpl` is missing; `params.room` is `tpl` |
 | `tpl.order_result` | 400 | The kernel did not report the created document |
 
 Errors of the kernel are passed on, for example an unknown upload handle or a job whose
@@ -1417,6 +1425,10 @@ native tests of the library and of the operations.
 - A caller who reads no room objects gets `tpl.target_ambiguous` for an object in several
   rooms, even where they may file in exactly one.
 - Jobs whose account was deleted stay in the room `tpl` after an upgrade.
+- Still open for the release: the cost of one page of `startRun` and of `migrate012` is not
+  yet measured against the kernel's time budget for an operation, and the unit tests are
+  not yet checked by a mutation run (each change to a room or right row must make a test
+  fail).
 
 - No synchronous rendering yet. Every document goes through a drone, including a single
   letter and a preview. The worker `templates-office` cannot run as a preview at all: it
