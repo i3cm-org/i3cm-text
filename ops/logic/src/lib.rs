@@ -7,16 +7,25 @@
 //! with the rights of the person asking and opens a job that holds them. A drone takes open jobs
 //! by lock (filter `@tpl:openJobs`), asks `jobInput` for the worker's task and inputs, runs the
 //! worker and hands the result to `store`, or the worker's error to `fail`.
+//!
+//! Rights come from rooms, without conditions: jobs and runs lie in the requester's own room
+//! under `tpl/requests` (`rooms`), a hook keeps open jobs from being deleted (`hooks`), and the
+//! operation `upgradeStock` moves the jobs of earlier versions there (`upgrade`).
 
 pub mod data;
 pub mod drone;
+pub mod hooks;
 pub mod request;
+pub mod rooms;
+pub mod upgrade;
 pub mod view;
 
 use serde_json::{Value, json};
 
 pub use drone::{fail, job_input, store};
+pub use hooks::guard_job_delete;
 pub use request::{request, start_run};
+pub use upgrade::upgrade_stock;
 
 pub const CARRIER_SYSTEM: &str = "tpl:system";
 pub const MODULE_ROOM: &str = "tpl";
@@ -28,6 +37,7 @@ pub const ATTEMPT: &str = "tpl:Attempt";
 pub const SETTINGS: &str = "tpl:Settings";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
+pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
 pub const DOCUMENT: &str = "dms:Document";
 
 pub const LINK_JOB_TEMPLATE: &str = "tpl:Job.template";
@@ -88,11 +98,23 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
-    /// The bytes of a completed upload of this identity.
+    /// What lies directly in a room and this identity may read: `{"objects": [{"id", "types"}],
+    /// "rooms": [{"id"}], "roomsMore", "next"}`; pass `next` as `cursor` (empty at first). The
+    /// kernel's connection and the stateful test host implement it; the default exists only for
+    /// test hosts that never list rooms.
+    fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
+        unimplemented!("room_children is not offered by this test host")
+    }
+    /// A monotonic clock in milliseconds, for the time budget of long operations. The default
+    /// never advances, so a host without a clock never stops an operation early.
+    fn clock_ms(&self) -> u64 {
+        0
+    }
+    /// The bytes of a pickup ticket (`tk_…`) the caller handed in, without using it up.
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
         Err(error("tpl.no_upload", "no such upload", json!({})))
     }
-    /// Store bytes as a completed upload of this identity; returns its handle.
+    /// Store bytes and return a pickup ticket, which an order attaches with `content`.
     fn put_upload(&self, _data: &[u8]) -> Result<String, String> {
         Err(error(
             "tpl.no_upload",
@@ -116,8 +138,15 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// HTTP status of a module error.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "tpl.job_closed" | "tpl.template_changed" | "tpl.run_cursor" => 409,
-        "tpl.not_found" | "tpl.no_module_room" => 404,
+        "tpl.job_closed"
+        | "tpl.template_changed"
+        | "tpl.run_cursor"
+        | "tpl.job_open"
+        | "tpl.upgrade_object_failed"
+        | "tpl.upgrade_mark_failed"
+        | "tpl.upgrade_systemic"
+        | "tpl.requester_reserved" => 409,
+        "tpl.not_found" | "tpl.no_module_room" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"
         | "tpl.bad_asset"
@@ -129,7 +158,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"
         | "tpl.no_content"
-        | "tpl.too_many_objects" => 422,
+        | "tpl.too_many_objects"
+        | "tpl.target_ambiguous" => 422,
         _ => 400,
     }
 }
@@ -207,10 +237,19 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
         .ok_or_else(|| {
             error(
                 "tpl.no_module_room",
-                "the module room tpl is missing in this tenant",
-                json!({ "hint": "activate the module again" }),
+                "a room of the module is missing in this tenant",
+                json!({ "room": MODULE_ROOM, "hint": "activate the module again" }),
             )
         })
+}
+
+/// The `error_id` of an error string, if it is a JSON error object.
+pub(crate) fn error_id(e: &str) -> Option<String> {
+    serde_json::from_str::<Value>(e)
+        .ok()?
+        .get("error_id")?
+        .as_str()
+        .map(String::from)
 }
 
 /// The id the kernel reported for a local name of an order.

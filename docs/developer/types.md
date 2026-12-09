@@ -1,9 +1,11 @@
 # Types of the module `tpl`
 
 The types are declared in TypeScript (`i3cm/types/templates.ts`) and compiled into the kernel's
-catalog by `typecat`. All are in the namespace `tpl` and live in the module's room `tpl`. Display
-names are in `i3cm/i18n/en.ftl` and `de.ftl`. The full attribute tables with every rule are in
-[MODULE.md, Types](../../MODULE.md#types); this page is the overview a developer needs.
+catalog by `typecat`. All are in the namespace `tpl`. Templates, assets and settings live in
+the room `tpl` (active templates also in `tpl/active`); jobs and runs in the requester's room
+below `tpl/requests`. Display names are in `i3cm/i18n/en.ftl` and `de.ftl`. The full attribute
+tables with every rule are in [MODULE.md, Types](../../MODULE.md#types); this page is the
+overview a developer needs.
 
 | Type | Content | What it is |
 |---|---|---|
@@ -14,6 +16,7 @@ names are in `i3cm/i18n/en.ftl` and `de.ftl`. The full attribute tables with eve
 | `tpl:Run` | — | a batch: one job per object of a query |
 | `tpl:Settings` | — | the tenant's settings of the module |
 | `tpl:Generated` | — | attached to a `dms:Document` made from a template |
+| `tpl:UpgradeFailure` | — | a mark of `upgradeStock` for a job or run it could not move |
 
 ```mermaid
 erDiagram
@@ -116,19 +119,26 @@ Attached to the `dms:Document` that `store` files. It records what made the docu
 `templateHash`, `dataHash`, `engine` (the template's engine with the tool version, for example
 `typst (templates@0.1.0)`), and the reference `template`.
 
+## `tpl:UpgradeFailure`
+
+Written by `upgradeStock` in the room `tpl` for a job or run whose move failed, only after a real
+failed attempt: `objectId` (indexed), `step` (`jobs` or `runs`) and `cause` (the kernel's error
+id). Read by `tpl:admin`; deleted by a run with `retryFailed`. It cannot be frozen.
+
 ## Profiles
 
 | Profile | For | Rights in short |
 |---|---|---|
-| `tpl:user` | people who use templates | read active templates and their assets; read own jobs and runs; delete own finished jobs |
+| `tpl:user` | people who use templates | read active templates and their assets (room `tpl/active`) |
+| `tpl:requester` | assigned only by the module, at the holder's request room | read own jobs and runs; delete own jobs (finished ones only, through the hook `guardJobDelete`) |
 | `tpl:author` | people who write templates | everything of `user`; read, write, create, delete templates and assets in every status |
-| `tpl:admin` | people who keep the settings | read, write, create, delete `tpl:Settings` |
+| `tpl:admin` | people who keep the settings | read, write, create, delete `tpl:Settings`; read `tpl:UpgradeFailure`; call `upgradeStock` |
 | `tpl:renderer` | drones | read jobs, templates, assets; create `tpl:Attempt` |
-| `tpl:keeper` | only the carrier `tpl:system` | write jobs and runs; create and write `dms:Document` and `tpl:Generated` in every room; read every type |
+| `tpl:keeper` | only the carrier `tpl:system` | write jobs and runs; create and write `dms:Document` and `tpl:Generated` in every room; read every type; place active templates; create request rooms and assign `requester`; move old jobs; write and delete `tpl:UpgradeFailure` |
 
-Today the rights of `user` carry conditions (`status = 'active'`, `requestedBy = %me`). The next
-milestone removes all conditions from rights; see [next-milestone.md](../next-milestone.md)
-(planned).
+Since 0.2.0 no right carries a condition; rights come from rooms
+([0021](../decisions/0021-rights-through-rooms-without-conditions.md)). The rows and the request rooms are in
+[MODULE.md, Rooms and rights](../../MODULE.md#rooms-and-rights).
 
 ## Filters and aspects
 

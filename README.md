@@ -53,6 +53,13 @@ objects, opens a job for each document and files the result as a `dms:Document`.
 module does not render itself: a drone running one of the workers is required. See
 [MODULE.md](MODULE.md).
 
+Version 0.2.0 of the module grants rights through rooms instead of conditions: active templates
+lie in the room `tpl/active` as well, and each account's jobs and runs lie in its own request
+room below `tpl/requests`. It needs kernel 0.12.4 or later; after an upgrade from 0.1.x the
+operation `upgradeStock` brings earlier jobs and runs over (see
+[MODULE.md, Rooms and rights](MODULE.md#rooms-and-rights) and
+[decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)).
+
 The reference documentation (architecture, developer, operator and tenant administrator
 guides, decision records and the planned next milestone) starts at
 [docs/README.md](docs/README.md).

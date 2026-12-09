@@ -43,6 +43,11 @@ impl Fake {
         self.may.push(format!("{id} {art}"));
         self
     }
+    /// The module's three rooms.
+    pub fn rooms3(mut self) -> Self {
+        self.rooms = json!({ "tpl": "R_TPL", "tpl/active": "R_ACT", "tpl/requests": "R_REQS" });
+        self
+    }
     pub fn creating(mut self, created: Value) -> Self {
         self.created = created;
         self
@@ -72,7 +77,11 @@ impl Host for Fake {
             .cloned()
             .ok_or_else(|| format!("object.not_found {id}"))
     }
-    fn query(&self, _type_: &str, filter: &Value) -> Result<Value, String> {
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        // the caller's request room exists already
+        if type_ == "base:Room" && filter.get("equals").is_some() {
+            return Ok(json!([{ "id": "R_REQ" }]));
+        }
         let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let page: Vec<Value> = self.query_items.iter().take(limit).cloned().collect();
         let next = if page.len() < self.query_items.len() {
@@ -131,13 +140,13 @@ pub fn template(status: &str, rule: Option<&str>) -> Value {
     if let Some(r) = rule {
         a["dataRule"] = json!(r);
     }
-    json!({ "id": "T", "room": "R_TPL", "parts": [{ "type": "tpl:Template", "attributes": a }],
+    json!({ "id": "T", "room": "R_TPL", "rooms": ["R_TPL"], "parts": [{ "type": "tpl:Template", "attributes": a }],
         "content": { "mediaType": "text/x-typst", "filename": "invoice.typ" },
         "references": { "assets": ["A2", "A1"] }, "_version": 7 })
 }
 
 pub fn invoice() -> Value {
-    json!({ "id": "I", "room": "R_SALES", "parts": [
+    json!({ "id": "I", "room": "R_SALES", "rooms": ["R_SALES"], "parts": [
         { "type": "sales:Invoice", "attributes": { "number": "R-1", "total": 1447.04 } },
         { "type": "base:Thing", "attributes": { "number": "ignored", "note": "x" } } ],
         "references": { "customer": ["C"], "items": ["L1", "L2", "L3"] } })
@@ -148,7 +157,7 @@ pub fn job(state: &str, attempts: i64, run: Option<&str>) -> Value {
     if let Some(r) = run {
         refs["run"] = json!([r]);
     }
-    json!({ "id": "J", "room": "R_TPL", "parts": [{ "type": "tpl:Job", "attributes": {
+    json!({ "id": "J", "room": "R_TPL", "rooms": ["R_TPL"], "parts": [{ "type": "tpl:Job", "attributes": {
         "state": state, "attempts": attempts, "title": "Rechnung R-1", "documentDate": "2026-11-29",
         "templateHash": "set by with_hash", "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
 }

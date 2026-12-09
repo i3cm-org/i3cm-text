@@ -1,12 +1,18 @@
 # Templates in a tenant
 
+This page describes version 0.2.0 (kernel 0.12.4 or later, see the top of
+[MODULE.md](../../MODULE.md)).
+
 ## Templates and assets
 
-A template is a `tpl:Template` in the room `tpl`; its content is the template file. Every file the
-template uses (logo, fonts, Typst includes, pictures) is a `tpl:Asset`, linked to the template and
-named as the template uses it. Authors (`tpl:author`) create and change both.
+A template is a `tpl:Template` in the room `tpl`; its content is the template file. Create
+templates there, not in `tpl/active`: a template created directly in `tpl/active` is readable
+by every user whatever its status. Every file the template uses (logo, fonts, Typst includes,
+pictures) is a `tpl:Asset`, linked to the template and named as the template uses it.
+Authors (`tpl:author`) create and change both.
 
-Create a DOCX template with a logo in one order, after uploading the two files:
+Create a DOCX template with a logo in one order, after uploading the two files (each upload
+answers a ticket `tk_…`):
 
 ```json
 {"ops": [
@@ -14,9 +20,9 @@ Create a DOCX template with a logo in one order, after uploading the two files:
       "name": "Invoice", "kind": "invoice", "engine": "docx", "output": "pdf",
       "pdfStandard": "a-2b", "locale": "de-DE", "titlePattern": "Rechnung {number}",
       "forType": "sales:Invoice", "status": "draft"}}},
-  {"op": "content", "id": "t", "upload": "<upload of invoice.docx>"},
+  {"op": "content", "id": "t", "ticket": "<ticket of invoice.docx>"},
   {"op": "create", "ref": "a", "room": "<id of room tpl>", "types": {"tpl:Asset": {"name": "logo.png"}}},
-  {"op": "content", "id": "a", "upload": "<upload of logo.png>"},
+  {"op": "content", "id": "a", "ticket": "<ticket of logo.png>"},
   {"op": "link", "reference": "tpl:Asset.template", "from": "a", "to": "t"}
 ]}
 ```
@@ -34,7 +40,9 @@ Writing the template itself: [../developer/template-language.md](../developer/te
 ### Status
 
 - `draft`: only authors can use it, for trying it out.
-- `active`: every `tpl:user` can read it and ask for documents.
+- `active`: every `tpl:user` can read it and ask for documents. A rule places it in the room
+  `tpl/active` as well, where users read it; with any other status the rule takes back the
+  placement it made (a placement made by hand stays).
 - `retired`: no longer offered; existing documents keep their reference.
 
 Retiring, renaming, or changing the title pattern, data rule, kind, `forType` or texts does not

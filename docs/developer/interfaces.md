@@ -185,19 +185,28 @@ unchanged.
 
 ### Module (`tpl.…`)
 
+`tpl.job_open`, `tpl.target_ambiguous`, `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`
+and the rooms `tpl/active` and `tpl/requests` are new in version 0.2.0.
+
 | Id | Status | Meaning |
 |---|---|---|
 | `tpl.bad_params` | 400 | a parameter is missing or wrong; `params.param` names it |
 | `tpl.not_found` | 404 | template, object, job or run does not exist or cannot be read |
-| `tpl.no_module_room` | 404 | the room `tpl` is missing |
+| `tpl.no_module_room` | 404 | the room `tpl`, `tpl/active` or `tpl/requests` is missing |
 | `tpl.job_closed` | 409 | the job is no longer open |
 | `tpl.template_changed` | 409 | the template changed after the request |
 | `tpl.run_cursor` | 409 | `after` is not the run's cursor |
+| `tpl.job_open` | 409 | a job that is not `done` or `failed` was to be deleted |
+| `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call written; `params.next` passes it over |
+| `tpl.upgrade_systemic` | 409 | `upgradeStock`: the same error id (not `lock.held`) hit three objects in one run; the run stops; fix the cause and run again without `next` and without `retryFailed` |
+| `tpl.requester_reserved` | 409 | an agent a person invited asked for a document: the module may not assign `tpl:requester` to it |
+| `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark; `params.next` passes the object over without one |
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |
 | `tpl.bad_data_rule` | 422 | invalid `dataRule`, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | data operation not on the allow-list |
 | `tpl.bad_template` | 422 | engine, output, route, standard or e-invoice do not fit |
+| `tpl.target_ambiguous` | 422 | the first object lies in several rooms and not exactly one is readable and allows filing; `params.rooms`, `params.count` |
 | `tpl.result_too_large` | 422 | result over 16 MiB |
 | `tpl.data_too_large` | 422 | data text over 4 MiB |
 | `tpl.too_many_objects` | 422 | more than 50 objects, or more than 100 at a followed end |

@@ -40,7 +40,19 @@ impl tpl_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
-        self.0.may(id, art)
+        // no fallback room: the module asks `create@…` only on rooms
+        self.0.may(id, art, None)
+    }
+    fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
+        parse(self.0.room_children(room, limit, cursor)?)
+    }
+    fn clock_ms(&self) -> u64 {
+        // WASI monotonic clock; the instance lives for one order at most
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
     }
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
         self.0.upload(handle)
@@ -98,10 +110,16 @@ impl Guest for Tpl {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::fail(&caller, &Kernel(&system), &params)
             }
+            "upgradeStock" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::upgrade_stock(&caller, &Kernel(&system), &params)
+            }
+            // a `before` hook runs in the identity of the order that runs it, read-only
+            "guardJobDelete" => tpl_logic::guard_job_delete(&caller, &params),
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",
-                serde_json::json!({ "op": other, "hint": "use request, startRun, jobInput, store or fail" }),
+                serde_json::json!({ "op": other, "hint": "use request, startRun, jobInput, store, fail or upgradeStock" }),
             )),
         }?;
         Ok(result.to_string())

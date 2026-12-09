@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, noGrep, indexed, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, noGrep, indexed, noFreeze, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -128,4 +128,22 @@ export class Generated {
   templateHash!: string;
   dataHash!: string;
   engine!: string;
+}
+
+/**
+ * Mark of an object that the operation `upgradeStock` passed over because moving it failed (a
+ * lock someone held, a refusal the module could not foresee). It lies in the room `tpl`, written
+ * by the module's carrier; the module's administrators read it. Every later call of
+ * `upgradeStock` passes a marked object over, until a run with `retryFailed` deletes the marks
+ * and tries the objects again.
+ * - `objectId`: the id of the object (a job or a run);
+ * - `step`: the step in which moving it failed (`jobs` or `runs`);
+ * - `cause`: the kernel's `error_id` of the failure, if known.
+ * When it was marked is the object's own creation time.
+ */
+@ns("tpl") @noFreeze
+export class UpgradeFailure {
+  @indexed objectId!: string;
+  step!: string;
+  cause?: string;
 }

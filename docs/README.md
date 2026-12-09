@@ -5,14 +5,15 @@ engines (Typst, DOCX, ODT, LaTeX), three worker components that run the library 
 the i3cm module `tpl`, which keeps templates as objects, opens a job per document and files the
 result as a document of the tenant.
 
-The pages here are the reference. Three files at the top of the repository go deeper into single
+The pages here are the reference. Four files at the top of the repository go deeper into single
 subjects and are linked where they matter:
 
 - [README.md](../README.md): the library, the engines, the tag languages, e-invoices, the
   workers' tasks;
 - [MODULE.md](../MODULE.md): the module `tpl` as the code implements it, parameter by parameter;
 - [SECURITY.md](../SECURITY.md): the threat model, every protection with the test that covers it,
-  and what the host must add.
+  and what the host must add;
+- [CHANGELOG.md](../CHANGELOG.md): what changed in each version of the module.
 
 | You want to | Read |
 |---|---|
@@ -54,8 +55,9 @@ docs/
 
 ## State of this documentation
 
-The documentation describes what is built on `main`: the module `tpl`, tested against the kernel
-tag `v0.11.1` of [i3cm-base](https://github.com/i3cm-org/i3cm-base). The next milestone, the
+The documentation describes what is built: the module `tpl` 0.2.0, built against the kernel
+tag `v0.12.4` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) (module interface
+`i3cm:module@0.11.0`). The next milestone, the
 mandatory module `text` for kernel 0.12, is specified but not built; it is described only in
 [next-milestone.md](next-milestone.md) and always marked as planned.
 

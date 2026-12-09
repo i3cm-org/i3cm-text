@@ -1,1 +1,1 @@
-export { Template, Asset, Job, Attempt, Run, Settings, Generated } from "./types/templates";
+export { Template, Asset, Job, Attempt, Run, Settings, Generated, UpgradeFailure } from "./types/templates";

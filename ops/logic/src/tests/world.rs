@@ -1,0 +1,1553 @@
+//! A stateful test host: a model of the kernel's rooms, placements, assignments, rights,
+//! visibility, orders, hooks and transactions, as far as the module uses them. It is a model for
+//! unit tests, not a replacement for the kernel.
+//!
+//! * Rooms form a tree under `root`; the module's rooms come from the catalog with their path
+//!   (`tpl/active` below `tpl`, `tpl` below `root`). Profiles lie as objects in a park room
+//!   outside the tree, so only a guardian reads them.
+//! * A right acts at its fixed room for an assignment with `profileRooms: true`, at the
+//!   assignment's room otherwise, and in every room below.
+//! * `World::call`, `World::order_as` and each `World::lifecycle` are one transaction each: a
+//!   failure restores the state from their start, across all orders inside.
+//! * Placements carry their origin, by hand or by the placement rule, and both can lie in the
+//!   same room. The rule manages only its own (and moves an object to the rule's fallback room
+//!   rather than take its last placement). `place` and `remove` by hand answer as the kernel
+//!   does: `object.not_found` for an object the caller cannot read, `rights.denied` without the
+//!   right, `object.not_in_room` for a room the object is not in, `placement.owned` where only
+//!   the rule's placement lies (where one by hand lies next to it, only that one ends), and
+//!   `object.last_room` for the last placement. `placement.denied` comes only from the rule.
+//! * Every host call is recorded (`World::calls`), so tests can check the order of reads and
+//!   writes.
+//! * An account reads its own account object, as the kernel shows the caller its own account.
+//! * An assignment names its profile in the attribute `profile`, carries no other type
+//!   (`assignment.alone`), is linked to its holder in the order that creates it, and the granting
+//!   identity holds every right of the profile at the assignment's room (`grant.beyond_own`).
+//! * `may` on a room answers `create@…` without a right on the room object.
+//! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
+//!   removing stay free.
+//! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
+//!   who cannot read the job therefore gets the hook's `tpl.not_found`.
+//! * A placement rule needs `place` in the target room for every type of the object and read on
+//!   the object, as the module's carrier; it takes its own placement back without `remove`.
+//!   [`World::rules_run`] runs the rules over the whole stock, as the kernel's sync does after
+//!   the module's rules changed.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+
+use super::catalog::{Catalog, Right};
+use crate::Host;
+
+pub const ROOT: &str = "root";
+pub const PARK: &str = "park";
+pub const SYSTEM: &str = "tpl:system";
+pub const NOW: &str = "2026-12-07T10:00:00Z";
+const ROOM: &str = "base:Room";
+const ASSIGNMENT: &str = "base:Assignment";
+const PROFILE: &str = "base:Profile";
+const ACCOUNT: &str = "base:Account";
+const MAX_CONTENT: usize = 16 << 20;
+
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Obj {
+    pub id: String,
+    pub types: Vec<String>,
+    pub parts: BTreeMap<String, Map<String, Value>>,
+    pub texts: BTreeMap<String, String>,
+    pub content: Value,
+    pub refs: BTreeMap<String, Vec<String>>,
+    pub version: i64,
+    pub rooms: Vec<String>,
+    pub whole: Option<String>,
+    pub frozen: bool,
+}
+
+#[derive(Clone, Default)]
+struct State {
+    rooms: BTreeMap<String, Room>,
+    objects: BTreeMap<String, Obj>,
+    module_rooms: BTreeMap<String, String>,
+    next: u64,
+    uploads: BTreeMap<(String, String), Vec<u8>>,
+    guardians: BTreeSet<String>,
+    /// Agent accounts a person invited: only a tenant administrator assigns for them.
+    delegated: BTreeSet<String>,
+    /// Ids of the objects of type `base:Assignment`.
+    assignments: BTreeSet<String>,
+    /// A room created under `tpl/requests` with this name brings a second one with it, as if
+    /// another transaction had committed it in the meantime.
+    inject_room: Option<String>,
+    /// The id of the room `inject_room` brought.
+    injected: Option<String>,
+    short_pages: Option<usize>,
+    /// (object, room) placements the placement rule made.
+    rule_placed: BTreeSet<(String, String)>,
+    /// (object, room) where a placement by hand lies next to the rule's own.
+    hand_too: BTreeSet<(String, String)>,
+}
+
+pub struct World {
+    cat: RefCell<Catalog>,
+    st: RefCell<State>,
+    depth: Cell<u32>,
+    log: RefCell<Vec<String>>,
+    /// Objects whose `get` fails with the given error id, for every identity.
+    get_fails: RefCell<BTreeMap<String, String>>,
+    /// Objects every write to which fails with the given error id (a lock someone holds).
+    write_fails: RefCell<BTreeMap<String, String>>,
+    /// Types whose creation fails with the given error id.
+    create_fails: RefCell<BTreeMap<String, String>>,
+    /// The clock of `clock_ms`, and how far each reading moves it on.
+    clock: Cell<u64>,
+    tick: Cell<u64>,
+}
+
+fn kerr(id: &str, description: &str) -> String {
+    json!({ "error_id": id, "description": description, "params": {} }).to_string()
+}
+
+fn denied(what: &str) -> String {
+    kerr("rights.denied", what)
+}
+
+fn not_found(id: &str) -> String {
+    kerr("object.not_found", &format!("no readable object {id}"))
+}
+
+impl World {
+    /// Reads TPL_CATALOG and the foreign profiles; panics with a message naming the variable.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> World {
+        World::with_catalog(Catalog::load())
+    }
+
+    pub fn with_catalog(cat: Catalog) -> World {
+        let mut st = State::default();
+        st.rooms.insert(
+            ROOT.into(),
+            Room {
+                id: ROOT.into(),
+                name: ROOT.into(),
+                parent: None,
+            },
+        );
+        st.rooms.insert(
+            PARK.into(),
+            Room {
+                id: PARK.into(),
+                name: PARK.into(),
+                parent: None,
+            },
+        );
+        let w = World {
+            cat: RefCell::new(cat.clone()),
+            st: RefCell::new(st),
+            depth: Cell::new(0),
+            log: RefCell::new(vec![]),
+            get_fails: RefCell::new(BTreeMap::new()),
+            write_fails: RefCell::new(BTreeMap::new()),
+            create_fails: RefCell::new(BTreeMap::new()),
+            clock: Cell::new(0),
+            tick: Cell::new(0),
+        };
+        // the module's rooms, parents first
+        for path in &cat.rooms {
+            let parent = match path.rsplit_once('/') {
+                Some((p, _)) => w.room(p),
+                None => ROOT.to_string(),
+            };
+            let id = w.add_room(path, &parent);
+            w.st.borrow_mut().module_rooms.insert(path.clone(), id);
+        }
+        for p in &cat.profiles {
+            let mut o = Obj {
+                id: p.name.clone(),
+                types: vec![PROFILE.into()],
+                rooms: vec![PARK.into()],
+                version: 1,
+                ..Obj::default()
+            };
+            o.parts.insert(PROFILE.into(), Map::new());
+            w.st.borrow_mut().objects.insert(p.name.clone(), o);
+        }
+        w
+    }
+
+    // ----- builders: write without checking rights -----
+
+    fn fresh(st: &mut State) -> String {
+        st.next += 1;
+        format!("x{:06}", st.next)
+    }
+
+    /// The id of a module room by path, or of `root`.
+    pub fn room(&self, path: &str) -> String {
+        if path == ROOT {
+            return ROOT.into();
+        }
+        self.st
+            .borrow()
+            .module_rooms
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| panic!("no module room {path}"))
+    }
+
+    pub fn add_room(&self, name: &str, parent: &str) -> String {
+        let mut st = self.st.borrow_mut();
+        let id = World::fresh(&mut st);
+        st.rooms.insert(
+            id.clone(),
+            Room {
+                id: id.clone(),
+                name: name.into(),
+                parent: Some(parent.into()),
+            },
+        );
+        id
+    }
+
+    /// Takes a module room out of `rooms()` (the room itself stays).
+    pub fn forget_module_room(&self, path: &str) {
+        self.st.borrow_mut().module_rooms.remove(path);
+    }
+
+    pub fn account(&self, id: &str) -> String {
+        let mut o = Obj {
+            id: id.into(),
+            types: vec![ACCOUNT.into()],
+            rooms: vec![ROOT.into()],
+            version: 1,
+            ..Obj::default()
+        };
+        o.parts.insert(ACCOUNT.into(), Map::new());
+        self.st.borrow_mut().objects.insert(id.into(), o);
+        id.into()
+    }
+
+    /// An agent account a person invited (a delegated account).
+    pub fn delegated(&self, id: &str) {
+        self.st.borrow_mut().delegated.insert(id.into());
+    }
+
+    pub fn guardian(&self, id: &str) {
+        self.st.borrow_mut().guardians.insert(id.into());
+    }
+
+    /// An assignment of `profile` to `holder`: at `room` (`profileRooms: false`), or with the
+    /// profile's rooms (`profileRooms: true`, lying in `root`) when `room` is `None`.
+    pub fn assign(&self, holder: &str, profile: &str, room: Option<&str>) -> String {
+        assert!(
+            self.cat.borrow().profile(profile).is_some(),
+            "no profile {profile}"
+        );
+        let mut st = self.st.borrow_mut();
+        let id = World::fresh(&mut st);
+        let mut o = Obj {
+            id: id.clone(),
+            types: vec![ASSIGNMENT.into()],
+            rooms: vec![room.unwrap_or(ROOT).into()],
+            version: 1,
+            ..Obj::default()
+        };
+        let mut a = Map::new();
+        a.insert("profile".into(), json!(profile));
+        a.insert("profileRooms".into(), json!(room.is_none()));
+        o.parts.insert(ASSIGNMENT.into(), a);
+        o.refs.insert("holder".into(), vec![holder.into()]);
+        st.objects.insert(id.clone(), o);
+        st.assignments.insert(id.clone());
+        id
+    }
+
+    /// An object with the given types and attributes, lying in `rooms`.
+    pub fn object(&self, types: &[(&str, Value)], rooms: &[&str]) -> String {
+        let mut st = self.st.borrow_mut();
+        let id = World::fresh(&mut st);
+        let mut o = Obj {
+            id: id.clone(),
+            rooms: rooms.iter().map(|r| r.to_string()).collect(),
+            version: 1,
+            ..Obj::default()
+        };
+        for (t, a) in types {
+            o.types.push(t.to_string());
+            o.parts
+                .insert(t.to_string(), a.as_object().cloned().unwrap_or_default());
+        }
+        st.objects.insert(id.clone(), o);
+        id
+    }
+
+    /// An object that is part of `whole` (it lies where its whole lies) and is linked at `end`.
+    pub fn part_of(&self, whole: &str, end: &str, types: &[(&str, Value)]) -> String {
+        let id = self.object(types, &[]);
+        let mut st = self.st.borrow_mut();
+        st.objects.get_mut(&id).unwrap().whole = Some(whole.into());
+        st.objects
+            .get_mut(whole)
+            .unwrap()
+            .refs
+            .entry(end.into())
+            .or_default()
+            .push(id.clone());
+        id
+    }
+
+    pub fn link(&self, from: &str, end: &str, to: &str) {
+        self.st
+            .borrow_mut()
+            .objects
+            .get_mut(from)
+            .unwrap()
+            .refs
+            .entry(end.into())
+            .or_default()
+            .push(to.into());
+    }
+
+    pub fn set_content(&self, id: &str, content: Value) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().content = content;
+    }
+
+    pub fn set_attr(&self, id: &str, type_: &str, name: &str, value: Value) {
+        let mut st = self.st.borrow_mut();
+        let o = st.objects.get_mut(id).unwrap();
+        o.parts
+            .entry(type_.into())
+            .or_default()
+            .insert(name.into(), value);
+        o.version += 1;
+    }
+
+    /// Lays an object into exactly these rooms.
+    pub fn move_to(&self, id: &str, rooms: &[&str]) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().rooms =
+            rooms.iter().map(|r| r.to_string()).collect();
+    }
+
+    pub fn put_upload(&self, who: &str, handle: &str, data: Vec<u8>) {
+        self.st
+            .borrow_mut()
+            .uploads
+            .insert((who.into(), handle.into()), data);
+    }
+
+    /// Every reading of the clock moves it on by `ms`.
+    pub fn tick_ms(&self, ms: u64) {
+        self.tick.set(ms);
+    }
+
+    pub fn short_pages(&self, n: usize) {
+        self.st.borrow_mut().short_pages = Some(n);
+    }
+
+    pub fn inject_room_on_create(&self, name: &str) {
+        self.st.borrow_mut().inject_room = Some(name.into());
+    }
+
+    /// The id of the room `inject_room_on_create` brought, once it exists.
+    pub fn injected_room(&self) -> Option<String> {
+        self.st.borrow().injected.clone()
+    }
+
+    /// Marks a placement as made by the placement rule (for test data built without orders).
+    pub fn placed_by_rule(&self, id: &str, room: &str) {
+        let mut st = self.st.borrow_mut();
+        let o = st.objects.get_mut(id).unwrap();
+        if !o.rooms.iter().any(|r| r == room) {
+            o.rooms.push(room.into());
+        }
+        st.rule_placed.insert((id.into(), room.into()));
+    }
+
+    /// The host calls so far, in sequence, as `"<identity> <function> <argument>"`; an order
+    /// lists the kinds of its operations and ends in ` expectVersions` if it carried them. Not
+    /// rolled back with a transaction.
+    pub fn calls(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+
+    /// From now on every `get` of `id` fails with the kernel error `error_id` (as a room that
+    /// vanished after a query, or a passing failure); `None` ends it.
+    pub fn fail_get(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.get_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Every write to `id` fails with `error_id` (as with a lock someone else holds); `None`
+    /// ends that.
+    pub fn fail_write(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.write_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Creating an object of `type_` fails with `error_id`; `None` ends that.
+    pub fn fail_create(&self, type_: &str, error_id: Option<&str>) {
+        let mut f = self.create_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(type_.into(), e.into()),
+            None => f.remove(type_),
+        };
+    }
+
+    /// Freezes an object.
+    pub fn freeze(&self, id: &str) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().frozen = true;
+    }
+
+    fn write_fail(&self, id: &str) -> Result<(), String> {
+        match self.write_fails.borrow().get(id) {
+            Some(e) => Err(kerr(e, "prepared failure")),
+            None => Ok(()),
+        }
+    }
+
+    pub fn clear_calls(&self) {
+        self.log.borrow_mut().clear();
+    }
+
+    fn note(&self, who: &str, what: &str, arg: &str) {
+        self.log.borrow_mut().push(format!("{who} {what} {arg}"));
+    }
+
+    pub fn set_catalog(&self, cat: Catalog) {
+        *self.cat.borrow_mut() = cat;
+    }
+
+    // ----- inspection -----
+
+    pub fn obj(&self, id: &str) -> Option<Obj> {
+        self.st.borrow().objects.get(id).cloned()
+    }
+
+    pub fn rooms_named(&self, name: &str) -> Vec<Room> {
+        self.st
+            .borrow()
+            .rooms
+            .values()
+            .filter(|r| r.name == name)
+            .cloned()
+            .collect()
+    }
+
+    /// The assignments of `holder` as (profile, room, profileRooms).
+    pub fn assignments(&self, holder: &str) -> Vec<(String, String, bool)> {
+        self.st
+            .borrow()
+            .objects
+            .values()
+            .filter(|o| o.types.iter().any(|t| t == ASSIGNMENT))
+            .filter(|o| {
+                o.refs
+                    .get("holder")
+                    .is_some_and(|h| h.iter().any(|x| x == holder))
+            })
+            .map(|o| {
+                (
+                    o.parts[ASSIGNMENT]["profile"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                    o.rooms[0].clone(),
+                    o.parts[ASSIGNMENT]["profileRooms"]
+                        .as_bool()
+                        .unwrap_or(false),
+                )
+            })
+            .collect()
+    }
+
+    /// Ids of the objects of a type lying in a room.
+    pub fn in_room(&self, room: &str, type_: &str) -> Vec<String> {
+        let st = self.st.borrow();
+        st.objects
+            .values()
+            .filter(|o| o.types.iter().any(|t| t == type_))
+            .filter(|o| World::placements(&st, o).iter().any(|r| r == room))
+            .map(|o| o.id.clone())
+            .collect()
+    }
+
+    pub fn snapshot_ids(&self) -> (Vec<String>, Vec<String>) {
+        let st = self.st.borrow();
+        (
+            st.rooms.keys().cloned().collect(),
+            st.objects.keys().cloned().collect(),
+        )
+    }
+
+    // ----- rights -----
+
+    fn resolve_fixed(st: &State, room: &str) -> Option<String> {
+        if room == ROOT {
+            return Some(ROOT.into());
+        }
+        st.module_rooms.get(room).cloned().or_else(|| {
+            st.rooms
+                .values()
+                .find(|r| r.name == room && r.parent.as_deref() == Some(ROOT))
+                .map(|r| r.id.clone())
+        })
+    }
+
+    fn rows(cat: &Catalog, profile: &str, out: &mut Vec<Right>, seen: &mut Vec<String>) {
+        if seen.iter().any(|s| s == profile) {
+            return;
+        }
+        seen.push(profile.into());
+        if let Some(p) = cat.profile(profile) {
+            out.extend(p.rights.iter().filter(|r| r.sign == "+").cloned());
+            for i in &p.includes {
+                World::rows(cat, i, out, seen);
+            }
+        }
+    }
+
+    /// (profile, room the rights act at, profileRooms) for every assignment of `who`.
+    fn holdings(&self, st: &State, who: &str) -> Vec<(String, Option<String>, bool)> {
+        let mut out = vec![];
+        for (carrier, profiles) in &self.cat.borrow().carriers {
+            if carrier == who {
+                out.extend(profiles.iter().map(|p| (p.clone(), None, true)));
+            }
+        }
+        for o in st.assignments.iter().filter_map(|a| st.objects.get(a)) {
+            if !o
+                .refs
+                .get("holder")
+                .is_some_and(|h| h.iter().any(|x| x == who))
+            {
+                continue;
+            }
+            let Some(profile) = o.parts[ASSIGNMENT].get("profile").and_then(Value::as_str) else {
+                continue;
+            };
+            let pr = o.parts[ASSIGNMENT]["profileRooms"]
+                .as_bool()
+                .unwrap_or(false);
+            out.push((profile.to_string(), o.rooms.first().cloned(), pr));
+        }
+        out
+    }
+
+    fn below(st: &State, at: &str, room: &str) -> bool {
+        let mut cur = Some(room.to_string());
+        while let Some(r) = cur {
+            if r == at {
+                return true;
+            }
+            cur = st.rooms.get(&r).and_then(|x| x.parent.clone());
+        }
+        false
+    }
+
+    /// Whether `who` holds `art` on `type_` in `room`.
+    fn grants(&self, st: &State, who: &str, art: &str, type_: &str, room: &str) -> bool {
+        if st.guardians.contains(who) {
+            return true;
+        }
+        let cat = self.cat.borrow();
+        for (profile, at, profile_rooms) in self.holdings(st, who) {
+            let mut rows = vec![];
+            World::rows(&cat, &profile, &mut rows, &mut vec![]);
+            for r in rows {
+                if !r.art.iter().any(|a| a == art) {
+                    continue;
+                }
+                if !r.types.iter().any(|t| t == type_ || t == "*") {
+                    continue;
+                }
+                let acts = if profile_rooms {
+                    World::resolve_fixed(st, &r.room)
+                } else {
+                    at.clone()
+                };
+                if acts.is_some_and(|a| World::below(st, &a, room)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn placements(st: &State, o: &Obj) -> Vec<String> {
+        match &o.whole {
+            Some(w) => st
+                .objects
+                .get(w)
+                .map(|w| World::placements(st, w))
+                .unwrap_or_default(),
+            None => o.rooms.clone(),
+        }
+    }
+
+    /// `art` on one type of the object, in one of its rooms; a part inherits read, write and
+    /// delete from its whole.
+    fn type_art(&self, st: &State, who: &str, o: &Obj, art: &str, type_: &str) -> bool {
+        if World::placements(st, o)
+            .iter()
+            .any(|r| self.grants(st, who, art, type_, r))
+        {
+            return true;
+        }
+        matches!(art, "read" | "write" | "delete")
+            && o.whole
+                .as_ref()
+                .and_then(|w| st.objects.get(w))
+                .is_some_and(|w| self.all_types(st, who, w, art))
+    }
+
+    fn all_types(&self, st: &State, who: &str, o: &Obj, art: &str) -> bool {
+        if st.guardians.contains(who) {
+            return true;
+        }
+        if art == "read" {
+            return o.types.iter().any(|t| self.type_art(st, who, o, art, t));
+        }
+        o.types.iter().all(|t| self.type_art(st, who, o, art, t))
+    }
+
+    fn readable(&self, st: &State, who: &str, o: &Obj) -> bool {
+        // an account reads its own account object (the kernel shows it as `base:Carrier`)
+        if o.id == who && o.types.iter().any(|t| t == ACCOUNT) {
+            return true;
+        }
+        self.all_types(st, who, o, "read")
+    }
+
+    fn room_readable(&self, st: &State, who: &str, room: &str) -> bool {
+        if st.guardians.contains(who) {
+            return true;
+        }
+        let Some(r) = st.rooms.get(room) else {
+            return false;
+        };
+        if let Some(parent) = &r.parent
+            && self.grants(st, who, "read", ROOM, parent)
+        {
+            return true;
+        }
+        // an assignment at exactly this room
+        self.holdings(st, who)
+            .iter()
+            .any(|(_, at, pr)| !pr && at.as_deref() == Some(room))
+    }
+
+    fn target_readable(&self, st: &State, who: &str, id: &str) -> bool {
+        if st.rooms.contains_key(id) {
+            return self.room_readable(st, who, id);
+        }
+        st.objects
+            .get(id)
+            .is_some_and(|o| self.readable(st, who, o))
+    }
+
+    // ----- reading -----
+
+    fn view(&self, who: &str, id: &str) -> Result<Value, String> {
+        let st = self.st.borrow();
+        if let Some(r) = st.rooms.get(id) {
+            if !self.room_readable(&st, who, id) {
+                return Err(not_found(id));
+            }
+            let rooms: Vec<String> = r
+                .parent
+                .iter()
+                .filter(|p| self.room_readable(&st, who, p))
+                .cloned()
+                .collect();
+            return Ok(json!({ "id": id, "room": rooms.first(), "rooms": rooms,
+                "types": [{ "type": ROOM }], "parts": [{ "type": ROOM, "attributes": { "name": r.name } }],
+                "references": {}, "_version": 1 }));
+        }
+        let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
+        if !self.readable(&st, who, o) {
+            return Err(not_found(id));
+        }
+        let rooms: Vec<String> = World::placements(&st, o)
+            .into_iter()
+            .filter(|r| self.room_readable(&st, who, r))
+            .collect();
+        let parts: Vec<Value> = o
+            .types
+            .iter()
+            .filter(|t| st.guardians.contains(who) || self.type_art(&st, who, o, "read", t))
+            .map(
+                |t| json!({ "type": t, "attributes": o.parts.get(t).cloned().unwrap_or_default() }),
+            )
+            .collect();
+        let mut refs = Map::new();
+        for (end, ids) in &o.refs {
+            let visible: Vec<&String> = ids
+                .iter()
+                .filter(|t| self.target_readable(&st, who, t))
+                .collect();
+            if !visible.is_empty() {
+                refs.insert(end.clone(), json!(visible));
+            }
+        }
+        Ok(json!({ "id": id, "room": rooms.first(), "rooms": rooms,
+            "types": o.types.iter().map(|t| json!({ "type": t })).collect::<Vec<_>>(),
+            "parts": parts, "content": o.content, "texts": o.texts.keys().collect::<Vec<_>>(),
+            "references": refs, "referencesTruncated": [], "_version": o.version,
+            "frozen": o.frozen }))
+    }
+
+    fn matches_where(o: &Obj, type_: &str, expr: &str) -> bool {
+        let expr = expr.trim();
+        if expr.is_empty() {
+            return true;
+        }
+        let attrs = o.parts.get(type_).cloned().unwrap_or_default();
+        if let Some((k, list)) = expr.split_once(" in (") {
+            let list = list
+                .strip_suffix(')')
+                .unwrap_or_else(|| panic!("not a list: {expr}"));
+            let v = attrs.get(k.trim()).and_then(Value::as_str);
+            return list
+                .split(',')
+                .map(|x| x.trim().trim_matches('\''))
+                .any(|x| Some(x) == v);
+        }
+        expr.split(" and ").all(|c| {
+            let (k, v) = c
+                .split_once('=')
+                .unwrap_or_else(|| panic!("the test host evaluates only attr = 'value', not {c}"));
+            let v = v.trim();
+            assert!(
+                v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2,
+                "the test host evaluates only attr = 'value', not {c}"
+            );
+            attrs.get(k.trim()).and_then(Value::as_str) == Some(&v[1..v.len() - 1])
+        })
+    }
+
+    fn query(&self, who: &str, type_: &str, filter: &Value) -> Result<Value, String> {
+        let st = self.st.borrow();
+        if let Some(eq) = filter.get("equals") {
+            if filter.get("limit").is_some() || filter.get("after").is_some() {
+                return Err(kerr("query.bad_filter", "equals takes no limit or after"));
+            }
+            let eq = eq.as_object().cloned().unwrap_or_default();
+            if type_ == ROOM {
+                let out: Vec<Value> = st
+                    .rooms
+                    .values()
+                    .filter(|r| {
+                        eq.iter()
+                            .all(|(k, v)| k == "name" && v.as_str() == Some(&r.name))
+                    })
+                    .filter(|r| self.room_readable(&st, who, &r.id))
+                    .take(200)
+                    .map(|r| json!({ "id": r.id }))
+                    .collect();
+                return Ok(json!(out));
+            }
+            let out: Vec<Value> = st
+                .objects
+                .values()
+                .filter(|o| o.types.iter().any(|t| t == type_))
+                .filter(|o| self.type_art(&st, who, o, "read", type_))
+                .filter(|o| eq.iter().all(|(k, v)| o.parts[type_].get(k) == Some(v)))
+                .take(200)
+                .map(|o| json!({ "id": o.id }))
+                .collect();
+            return Ok(json!(out));
+        }
+        let mut expr = filter
+            .get("where")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if let Some(name) = expr.strip_prefix('@') {
+            let cat = self.cat.borrow();
+            let (_, _, w) = cat
+                .filters
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .unwrap_or_else(|| panic!("no filter {name} in the catalog"));
+            expr = w.clone();
+        }
+        let after = filter.get("after").and_then(Value::as_str).unwrap_or("");
+        let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let all: Vec<&Obj> = st
+            .objects
+            .values()
+            .filter(|o| o.id.as_str() > after)
+            .filter(|o| o.types.iter().any(|t| t == type_))
+            .filter(|o| self.type_art(&st, who, o, "read", type_))
+            .filter(|o| World::matches_where(o, type_, &expr))
+            .collect();
+        let page: Vec<Value> = all
+            .iter()
+            .take(limit)
+            .map(|o| json!({ "id": o.id }))
+            .collect();
+        let next = if all.len() > limit {
+            page.last().map(|p| p["id"].clone())
+        } else {
+            None
+        };
+        Ok(json!({ "items": page, "next": next }))
+    }
+
+    fn room_children(
+        &self,
+        who: &str,
+        room: &str,
+        limit: u32,
+        cursor: &str,
+    ) -> Result<Value, String> {
+        let st = self.st.borrow();
+        if !(1..=500).contains(&limit) {
+            return Err(kerr("value.out_of_range", "limit 1 to 500"));
+        }
+        if !self.room_readable(&st, who, room) {
+            return Err(not_found(room));
+        }
+        let limit = st
+            .short_pages
+            .map_or(limit as usize, |n| n.min(limit as usize));
+        let all: Vec<&Obj> = st
+            .objects
+            .values()
+            .filter(|o| o.id.as_str() > cursor)
+            .filter(|o| World::placements(&st, o).iter().any(|r| r == room))
+            .filter(|o| self.readable(&st, who, o))
+            .collect();
+        let objects: Vec<Value> = all
+            .iter()
+            .take(limit)
+            .map(|o| json!({ "id": o.id, "types": o.types }))
+            .collect();
+        let next = if all.len() > limit {
+            objects.last().map(|o| o["id"].clone())
+        } else {
+            None
+        };
+        let rooms: Vec<Value> = if cursor.is_empty() {
+            st.rooms
+                .values()
+                .filter(|r| r.parent.as_deref() == Some(room))
+                .filter(|r| self.room_readable(&st, who, &r.id))
+                .map(|r| json!({ "id": r.id }))
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok(json!({ "objects": objects, "rooms": rooms, "roomsMore": false, "next": next }))
+    }
+
+    fn may(&self, who: &str, id: &str, art: &str) -> bool {
+        let st = self.st.borrow();
+        if st.rooms.contains_key(id) {
+            // create@ on a room answers as an order creating there would, without a right on
+            // the room object
+            if let Some(t) = art.strip_prefix("create@") {
+                return self.grants(&st, who, "create", t, id);
+            }
+            if !self.room_readable(&st, who, id) {
+                return false;
+            }
+            return art == "read" || self.grants(&st, who, art, ROOM, id);
+        }
+        let Some(o) = st.objects.get(id) else {
+            return false;
+        };
+        if !self.readable(&st, who, o) {
+            return false;
+        }
+        match art.strip_prefix("create@") {
+            Some(t) => World::placements(&st, o)
+                .iter()
+                .any(|r| self.grants(&st, who, "create", t, r)),
+            None => art == "read" || self.all_types(&st, who, o, art),
+        }
+    }
+
+    // ----- writing -----
+
+    fn order(&self, who: &str, v: &Value) -> Result<Value, String> {
+        let snap = self.st.borrow().clone();
+        let r = self.apply(who, v);
+        if r.is_err() {
+            *self.st.borrow_mut() = snap;
+        }
+        r
+    }
+
+    fn resolve_room(st: &State, room: &str) -> Result<String, String> {
+        if st.rooms.contains_key(room) {
+            return Ok(room.into());
+        }
+        st.module_rooms
+            .get(room)
+            .cloned()
+            .ok_or_else(|| not_found(room))
+    }
+
+    fn apply(&self, who: &str, v: &Value) -> Result<Value, String> {
+        let ops = v
+            .get("ops")
+            .unwrap_or(v)
+            .as_array()
+            .cloned()
+            .ok_or_else(|| kerr("order.bad", "an order is a list of operations"))?;
+        if let Some(ev) = v.get("expectVersions").and_then(Value::as_object) {
+            let st = self.st.borrow();
+            for (id, ver) in ev {
+                if st.objects.get(id).map(|o| o.version) != ver.as_i64() {
+                    return Err(kerr(
+                        "version.changed",
+                        "an object changed since it was read",
+                    ));
+                }
+            }
+        }
+        let mut locals: BTreeMap<String, String> = BTreeMap::new();
+        let mut created: BTreeSet<String> = BTreeSet::new();
+        let mut status_written: Vec<String> = vec![];
+        let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
+            let s = x.as_str().unwrap_or("").to_string();
+            locals.get(&s).cloned().unwrap_or(s)
+        };
+        for op in &ops {
+            let kind = op["op"].as_str().unwrap_or("");
+            match kind {
+                "create" => {
+                    let mut st = self.st.borrow_mut();
+                    let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
+                    let types = op["types"].as_object().cloned().unwrap_or_default();
+                    let local = op["ref"].as_str().map(String::from);
+                    let id = if let Some(attrs) = types.get(ROOM) {
+                        if !self.grants(&st, who, "create", ROOM, &room) {
+                            return Err(denied("create base:Room"));
+                        }
+                        let name = attrs["name"].as_str().unwrap_or("").to_string();
+                        if st.inject_room.as_deref() == Some(name.as_str())
+                            && st.module_rooms.get("tpl/requests") == Some(&room)
+                        {
+                            st.inject_room = None;
+                            let other = World::fresh(&mut st);
+                            st.injected = Some(other.clone());
+                            st.rooms.insert(
+                                other.clone(),
+                                Room {
+                                    id: other,
+                                    name: name.clone(),
+                                    parent: Some(room.clone()),
+                                },
+                            );
+                        }
+                        let id = World::fresh(&mut st);
+                        st.rooms.insert(
+                            id.clone(),
+                            Room {
+                                id: id.clone(),
+                                name,
+                                parent: Some(room.clone()),
+                            },
+                        );
+                        id
+                    } else {
+                        for t in types.keys() {
+                            if let Some(e) = self.create_fails.borrow().get(t) {
+                                return Err(kerr(e, "prepared failure"));
+                            }
+                            let art = if t == ASSIGNMENT { "grant" } else { "create" };
+                            if !self.grants(&st, who, art, t, &room) {
+                                return Err(denied(&format!("{art} {t}")));
+                            }
+                        }
+                        if let Some(a) = types.get(ASSIGNMENT) {
+                            if types.len() > 1 {
+                                return Err(kerr(
+                                    "assignment.alone",
+                                    "an assignment carries no other type",
+                                ));
+                            }
+                            let profile = a["profile"].as_str().ok_or_else(|| {
+                                kerr("value.required", "an assignment names its profile")
+                            })?;
+                            if self.cat.borrow().profile(profile).is_none() {
+                                return Err(kerr("profile.unknown", "unknown profile"));
+                            }
+                            // the granting identity holds every right of the profile there
+                            let mut rows = vec![];
+                            World::rows(&self.cat.borrow(), profile, &mut rows, &mut vec![]);
+                            for r in rows {
+                                for a in &r.art {
+                                    for t in &r.types {
+                                        if !self.grants(&st, who, a, t, &room) {
+                                            return Err(kerr(
+                                                "grant.beyond_own",
+                                                &format!("the granting identity lacks {a} on {t}"),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let id = World::fresh(&mut st);
+                        let mut o = Obj {
+                            id: id.clone(),
+                            rooms: vec![room.clone()],
+                            version: 1,
+                            ..Obj::default()
+                        };
+                        for (t, a) in &types {
+                            o.types.push(t.clone());
+                            o.parts
+                                .insert(t.clone(), a.as_object().cloned().unwrap_or_default());
+                            if t == crate::TEMPLATE && a.get("status").is_some() {
+                                status_written.push(id.clone());
+                            }
+                        }
+                        if o.types.iter().any(|t| t == ASSIGNMENT) {
+                            st.assignments.insert(id.clone());
+                        }
+                        st.objects.insert(id.clone(), o);
+                        id
+                    };
+                    created.insert(id.clone());
+                    if let Some(l) = local {
+                        locals.insert(l, id);
+                    }
+                }
+                "link" => {
+                    let mut st = self.st.borrow_mut();
+                    let reference = op["reference"].as_str().unwrap_or("");
+                    let (type_, end) = reference.split_once('.').unwrap_or((reference, ""));
+                    let from = res(&locals, &op["from"]);
+                    let to = res(&locals, &op["to"]);
+                    if type_ == ASSIGNMENT {
+                        if end != "holder" {
+                            return Err(kerr("reference.unknown", "no such reference"));
+                        }
+                        if !created.contains(&from) {
+                            return Err(kerr("assignment.fixed", "an assignment never changes"));
+                        }
+                        if st.delegated.contains(&to) && !st.guardians.contains(who) {
+                            return Err(kerr(
+                                "grant.reserved",
+                                "module code acting for a delegated account creates rights",
+                            ));
+                        }
+                        if !self.target_readable(&st, who, &to) {
+                            return Err(not_found(&to));
+                        }
+                    } else {
+                        let o = st.objects.get(&from).ok_or_else(|| not_found(&from))?;
+                        if !self.readable(&st, who, o) {
+                            return Err(not_found(&from));
+                        }
+                        if !self.type_art(&st, who, o, "write", type_) {
+                            return Err(denied(&format!("write {type_}")));
+                        }
+                        if o.frozen {
+                            return Err(kerr("object.frozen", "the object is frozen"));
+                        }
+                        self.write_fail(&from)?;
+                        if !self.target_readable(&st, who, &to) {
+                            return Err(not_found(&to));
+                        }
+                    }
+                    let o = st.objects.get_mut(&from).unwrap();
+                    let list = o.refs.entry(end.into()).or_default();
+                    if !list.contains(&to) {
+                        list.push(to);
+                    }
+                    o.version += 1;
+                }
+                "text" | "content" | "update" | "attach" => {
+                    let mut st = self.st.borrow_mut();
+                    let id = res(&locals, &op["id"]);
+                    let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
+                    if !self.readable(&st, who, o) {
+                        return Err(not_found(&id));
+                    }
+                    match kind {
+                        "attach" => {
+                            let t = op["type"].as_str().unwrap_or("");
+                            if !self.type_art(&st, who, o, "create", t) {
+                                return Err(denied(&format!("create {t}")));
+                            }
+                        }
+                        "update" => {
+                            for t in op["types"]
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .map(|(t, _)| t)
+                            {
+                                if !self.type_art(&st, who, o, "write", t) {
+                                    return Err(denied(&format!("write {t}")));
+                                }
+                            }
+                        }
+                        _ => {
+                            if !self.all_types(&st, who, o, "write") {
+                                return Err(denied("write"));
+                            }
+                        }
+                    }
+                    if o.frozen {
+                        return Err(kerr("object.frozen", "the object is frozen"));
+                    }
+                    self.write_fail(&id)?;
+                    let o = st.objects.get_mut(&id).unwrap();
+                    match kind {
+                        "text" => {
+                            let tt = op["textType"].as_str().unwrap_or("").to_string();
+                            match op["content"].as_str() {
+                                Some(c) => {
+                                    o.texts.insert(tt, c.into());
+                                }
+                                None => {
+                                    o.texts.remove(&tt);
+                                }
+                            }
+                        }
+                        "content" => {
+                            o.content =
+                                json!({ "mediaType": op["mediaType"], "filename": op["filename"] });
+                        }
+                        "attach" => {
+                            let t = op["type"].as_str().unwrap_or("").to_string();
+                            o.types.push(t.clone());
+                            o.parts
+                                .insert(t, op["values"].as_object().cloned().unwrap_or_default());
+                        }
+                        _ => {
+                            for (t, a) in op["types"].as_object().cloned().unwrap_or_default() {
+                                let part = o.parts.entry(t.clone()).or_default();
+                                for (k, v) in a.as_object().cloned().unwrap_or_default() {
+                                    part.insert(k, v);
+                                }
+                                if t == crate::TEMPLATE && a.get("status").is_some() {
+                                    status_written.push(id.clone());
+                                }
+                            }
+                        }
+                    }
+                    o.version += 1;
+                }
+                "place" | "remove" => {
+                    let mut st = self.st.borrow_mut();
+                    let id = res(&locals, &op["id"]);
+                    let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
+                    let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
+                    if !self.readable(&st, who, o) {
+                        return Err(not_found(&id));
+                    }
+                    if !o
+                        .types
+                        .iter()
+                        .all(|t| self.grants(&st, who, kind, t, &room))
+                    {
+                        return Err(denied(&format!("{kind} in {room}")));
+                    }
+                    self.write_fail(&id)?;
+                    let key = (id.clone(), room.clone());
+                    let there = o.rooms.contains(&room);
+                    let by_rule = st.rule_placed.contains(&key);
+                    let by_hand = there && (!by_rule || st.hand_too.contains(&key));
+                    if kind == "place" {
+                        if !there {
+                            st.objects.get_mut(&id).unwrap().rooms.push(room);
+                        } else if !by_hand {
+                            st.hand_too.insert(key);
+                        }
+                    } else if !there {
+                        return Err(kerr("object.not_in_room", "the object is not in the room"));
+                    } else if !by_hand {
+                        return Err(kerr("placement.owned", "the placement belongs to a rule"));
+                    } else if by_rule {
+                        // the placement by hand ends; the object stays through the rule
+                        st.hand_too.remove(&key);
+                    } else if o.rooms.len() == 1 {
+                        return Err(kerr("object.last_room", "an object keeps one room"));
+                    } else {
+                        st.objects
+                            .get_mut(&id)
+                            .unwrap()
+                            .rooms
+                            .retain(|r| *r != room);
+                    }
+                }
+                "delete" => {
+                    let id = res(&locals, &op["id"]);
+                    let room = self.st.borrow().rooms.get(&id).cloned();
+                    if let Some(room) = room {
+                        let mut st = self.st.borrow_mut();
+                        let parent = room.parent.clone().unwrap_or_default();
+                        if !self.room_readable(&st, who, &id)
+                            || !self.grants(&st, who, "delete", ROOM, &parent)
+                        {
+                            return Err(denied("delete base:Room"));
+                        }
+                        let busy = st.rooms.values().any(|r| r.parent.as_deref() == Some(&id))
+                            || st.objects.values().any(|o| o.rooms.contains(&id));
+                        if busy {
+                            return Err(kerr("room.not_empty", "the room is not empty"));
+                        }
+                        st.rooms.remove(&id);
+                        continue;
+                    }
+                    let types = {
+                        let st = self.st.borrow();
+                        st.objects
+                            .get(&id)
+                            .ok_or_else(|| not_found(&id))?
+                            .types
+                            .clone()
+                    };
+                    // the `before` hooks of the catalog, in the order's identity
+                    let hooks: Vec<_> = self
+                        .cat
+                        .borrow()
+                        .hooks
+                        .iter()
+                        .filter(|h| h.on == "delete" && h.phase == "before")
+                        .filter(|h| h.type_.as_ref().is_some_and(|t| types.contains(t)))
+                        .cloned()
+                        .collect();
+                    for h in hooks {
+                        let params = json!({ "phase": "before", "on": "delete",
+                            "type": h.type_, "id": id, "op": op });
+                        self.run_op(who, &h.op, &params)?;
+                    }
+                    let mut st = self.st.borrow_mut();
+                    let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
+                    if !self.readable(&st, who, o) {
+                        return Err(not_found(&id));
+                    }
+                    let assignment = st.assignments.contains(&id);
+                    if assignment {
+                        // an assignment ends with grant at its room, never with delete
+                        if !self.grants(&st, who, "grant", ASSIGNMENT, &o.rooms[0]) {
+                            return Err(denied("grant base:Assignment"));
+                        }
+                    } else if !self.all_types(&st, who, o, "delete") {
+                        return Err(denied("delete"));
+                    }
+                    if o.frozen {
+                        return Err(kerr("object.frozen", "the object is frozen"));
+                    }
+                    self.write_fail(&id)?;
+                    st.assignments.remove(&id);
+                    st.objects.remove(&id);
+                    st.objects.retain(|_, p| p.whole.as_deref() != Some(&id));
+                }
+                other => panic!("the test host does not know the operation {other}"),
+            }
+        }
+        self.placement_rule(&status_written)?;
+        let mut out = Map::new();
+        for (l, id) in locals {
+            out.insert(l, json!(id));
+        }
+        out.insert("conflicts".into(), json!([]));
+        Ok(Value::Object(out))
+    }
+
+    /// The kernel's rules run over the whole stock of the tenant (after a sync that changed the
+    /// module's rules), as the module's carrier; a missing right fails it with
+    /// `placement.denied`, and the kernel then holds the module.
+    pub fn rules_run(&self) -> Result<(), String> {
+        let ids: Vec<String> = self.st.borrow().objects.keys().cloned().collect();
+        let before = self.st.borrow().clone();
+        let r = self.placement_rule(&ids);
+        if r.is_err() {
+            *self.st.borrow_mut() = before;
+        }
+        r
+    }
+
+    /// The rule `activeTemplate`, with the carrier's rights: an active template lies in
+    /// `tpl/active` as well; any other status takes back the placement the rule made. A placement
+    /// made by hand is not the rule's and stays. Were the rule's placement the last one, the
+    /// object goes to the rule's fallback room instead.
+    fn placement_rule(&self, templates: &[String]) -> Result<(), String> {
+        let rules = self.cat.borrow().placements.clone();
+        for rule in rules {
+            let target_path = rule["target"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches('@');
+            let attr = rule["on"].as_str().unwrap_or("");
+            let type_ = rule["type"].as_str().unwrap_or("");
+            let is: Vec<String> = rule["is"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+            let fallback_path = rule["fallback"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches('@')
+                .to_string();
+            let mut st = self.st.borrow_mut();
+            let Some(target) = st.module_rooms.get(target_path).cloned() else {
+                continue;
+            };
+            let fallback = st.module_rooms.get(&fallback_path).cloned();
+            for id in templates {
+                let Some(o) = st.objects.get(id) else {
+                    continue;
+                };
+                if !o.types.iter().any(|t| t == type_) {
+                    continue;
+                }
+                let value = o.parts[type_]
+                    .get(attr)
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let wanted = is.iter().any(|v| v == value);
+                let key = (id.clone(), target.clone());
+                let own = st.rule_placed.contains(&key);
+                if wanted && !own {
+                    if !self.readable(&st, SYSTEM, o)
+                        || !o
+                            .types
+                            .iter()
+                            .all(|t| self.grants(&st, SYSTEM, "place", t, &target))
+                    {
+                        return Err(kerr("placement.denied", "rule activeTemplate: place"));
+                    }
+                    if o.rooms.contains(&target) {
+                        st.hand_too.insert(key.clone());
+                    } else {
+                        st.objects.get_mut(id).unwrap().rooms.push(target.clone());
+                    }
+                    st.rule_placed.insert(key);
+                } else if !wanted && own {
+                    // the rule takes back its own placement without a right
+                    st.rule_placed.remove(&key);
+                    if st.hand_too.remove(&key) {
+                        // the placement by hand stays
+                        continue;
+                    }
+                    let o = st.objects.get_mut(id).unwrap();
+                    o.rooms.retain(|r| *r != target);
+                    if o.rooms.is_empty() {
+                        o.rooms
+                            .push(fallback.clone().unwrap_or_else(|| ROOT.into()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ----- operations and transactions -----
+
+    /// Runs `f` as one transaction: on an error the state from the start is restored.
+    pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let snap = self.st.borrow().clone();
+        let r = f();
+        if r.is_err() {
+            *self.st.borrow_mut() = snap;
+        }
+        r
+    }
+
+    fn run_op(&self, who: &str, op: &str, params: &Value) -> Result<Value, String> {
+        let def = self
+            .cat
+            .borrow()
+            .operations
+            .iter()
+            .find(|o| o.name == op)
+            .cloned()
+            .unwrap_or_else(|| panic!("no operation {op} in the catalog"));
+        self.depth.set(self.depth.get() + 1);
+        if self.depth.get() > 16 {
+            self.depth.set(self.depth.get() - 1);
+            return Err(kerr("module.depth", "hooks nested too deep"));
+        }
+        let caller = self.handle(who);
+        let system = || {
+            assert!(
+                def.impersonates.iter().any(|c| c == SYSTEM),
+                "{op} does not impersonate the carrier"
+            );
+            self.handle(SYSTEM)
+        };
+        let r = match op {
+            "request" => crate::request(&caller, &system(), params, NOW),
+            "startRun" => crate::start_run(&caller, &system(), params, NOW),
+            "jobInput" => crate::job_input(&caller, params),
+            "store" => crate::store(&caller, &system(), params),
+            "fail" => crate::fail(&caller, &system(), params),
+            "upgradeStock" => crate::upgrade_stock(&caller, &system(), params),
+            "guardJobDelete" => crate::guard_job_delete(&caller, params),
+            other => panic!("the test host cannot run {other}"),
+        };
+        self.depth.set(self.depth.get() - 1);
+        r
+    }
+
+    /// A handle in one identity (account or carrier); implements `Host`.
+    pub fn handle(&self, identity: &str) -> Handle<'_> {
+        Handle {
+            w: self,
+            who: identity.into(),
+        }
+    }
+
+    /// One operation of the module as the kernel runs it: one transaction, impersonation as the
+    /// catalog says, `module.hook_only` for operations marked `hookOnly`.
+    pub fn call(&self, identity: &str, op: &str, params: Value) -> Result<Value, String> {
+        let hook_only = self
+            .cat
+            .borrow()
+            .operations
+            .iter()
+            .any(|o| o.name == op && o.hook_only);
+        if hook_only {
+            return Err(json!({ "error_id": "module.hook_only", "description": "runs only as a hook", "params": {}, "status": 400 }).to_string());
+        }
+        self.transaction(|| self.run_op(identity, op, &params))
+    }
+
+    /// One order from outside (object API) in one transaction; runs the hooks of the catalog.
+    pub fn order_as(&self, identity: &str, ops: Value) -> Result<Value, String> {
+        self.transaction(|| self.order(identity, &ops))
+    }
+}
+
+pub struct Handle<'a> {
+    w: &'a World,
+    who: String,
+}
+
+impl Host for Handle<'_> {
+    fn me(&self) -> String {
+        self.w.note(&self.who, "me", "");
+        self.who.clone()
+    }
+    fn get(&self, id: &str) -> Result<Value, String> {
+        self.w.note(&self.who, "get", id);
+        if let Some(e) = self.w.get_fails.borrow().get(id) {
+            return Err(kerr(e, "prepared failure"));
+        }
+        self.w.view(&self.who, id)
+    }
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.w.note(&self.who, "ends", &format!("{id} {end}"));
+        let v = self.w.view(&self.who, id)?;
+        let ids: Vec<Value> = v["references"][end]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        Ok(json!(ids))
+    }
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.w.note(&self.who, "query", type_);
+        self.w.query(&self.who, type_, filter)
+    }
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        let kinds: Vec<String> = ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| {
+                let types: Vec<&String> = o["types"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(t, _)| t)
+                    .collect();
+                let op = o["op"].as_str().unwrap_or("");
+                match types.first() {
+                    Some(t) if op == "create" => format!("{op}:{t}"),
+                    _ => op.to_string(),
+                }
+            })
+            .collect();
+        let guard = if ops.get("expectVersions").is_some() {
+            " expectVersions"
+        } else {
+            ""
+        };
+        self.w
+            .note(&self.who, "order", &format!("{}{guard}", kinds.join(",")));
+        self.w.order(&self.who, ops)
+    }
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.w.note(&self.who, "text", id);
+        self.w.view(&self.who, id)?;
+        self.w
+            .st
+            .borrow()
+            .objects
+            .get(id)
+            .and_then(|o| o.texts.get(text_type).cloned())
+            .ok_or_else(|| kerr("text.not_found", text_type))
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        self.w.note(&self.who, "rooms", "");
+        Ok(json!(self.w.st.borrow().module_rooms))
+    }
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.w.note(&self.who, "may", &format!("{id} {art}"));
+        Ok(self.w.may(&self.who, id, art))
+    }
+    fn clock_ms(&self) -> u64 {
+        let now = self.w.clock.get();
+        self.w.clock.set(now + self.w.tick.get());
+        now
+    }
+
+    fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
+        self.w.note(&self.who, "room_children", room);
+        self.w.room_children(&self.who, room, limit, cursor)
+    }
+    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
+        self.w.note(&self.who, "upload", handle);
+        let st = self.w.st.borrow();
+        let data = st
+            .uploads
+            .get(&(self.who.clone(), handle.into()))
+            .ok_or_else(|| kerr("upload.not_found", handle))?;
+        if data.len() > MAX_CONTENT {
+            return Err(kerr("module.content_too_large", "more than 16 MiB"));
+        }
+        Ok(data.clone())
+    }
+    fn put_upload(&self, data: &[u8]) -> Result<String, String> {
+        self.w
+            .note(&self.who, "put_upload", &data.len().to_string());
+        let mut st = self.w.st.borrow_mut();
+        let n = st.uploads.len() + 1;
+        let h = format!("upl_{n}");
+        st.uploads
+            .insert((self.who.clone(), h.clone()), data.to_vec());
+        Ok(h)
+    }
+}

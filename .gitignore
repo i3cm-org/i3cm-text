@@ -1,2 +1,5 @@
 target/
 target-*/
+# kernel checkout and packages of required modules, fetched for typecat and packing
+.i3cm-kernel/
+.deps/
