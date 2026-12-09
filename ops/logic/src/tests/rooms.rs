@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::world::{ROOT, World};
 use crate::view::rooms;
-use crate::{ASSET, DOCUMENT, Host, JOB, RUN, TEMPLATE};
+use crate::{ASSET, DOCUMENT, Host, JOB, RUN, TEMPLATE, UPGRADE_FAILURE};
 
 pub(super) const KEEPER: &str = "tpl:keeper";
 
@@ -120,13 +120,17 @@ pub(super) fn upgrade_all(w: &World, first: Value) -> Vec<Value> {
     let mut params = first;
     let mut answers = vec![];
     loop {
-        let r = ok(w.call("A", "upgradeStock", params));
+        let r = ok(w.call("A", "upgradeStock", params.clone()));
         answers.push(r.clone());
         if r.get("more").is_none() {
             return answers;
         }
         assert!(answers.len() < 50, "upgradeStock does not end");
+        let limit = params.get("limit").cloned();
         params = json!({ "next": r["next"] });
+        if let Some(l) = limit {
+            params["limit"] = l;
+        }
     }
 }
 
@@ -645,7 +649,7 @@ fn t12(cat: &Catalog) {
     for i in 0..450 {
         old(w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
     }
-    let answers = upgrade_all(w, json!({}));
+    let answers = upgrade_all(w, json!({ "limit": 100 }));
     // 100 objects per call: five calls for the jobs (the last also looks for runs), one for the
     // report
     assert_eq!(answers.len(), 6);
@@ -663,13 +667,18 @@ fn t12(cat: &Catalog) {
     for i in 0..250 {
         old(w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
     }
-    let first = ok(w.call("A", "upgradeStock", json!({})));
+    let first = ok(w.call("A", "upgradeStock", json!({ "limit": 100 })));
     assert_eq!(first["jobs"]["moved"], 100);
     let k8 = keeper_row(cat, &["place"], "tpl/requests");
     w.set_catalog(cat.without_row(KEEPER, k8));
-    let e = err(w.call("A", "upgradeStock", json!({ "next": first["next"] })));
-    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
-    assert_eq!(e["params"]["cause"]["error_id"], "rights.denied");
+    // a right the carrier lacks is no fault of one object: passed on, nothing marked
+    let e = err(w.call(
+        "A",
+        "upgradeStock",
+        json!({ "next": first["next"], "limit": 100 }),
+    ));
+    assert_eq!(e["error_id"], "rights.denied");
+    assert!(w.in_room(&w.room("tpl"), UPGRADE_FAILURE).is_empty());
     assert_eq!(w.in_room(&w.room("tpl"), JOB).len(), 150);
 }
 
@@ -1154,4 +1163,32 @@ fn the_catalog_has_no_conditions() {
             );
         }
     }
+}
+
+#[test]
+fn an_invited_agent_gets_no_requester_from_the_module() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    user(w, "AG");
+    w.delegated("AG");
+    let before = w.snapshot_ids();
+    let e = err(request(&s, "AG", &s.doc));
+    assert_eq!(e["error_id"], "tpl.requester_reserved");
+    assert_eq!(e["status"], 409);
+    assert_eq!(w.snapshot_ids(), before, "nothing written, no room");
+    let e = err(w.call(
+        "AG",
+        "startRun",
+        json!({ "template": s.t, "type": DOCUMENT, "where": "batch = 'b'" }),
+    ));
+    assert_eq!(e["error_id"], "tpl.requester_reserved");
+    // a tenant administrator makes the room and assigns tpl:requester there; then it works
+    let room = w.add_room("AG", &w.room("tpl/requests"));
+    w.assign("AG", "tpl:requester", Some(&room));
+    let job = ok(request(&s, "AG", &s.doc))["job"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(w.in_room(&room, JOB).contains(&job));
+    assert!(w.handle("AG").get(&job).is_ok());
 }

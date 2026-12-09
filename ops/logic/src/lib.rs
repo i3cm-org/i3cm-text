@@ -105,6 +105,11 @@ pub trait Host {
     fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
         unimplemented!("room_children is not offered by this test host")
     }
+    /// A monotonic clock in milliseconds, for the time budget of long operations. The default
+    /// never advances, so a host without a clock never stops an operation early.
+    fn clock_ms(&self) -> u64 {
+        0
+    }
     /// The bytes of a pickup ticket (`tk_…`) the caller handed in, without using it up.
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
         Err(error("tpl.no_upload", "no such upload", json!({})))
@@ -138,7 +143,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.run_cursor"
         | "tpl.job_open"
         | "tpl.upgrade_object_failed"
-        | "tpl.upgrade_mark_failed" => 409,
+        | "tpl.upgrade_mark_failed"
+        | "tpl.upgrade_systemic"
+        | "tpl.requester_reserved" => 409,
         "tpl.not_found" | "tpl.no_module_room" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"

@@ -34,7 +34,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 # then again with {"next": <next of the answer>} while the answer has "more": true
 ```
 
-It moves earlier jobs and runs into the requesters' request rooms; a requester sees them again
+Until the kernel has run the module's rules over the tenant's stock after the upgrade, the call
+answers `module.upgrade_pending` (409); try again later. It moves earlier jobs and runs into
+the requesters' request rooms; a requester sees them again
 after their next request. If the last answer has `failed` above 0, the objects in `failedIds`
 could not be moved and are marked (`tpl:UpgradeFailure` in the room `tpl`); clear the cause and
 run again with `{"retryFailed": true}`. Details:
@@ -68,6 +70,11 @@ Two things a user needs from elsewhere:
 
 `tpl:admin` does not include `user` or `author`; it only decides about data operations and
 brings the stock over after an upgrade.
+
+**Agents a person invited** cannot be given `tpl:requester` by the module; their `request`
+answers `tpl.requester_reserved`. Create the room below `tpl/requests` named by the agent's
+account id and assign `tpl:requester` to the agent there; that is the one other case for an
+assignment by hand.
 
 **Never assign `tpl:requester` by hand.** The module assigns it to each account at the account's
 own request room (a room below `tpl/requests` named by the account's id) at its first request.

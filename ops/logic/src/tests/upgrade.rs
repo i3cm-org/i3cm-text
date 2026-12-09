@@ -8,7 +8,7 @@ use super::rooms::{
     Setup, err, ok, old, request, requester_count, setup, the_room, total, upgrade_all,
 };
 use super::world::World;
-use crate::{DOCUMENT, GENERATED, Host, JOB, RUN, SETTINGS, TEMPLATE, UPGRADE_FAILURE};
+use crate::{ASSET, DOCUMENT, GENERATED, Host, JOB, RUN, SETTINGS, TEMPLATE, UPGRADE_FAILURE};
 
 fn marks(w: &World) -> Vec<(String, String, Option<String>)> {
     let tpl = w.room("tpl");
@@ -62,6 +62,12 @@ fn bad_parameters() {
         json!({ "next": { "step": "jobs", "skip": "x" } }),
         json!({ "next": { "step": "jobs", "failed": 1, "failedIds": [] } }),
         json!({ "retryFailed": "yes" }),
+        json!({ "retryFailed": true, "next": { "step": "jobs", "after": null } }),
+        json!({ "limit": 0 }),
+        json!({ "limit": 101 }),
+        json!({ "limit": "10" }),
+        json!({ "next": { "step": "jobs", "causes": { "lock.held": "x" } } }),
+        json!({ "next": { "step": "jobs", "seen": "x" } }),
     ] {
         let e = err(call(&s.w, params.clone()));
         assert_eq!(e["error_id"], "tpl.bad_params", "{params}");
@@ -159,9 +165,19 @@ pub(super) fn marks_case(cat: &Catalog) {
     assert_eq!(e["params"]["id"], locked);
     assert_eq!(e["params"]["step"], "jobs");
     assert_eq!(e["params"]["cause"]["error_id"], "lock.held");
+    // the cause carries the kernel's id and the start of its description, nothing else
+    assert_eq!(
+        e["params"]["cause"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["description", "error_id"]
+    );
     assert_eq!(
         e["params"]["next"],
-        json!({ "step": "jobs", "after": null, "skip": [{ "step": "jobs", "id": locked, "cause": "lock.held" }] })
+        json!({ "step": "jobs", "after": null, "skip": [{ "step": "jobs", "id": locked, "cause": "lock.held" }],
+            "causes": { "lock.held": 1 } })
     );
     assert_eq!(w.snapshot_ids(), before, "nothing written");
     // (2) with that next: the object is passed over and marked, the others move
@@ -196,12 +212,6 @@ pub(super) fn marks_case(cat: &Catalog) {
     assert_eq!(retry.last().unwrap()["failed"], 0);
     assert!(marks(w).is_empty());
     assert!(w.in_room(&the_room(w, "N"), JOB).contains(&locked));
-    // (5) retryFailed together with next counts nothing: next carries the step
-    let r = ok(call(
-        w,
-        json!({ "retryFailed": true, "next": { "step": "report", "after": null } }),
-    ));
-    assert_eq!(r["failures"]["cleared"], 0);
 }
 
 #[test]
@@ -303,4 +313,181 @@ fn a_transient_error_is_passed_on() {
     let answers = upgrade_all(w, json!({}));
     assert_eq!(total(&answers, "jobs", "moved"), 1);
     assert!(marks(w).is_empty());
+}
+
+#[test]
+fn systemic_errors_are_passed_on_and_never_marked() {
+    for id in [
+        "rights.denied",
+        "placement.denied",
+        "room.unknown",
+        "module.upgrade_pending",
+        "grant.beyond_own",
+    ] {
+        let s = setup(&Catalog::load());
+        let w = &s.w;
+        let job = old(w, JOB, "done", "N");
+        w.fail_write(&job, Some(id));
+        let e = err(call(w, json!({})));
+        assert_eq!(e["error_id"], id);
+        assert!(marks(w).is_empty());
+    }
+}
+
+#[test]
+fn the_same_error_three_times_stops_the_run() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let jobs: Vec<String> = (0..4).map(|_| old(w, JOB, "done", "N")).collect();
+    for j in &jobs {
+        w.fail_write(j, Some("lock.held"));
+    }
+    let e = err(call(w, json!({})));
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    let e = err(call(w, json!({ "next": e["params"]["next"] })));
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["next"]["causes"]["lock.held"], 2);
+    let before = w.snapshot_ids();
+    let e = err(call(w, json!({ "next": e["params"]["next"] })));
+    assert_eq!(e["error_id"], "tpl.upgrade_systemic");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["cause"]["error_id"], "lock.held");
+    assert_eq!(e["params"]["count"], 3);
+    assert!(e["params"].get("next").is_none());
+    assert_eq!(w.snapshot_ids(), before, "nothing written");
+    // the cause fixed: a new run with retryFailed moves them all
+    for j in &jobs {
+        w.fail_write(j, None);
+    }
+    let answers = upgrade_all(w, json!({ "retryFailed": true }));
+    assert_eq!(total(&answers, "jobs", "moved"), 4);
+    assert_eq!(answers.last().unwrap()["failed"], 0);
+}
+
+#[test]
+fn limit_lowers_the_objects_per_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for _ in 0..60 {
+        old(w, JOB, "done", "N");
+    }
+    // default 50
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["jobs"]["moved"], 50);
+    let answers = upgrade_all(w, json!({ "limit": 3 }));
+    assert_eq!(answers[0]["jobs"]["moved"], 3);
+    assert_eq!(total(&answers, "jobs", "moved"), 10);
+}
+
+#[test]
+fn at_most_twenty_request_rooms_per_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for i in 0..25 {
+        let a = format!("P{i:02}");
+        w.account(&a);
+        old(w, JOB, "done", &a);
+    }
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["jobs"]["moved"], 20);
+    assert_eq!(first["more"], true);
+    let rest = upgrade_all(w, json!({ "next": first["next"] }));
+    assert_eq!(total(&rest, "jobs", "moved"), 5);
+    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+}
+
+#[test]
+fn a_call_stops_after_its_time() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let orphan = old(w, JOB, "done", "GONE");
+    for _ in 0..30 {
+        old(w, JOB, "done", "N");
+    }
+    // each reading of the clock moves it on by one second: a few objects per call
+    w.tick_ms(1_000);
+    let answers = upgrade_all(w, json!({}));
+    assert!(answers.len() > 3, "{}", answers.len());
+    for a in &answers {
+        assert!(a["jobs"]["moved"].as_u64().unwrap() <= 6);
+    }
+    assert_eq!(total(&answers, "jobs", "moved"), 30);
+    // the orphan stays and is counted once, although calls stopped within its page
+    assert_eq!(total(&answers, "jobs", "orphans"), 1);
+    assert_eq!(w.in_room(&w.room("tpl"), JOB), vec![orphan]);
+}
+
+/// The stock of 0.1.9 as the kernel's rules run finds it after the upgrade: templates in every
+/// status, some frozen, with assets, all only in `tpl`.
+fn old_templates(w: &World) -> Vec<(String, String, &'static str)> {
+    let tpl = w.room("tpl");
+    let mut out = vec![];
+    for (i, status) in ["draft", "active", "retired", "active", "active"]
+        .into_iter()
+        .enumerate()
+    {
+        let t = w.object(
+            &[(
+                TEMPLATE,
+                json!({ "name": format!("T{i}"), "status": status }),
+            )],
+            &[&tpl],
+        );
+        let a = w.part_of(&t, "assets", &[(ASSET, json!({ "name": "logo.png" }))]);
+        if i >= 3 {
+            w.freeze(&t);
+        }
+        out.push((t, a, status));
+    }
+    out
+}
+
+#[test]
+fn the_rules_run_places_the_active_templates_of_the_old_stock() {
+    let w = World::with_catalog(Catalog::load());
+    let old = old_templates(&w);
+    w.rules_run().expect("the rules run goes through");
+    let active = w.room("tpl/active");
+    for (t, a, status) in &old {
+        let there = w.in_room(&active, TEMPLATE).contains(t);
+        assert_eq!(there, *status == "active", "{t} {status}");
+        // assets follow their template as parts
+        assert_eq!(w.in_room(&active, ASSET).contains(a), there);
+        assert!(w.obj(t).unwrap().rooms.contains(&w.room("tpl")));
+    }
+    // a user reads the active ones, also the frozen ones
+    w.account("U");
+    w.assign("U", "tpl:user", None);
+    for (t, _, status) in &old {
+        assert_eq!(w.handle("U").get(t).is_ok(), *status == "active");
+    }
+    // the rule takes its placement back without `remove`
+    let (t, _, _) = &old[1];
+    w.set_attr(t, TEMPLATE, "status", json!("retired"));
+    w.rules_run().unwrap();
+    assert!(!w.in_room(&active, TEMPLATE).contains(t));
+    // a second run changes nothing
+    let before = w.snapshot_ids();
+    w.rules_run().unwrap();
+    assert_eq!(w.snapshot_ids(), before);
+}
+
+#[test]
+fn an_active_template_with_a_type_of_another_module_holds_the_rules_run() {
+    let w = World::with_catalog(Catalog::load());
+    old_templates(&w);
+    let tpl = w.room("tpl");
+    // a template that carries a second explicit type: the carrier has `place` in `tpl/active`
+    // for `tpl:Template` only
+    w.object(
+        &[
+            (TEMPLATE, json!({ "name": "Tagged", "status": "active" })),
+            ("x:Tag", json!({})),
+        ],
+        &[&tpl],
+    );
+    let e: Value = serde_json::from_str(&w.rules_run().unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "placement.denied");
+    // nothing of the run is kept
+    assert!(w.in_room(&w.room("tpl/active"), TEMPLATE).is_empty());
 }

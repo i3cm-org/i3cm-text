@@ -131,6 +131,20 @@ pub(crate) fn requester_ops(
     ])
 }
 
+/// The error of an order that assigns `requester` for an account the kernel reserves to its
+/// person and the tenant administrators (an agent a person invited): no module code may create
+/// rights for it (`grant.reserved`). The order is rolled back as a whole, so nothing is written.
+pub(crate) fn reserved(e: String) -> String {
+    if crate::error_id(&e).as_deref() != Some("grant.reserved") {
+        return e;
+    }
+    error(
+        "tpl.requester_reserved",
+        "the module may not assign tpl:requester to this account (an agent a person invited); nothing was written",
+        json!({ "hint": "a tenant administrator creates the room tpl/requests/<account id> (a room below tpl/requests named by the account's id) and assigns tpl:requester to the account there; then repeat the call" }),
+    )
+}
+
 /// Sets the room of every `create` in `ops` (jobs and runs) to `room`.
 pub(crate) fn in_room(ops: &mut [Value], room: &str) {
     for op in ops.iter_mut().filter(|o| o["op"] == "create") {

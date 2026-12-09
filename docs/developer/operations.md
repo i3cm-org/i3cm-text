@@ -120,7 +120,7 @@ object; the tenant must put it on the allow-list.
 ## `upgradeStock`
 
 ```json
-{ "next": { "step": "jobs", "after": "…" }, "retryFailed": false }
+{ "next": { "step": "jobs", "after": "…" }, "limit": 50 }
 ```
 
 ```json
@@ -131,11 +131,15 @@ object; the tenant must put it on the allow-list.
 - Brings the stock of 0.1.x over after an upgrade: call it with `{}`, then with the `next` of each
   answer, until an answer has no `more`. Both parameters are optional.
 - Steps: `clearFailures` (only with `retryFailed`), `jobs`, `runs`, `report` (only reads).
-- At most 100 jobs and runs and 20 pages of the room `tpl` per call. The work is what still lies
+- At most `limit` (default 50, up to 100) jobs and runs, 20 pages of the room `tpl`, request
+  rooms for 20 accounts and 5 seconds per call. The work is what still lies
   in `tpl`, so a run over a stock brought over writes nothing.
 - A failing write: `tpl.upgrade_object_failed` (409) with `params.next`; calling with it passes
   the object over and marks it (`tpl:UpgradeFailure`). A failing mark: `tpl.upgrade_mark_failed`
-  (409). `order.retry` and `module.timeout` are passed on: repeat with the same `next`.
+  (409). Errors not about one object (`order.retry`, `module.…`, `rights.denied`,
+  `placement.denied`, `placement.no_target`, `room.…`, `grant.…`) are passed on and never mark:
+  repeat with the same `next`. Three failures with the same error id stop the run
+  (`tpl.upgrade_systemic`, 409). `retryFailed` with `next` is refused.
 - The caller needs the right to create `tpl:Settings` in the room `tpl`; otherwise
   `rights.denied` (404).
 

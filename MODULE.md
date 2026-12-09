@@ -271,6 +271,10 @@ before they create the run and the jobs, and only if they create a run or a job:
    `profile` `tpl:requester` and `profileRooms: false`, linked to the caller as `holder`), in
    the same order that creates the run and the jobs.
 
+An agent a person invited cannot be given `tpl:requester` by the module (the kernel answers
+`grant.reserved`); its call answers `tpl.requester_reserved` and writes nothing. See
+[Known limitations](#known-limitations).
+
 If an account has more than one request room (only possible if someone created one by
 hand), the room with the smallest id is taken, the same for every call. Rooms are not
 merged.
@@ -343,7 +347,7 @@ The rows of `tpl:keeper`:
 | K1 | read `*` in `root` | links to the objects a job concerns; finding request rooms; see below |
 | K2 | read, create, write `dms:Document` and `tpl:Generated` in `root` | `store` files the document where the caller may file documents |
 | K3 | read, write, create `tpl:Job` and `tpl:Run` in `tpl` | jobs and runs, in the request rooms below `tpl` (the read is also covered by K1) |
-| K4 | place, remove `tpl:Template` in `tpl/active` | the placement rule `activeTemplate` |
+| K4 | place `tpl:Template` in `tpl/active` | the placement rule `activeTemplate` (it takes its own placement back without `remove`) |
 | K5 | create, delete `base:Room` in `tpl/requests` | creates request rooms, deletes an empty one of its own |
 | K6 | grant `base:Assignment` in `tpl/requests` | assigns `tpl:requester` at a request room |
 | K7 | delete `tpl:Job` in `tpl/requests` | the carrier must hold every right it grants |
@@ -422,12 +426,18 @@ one by hand gets the kernel's `room.not_empty` while an open job still lies in i
 
 Steps for the operator and the tenant administrator:
 
+0. **Before the upgrade**, check each tenant for active templates the module's carrier could
+   not place (see [Known limitations](#known-limitations)): an active template that carries a
+   type of another module as well, and a hidden active template. Retire, unhide or clean them
+   up first; otherwise the kernel's rules run fails and holds the module in that tenant.
 1. Upgrade the kernel to 0.12.4 or later, then install `tpl` 0.2.0 (and `dms` 0.5.1 or later,
    which `tpl` requires). The kernel loads the new version in every tenant: it creates the
-   rooms `tpl/active` and `tpl/requests` and runs the placement rule over the stock. Version
-   0.1.9 does not load on such a kernel (`module.conditions_unsupported`): its profiles carry
-   conditions.
-2. In each tenant, an account with `tpl:admin` (or a tenant administrator) calls
+   rooms `tpl/active` and `tpl/requests` and runs the module's rules over the whole stock (in
+   chunks of 1,000 objects), which places the active templates. **Until that run is through,
+   the module's operations and every write of its types answer `module.upgrade_pending`
+   (409) in that tenant; reads work.** Version 0.1.9 does not load on such a kernel
+   (`module.conditions_unsupported`): its profiles carry conditions.
+2. Once operations answer again, in each tenant, an account with `tpl:admin` (or a tenant administrator) calls
    `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an answer has no
    `more`**. See [`upgradeStock`](#upgradestock). Users see their earlier jobs only after this
    and their next request.
@@ -444,7 +454,7 @@ What happens to the data:
 | Jobs and runs without a readable account | stay in `tpl` |
 | Documents, `tpl:Settings` | stay where they are |
 | Assignments of `tpl:admin`, `tpl:renderer`, `tpl:keeper` | kept |
-| Assignments of `tpl:user` and `tpl:author` | depend on the kernel's upgrade: they carried conditions in 0.1.x and may have to be assigned again by the tenant administrator |
+| Assignments of `tpl:user` and `tpl:author` | should stay: the profile names are unchanged. Check them after the upgrade and assign again what is missing |
 
 Changes in behaviour against 0.1.9:
 
@@ -452,7 +462,8 @@ Changes in behaviour against 0.1.9:
    `request` or `startRun` that opens a job. Until then continuing an earlier run
    (`startRun` with `run`) answers `tpl.not_found`, because the caller does not read the
    run.
-2. `tpl:user` and `tpl:author` may have to be assigned again (see the table).
+2. Assignments of `tpl:user` and `tpl:author` should stay; check them after the upgrade (see
+   the table).
 3. Whoever loses `tpl:user` keeps `tpl:requester` at their request room and still reads
    their jobs there, until the tenant administrator ends that assignment. In 0.1.9 this
    ended with the profile. When you take `tpl:user` from an account, also end its
@@ -492,10 +503,14 @@ written. The operation works as the carrier `tpl:system`.
 | Parameter | Type | Meaning |
 |---|---|---|
 | `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning |
-| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning: together with `next` it is refused (`tpl.bad_params`) |
+| `limit` | integer 1 to 100, optional | Jobs and runs one call handles at most; default 50 |
 
-Each call does a bounded part: at most 100 jobs and runs, and at most 20 pages of the room
-`tpl`. The steps, in this order:
+Each call does a bounded part: at most `limit` jobs and runs, at most 20 pages of the room
+`tpl`, request rooms for at most 20 accounts, and no further object after 5 seconds (the
+kernel stops an order after 10). A call that stops early answers `more` and a `next` that goes
+on where it stopped. If a call still ends with the kernel's `module.timeout`, nothing of it was
+written: repeat it with the same `next` and a smaller `limit`. The steps, in this order:
 
 1. `clearFailures` (only with `retryFailed`): deletes the `tpl:UpgradeFailure` marks.
 2. `jobs`: moves the jobs that lie in `tpl`.
@@ -534,7 +549,8 @@ Open jobs stay open; drones still find them through their filters.
 
 **A failing object.** A write that fails aborts the whole call: the kernel rolls back
 everything the call wrote. The call answers `tpl.upgrade_object_failed` (409) with `params.id`,
-`params.step`, `params.cause` (the kernel's error) and `params.next`: the start of the failed
+`params.step`, `params.cause` (the kernel's error id and the start of its description) and
+`params.next`: the start of the failed
 call with the object in `skip`. Calling again with that `next` passes the object over, writes a
 mark `tpl:UpgradeFailure` (`objectId`, `step`, `cause`) and goes on. Later runs pass a marked
 object over without trying it, until a run with `retryFailed` deletes the marks. So an object is
@@ -542,9 +558,14 @@ marked only after a real failed attempt. If writing the mark fails too, the answ
 `tpl.upgrade_mark_failed` (409) with a `next` in which the entry is `unmarked`; with that `next`
 the object is passed over without a mark (and tried again by the next run).
 
-Kernel errors that are not about one object (for example `order.retry` while the room tree is
-locked by a concurrent request) are passed on unchanged. Repeat the call with the same
-`next`. Moving jobs takes the room-tree lock as `request` does, so bring the stock over when
+Kernel errors that are not about one object are passed on unchanged and never lead to a mark:
+`order.retry` (the room tree is locked by a concurrent request), `module.…` (for example
+`module.upgrade_pending`, `module.timeout`), `rights.denied`, `placement.denied`,
+`placement.no_target`, `room.…` and `grant.…`. Repeat the call with the same `next` once the
+cause is gone. If objects fail three times with the same error id in one run, the run stops
+with `tpl.upgrade_systemic` (409, `params.cause`, `params.count`) and nothing of that call is
+written: the cause is likely not one object. Fix it, then start a new run with
+`{"retryFailed": true}`. Moving jobs takes the room-tree lock as `request` does, so bring the stock over when
 the tenant is quiet.
 
 ## Filters and aspects
@@ -1408,6 +1429,8 @@ and statuses and are not in this table.
 | `tpl.run_cursor` | 409 | `startRun` with `run`: `after` is not the run's cursor |
 | `tpl.job_open` | 409 | A job that is not `done` or `failed` was to be deleted |
 | `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call was written. `params.id`, `params.step`, `params.cause`, `params.next` (with the object in `skip`) |
+| `tpl.upgrade_systemic` | 409 | `upgradeStock`: objects failed three times with the same error id in one run; the run stops. `params.cause`, `params.count` |
+| `tpl.requester_reserved` | 409 | `request` or `startRun` by an agent a person invited: the module may not assign `tpl:requester` to it; nothing was written |
 | `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark of an object; nothing of the call was written. `params.next` passes it over without a mark |
 | `tpl.template_inactive` | 422 | The template is not active and the caller may not write it |
 | `tpl.no_content` | 422 | The template has no file |
@@ -1440,7 +1463,10 @@ and statuses and are not in this table.
 | File name before the extension | 120 characters | `store` |
 | Attempts of one job | 3 | `MAX_ATTEMPTS` |
 | Result file handed to `store` | 16 MiB | the kernel's limit for a ticket a module reads; `tpl.result_too_large` |
-| Jobs and runs handled by one `upgradeStock` call | 100 | `OBJECTS_PER_CALL` |
+| Jobs and runs handled by one `upgradeStock` call | 50 by default, `limit` up to 100 | `DEFAULT_LIMIT`, `OBJECTS_PER_CALL` |
+| Accounts whose request room one `upgradeStock` call finds or creates | 20 | `ROOMS_PER_CALL` |
+| Time after which an `upgradeStock` call starts no further object | 5 s | `DEADLINE_MS` |
+| Object failures with one error id before a run of `upgradeStock` stops | 3 | `SYSTEMIC_AFTER` |
 | Pages of the room `tpl` read by one `upgradeStock` call | 20 | `PAGES_PER_CALL` |
 | Failure marks read by one `upgradeStock` call in the step `report` | 1,000 | `MARKS_PER_REPORT_CALL` |
 | Ids in `failedIds` and `unmarkedIds` | 50 | `MAX_FAILED_IDS` |
@@ -1503,9 +1529,21 @@ native tests of the library and of the operations.
 - A caller who reads no room objects gets `tpl.target_ambiguous` for an object in several
   rooms when they may file in more than one of them.
 - Jobs whose account was deleted stay in the room `tpl` after an upgrade.
-- The cost of one page of `startRun` and of one call of `upgradeStock` is not yet measured
-  against the kernel's time budget for an operation (10 s); the budgets are chosen to stay
-  well below it. The unit tests are not yet checked by a mutation run.
+- **Agents a person invited** (delegated accounts) cannot get `tpl:requester` from the module:
+  the kernel reserves assignments for them to their person and the tenant administrators. Their
+  `request` and `startRun` answer `tpl.requester_reserved` (409) and write nothing. A tenant
+  administrator creates the room below `tpl/requests` named by the agent's account id and
+  assigns `tpl:requester` to the agent there; after that the agent's requests work.
+- **The kernel's rules run after the upgrade needs `place` for every type of an active
+  template.** The carrier holds `place` in `tpl/active` for `tpl:Template` only. An active
+  template that also carries an explicit type of another module fails the run with
+  `placement.denied`, and the kernel holds the module in that tenant. The same can happen with
+  an active template the carrier cannot read, such as a hidden one. Check for such templates
+  before the upgrade (see [Upgrading from 0.1.x](#upgrading-from-01x)).
+- `upgradeStock` lists the room `tpl` as the carrier and does not see hidden jobs or runs; they
+  stay in `tpl`.
+- The cost of one page of `startRun` is not yet measured against the kernel's time budget for
+  an operation (10 s). `upgradeStock` stops itself after 5 s. The unit tests are not yet checked by a mutation run.
 
 - No synchronous rendering yet. Every document goes through a drone, including a single
   letter and a preview. The worker `templates-office` cannot run as a preview at all: it

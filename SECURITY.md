@@ -405,6 +405,10 @@ These tests run against `World`, a model of the kernel, not against the kernel i
 
 Residual risks of the rights:
 
+- **The carrier could grant more than `tpl:requester`.** The kernel lets the carrier assign any
+  profile whose rights it holds in full at `tpl/requests` (and below). The module's code only
+  ever assigns `tpl:requester`, at the account's own request room; nothing else in the module
+  creates assignments.
 - **`tpl:requester` assigned by hand at `tpl/requests`, `tpl` or `root`** (with
   `profileRooms: false`) lets its holder read every account's jobs, including the data of open
   jobs. Only the module should assign this profile. The kernel cannot yet reserve a profile to

@@ -23,7 +23,13 @@
 //! the object in `skip`. The call with that `next` passes the object over and writes a mark
 //! (`tpl:UpgradeFailure` in the room `tpl`); every later call passes a marked object over, until
 //! a run with `retryFailed` deletes the marks and tries again. Errors that say nothing about the
-//! object (`order.retry`, `module.timeout`) are passed on unchanged; the caller repeats the call.
+//! one object (`order.retry`, `module.…`, `rights.denied`, `placement.denied`, `room.…`,
+//! `grant.…`) are passed on unchanged and never lead to a mark; the caller repeats the call once
+//! the cause is gone. A run whose objects fail [`SYSTEMIC_AFTER`] times with the same error id
+//! stops with `tpl.upgrade_systemic`.
+//!
+//! Each call handles at most `limit` objects (default [`DEFAULT_LIMIT`]), finds request rooms for
+//! at most [`ROOMS_PER_CALL`] accounts and starts no further object after [`DEADLINE_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,8 +39,17 @@ use crate::rooms::{ModuleRooms, module_rooms, request_room};
 use crate::view::{part, refs};
 use crate::{Host, JOB, RUN, SETTINGS, UPGRADE_FAILURE, bad_param, error};
 
-/// Jobs and runs handled in one call (moved, orphans, passed over).
+/// Jobs and runs handled in one call (moved, orphans, passed over) at most; `limit` lowers it.
 pub const OBJECTS_PER_CALL: usize = 100;
+/// Jobs and runs handled in one call without `limit`.
+pub const DEFAULT_LIMIT: usize = 50;
+/// Accounts whose request room one call finds or creates.
+pub const ROOMS_PER_CALL: usize = 20;
+/// After this much time in a call, no further object is started (the kernel's limit for an
+/// order is 10 s).
+pub const DEADLINE_MS: u64 = 5_000;
+/// Object failures with the same error id after which a run stops as systemic.
+pub const SYSTEMIC_AFTER: u64 = 3;
 /// Pages of the room `tpl` read in one call, whatever they hold.
 pub const PAGES_PER_CALL: usize = 20;
 /// Failure marks read in one call of the step `report`.
@@ -111,6 +126,11 @@ pub struct Cursor {
     pub after: Option<String>,
     pub skip: Vec<Skip>,
     pub tally: Option<Tally>,
+    /// Object failures of this run so far, by the kernel's error id.
+    pub causes: BTreeMap<String, u64>,
+    /// Objects of the page at `after` that a call stopped within already handled: the next call
+    /// reads that page again and passes them over without counting.
+    pub seen: Vec<String>,
 }
 
 impl Cursor {
@@ -120,6 +140,8 @@ impl Cursor {
             after: None,
             skip: vec![],
             tally: None,
+            causes: BTreeMap::new(),
+            seen: vec![],
         }
     }
 
@@ -147,6 +169,12 @@ impl Cursor {
             v["failed"] = json!(t.failed);
             v["failedIds"] = json!(t.ids);
         }
+        if !self.causes.is_empty() {
+            v["causes"] = json!(self.causes);
+        }
+        if !self.seen.is_empty() {
+            v["seen"] = json!(self.seen);
+        }
         v
     }
 
@@ -156,7 +184,7 @@ impl Cursor {
         if obj.keys().any(|k| {
             !matches!(
                 k.as_str(),
-                "step" | "after" | "skip" | "failed" | "failedIds"
+                "step" | "after" | "skip" | "failed" | "failedIds" | "causes" | "seen"
             )
         }) {
             return None;
@@ -202,11 +230,29 @@ impl Cursor {
             }
             _ => return None,
         };
+        let causes = match state.get("causes") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(m)) if m.len() <= OBJECTS_PER_CALL => m
+                .iter()
+                .map(|(k, v)| Some((k.clone(), v.as_u64()?)))
+                .collect::<Option<BTreeMap<_, _>>>()?,
+            _ => return None,
+        };
+        let seen = match state.get("seen") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(list)) if list.len() <= OBJECTS_PER_CALL => list
+                .iter()
+                .map(|i| i.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
         Some(Cursor {
             step,
             after,
             skip,
             tally,
+            causes,
+            seen,
         })
     }
 
@@ -221,6 +267,7 @@ impl Cursor {
     /// The start of step `next`; the entries of `skip` end with their step.
     fn advance(&self, next: Step) -> Cursor {
         let mut c = Cursor::start(next);
+        c.causes = self.causes.clone();
         c.skip = self
             .skip
             .iter()
@@ -302,6 +349,10 @@ struct Run {
     cleared: BTreeSet<String>,
     rooms: BTreeMap<String, String>,
     tally: Option<Tally>,
+    /// Objects this call may handle.
+    limit: usize,
+    /// The host's clock when the call began, in milliseconds.
+    began: u64,
 }
 
 pub fn upgrade_stock(
@@ -329,9 +380,29 @@ pub fn upgrade_stock(
             ));
         }
     };
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => DEFAULT_LIMIT,
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=OBJECTS_PER_CALL as u64).contains(&n) => n as usize,
+            _ => {
+                return Err(bad_param(
+                    "limit",
+                    "not a whole number from 1 to 100",
+                    "give the number of jobs and runs one call may handle (default 50), or leave it out",
+                ));
+            }
+        },
+    };
     let cursor = match params.get("next") {
         None | Some(Value::Null) if retry_failed => Cursor::start(Step::ClearFailures),
         None | Some(Value::Null) => Cursor::start(Step::Jobs),
+        Some(_) if retry_failed => {
+            return Err(bad_param(
+                "retryFailed",
+                "retryFailed starts a run from the beginning and cannot go with next",
+                "leave out next to start a run with retryFailed, or leave out retryFailed to go on with next",
+            ));
+        }
         Some(v) => Cursor::from_state(v).ok_or_else(|| {
             bad_param(
                 "next",
@@ -340,7 +411,11 @@ pub fn upgrade_stock(
             )
         })?,
     };
-    let mut run = Run::default();
+    let mut run = Run {
+        limit,
+        began: system.clock_ms(),
+        ..Run::default()
+    };
     let next = section(system, &rooms, &mut run, cursor)?;
     let mut out = run.report.to_json();
     match next {
@@ -418,29 +493,61 @@ fn marked_among(system: &dyn Host, ids: &[String]) -> Result<BTreeSet<String>, S
     Ok(out)
 }
 
-/// Errors that say nothing about the object: passed on unchanged, to be repeated with the same
-/// `next`, never a reason to pass an object over.
-fn transient(e: &str) -> bool {
-    matches!(
-        crate::error_id(e).as_deref(),
-        Some("order.retry" | "module.timeout")
-    )
+/// Errors that say nothing about the one object (a lock on the room tree, the time limit, the
+/// module held, missing rights of the carrier, a missing room): passed on unchanged, to be
+/// repeated with the same `next` once the cause is gone, never a reason to pass an object over.
+fn systemic(e: &str) -> bool {
+    let Some(id) = crate::error_id(e) else {
+        return false;
+    };
+    id == "order.retry"
+        || id == "rights.denied"
+        || id == "placement.denied"
+        || id == "placement.no_target"
+        || id.starts_with("module.")
+        || id.starts_with("room.")
+        || id.starts_with("grant.")
+}
+
+/// The kernel's error, cut down to what the caller may see: its id and the start of its
+/// description, without its parameters.
+fn cause_of(e: &str) -> Value {
+    match serde_json::from_str::<Value>(e) {
+        Ok(v) if v.get("error_id").and_then(Value::as_str).is_some() => {
+            let description: String = v
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect();
+            json!({ "error_id": v["error_id"], "description": description })
+        }
+        _ => json!({ "error_id": "", "description": e.chars().take(120).collect::<String>() }),
+    }
 }
 
 /// The error of a call in which handling `id` failed: nothing of the call is written, and `next`
 /// starts where the call began, with `id` in `skip`.
-fn object_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
+fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
+    let cause = cause_of(&e);
+    let error_id = cause["error_id"].as_str().unwrap_or("").to_string();
     let mut retry = start.clone();
-    let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
+    let count = retry.causes.entry(error_id.clone()).or_insert(0);
+    *count += 1;
+    if *count >= SYSTEMIC_AFTER {
+        return error(
+            "tpl.upgrade_systemic",
+            "several objects failed with the same error in this run; the run stops and nothing of this call was written",
+            json!({ "cause": cause, "count": *count,
+                "hint": "the cause is likely not one object: fix it, then start a new run with retryFailed" }),
+        );
+    }
     if !retry.skip.iter().any(|k| k.step == step && k.id == id) {
         retry.skip.push(Skip {
             step,
             id: id.to_string(),
-            cause: cause
-                .get("error_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            cause: error_id,
             unmarked: false,
         });
     }
@@ -463,7 +570,7 @@ fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
     {
         k.unmarked = true;
     }
-    let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
+    let cause = cause_of(&cause);
     error(
         "tpl.upgrade_mark_failed",
         "writing the failure mark of an object failed; nothing of this call was written",
@@ -518,15 +625,16 @@ fn section(
     let mut cursor = cursor;
     let mut used = 0usize;
     let mut pages = 0usize;
+    // objects of the moving steps handled in this call
+    let mut handled = 0usize;
     loop {
         match cursor.step {
             Step::Report => return report(system, run, cursor),
             Step::ClearFailures => {
-                if used >= OBJECTS_PER_CALL {
+                if used >= run.limit {
                     return Ok(Some(cursor));
                 }
-                let mut q =
-                    json!({ "limit": (OBJECTS_PER_CALL - used).min(MARKS_PER_PAGE as usize) });
+                let mut q = json!({ "limit": (run.limit - used).min(MARKS_PER_PAGE as usize) });
                 if let Some(a) = &cursor.after {
                     q["after"] = json!(a);
                 }
@@ -555,12 +663,12 @@ fn section(
                 }
             }
             Step::Jobs | Step::Runs => {
-                if used >= OBJECTS_PER_CALL || pages >= PAGES_PER_CALL {
+                if used >= run.limit || pages >= PAGES_PER_CALL {
                     return Ok(Some(cursor));
                 }
                 let type_ = cursor.step.type_().unwrap_or(JOB);
                 // at most as many objects as the budget has left: every one of them can be handled
-                let limit = (OBJECTS_PER_CALL - used) as u32;
+                let limit = (run.limit - used) as u32;
                 let page = system.room_children(
                     &rooms.tpl,
                     limit,
@@ -574,6 +682,7 @@ fn section(
                     .flatten()
                     .filter(|o| types_of(o).iter().any(|t| t == type_))
                     .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
+                    .filter(|id| !cursor.seen.contains(id))
                     .collect();
                 let marked: BTreeSet<String> = marked_among(system, &ids)?
                     .into_iter()
@@ -581,28 +690,37 @@ fn section(
                     .collect();
                 for id in &ids {
                     let step = cursor.step;
+                    // out of time: stop before the next object, this page is read again
+                    if handled > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS {
+                        return Ok(Some(cursor));
+                    }
                     let is_marked = marked.contains(id) || run.marked.contains(id);
                     if let Some(k) = cursor.take_skip(id) {
                         pass_failed(system, &rooms.tpl, run, &start, step, &k, is_marked)?;
                     } else if is_marked {
                         run.report.fail(id);
                     } else {
-                        handle(system, rooms, run, step, id).map_err(|e| {
-                            if transient(&e) {
-                                e
-                            } else {
-                                object_failed(&start, step, id, e)
-                            }
-                        })?;
+                        match handle(system, rooms, run, step, id) {
+                            Ok(true) => {}
+                            // the call has found as many request rooms as it may
+                            Ok(false) => return Ok(Some(cursor)),
+                            Err(e) if systemic(&e) => return Err(e),
+                            Err(e) => return Err(object_failed(&start, step, id, e)),
+                        }
                     }
+                    cursor.seen.push(id.clone());
                     used += 1;
+                    handled += 1;
                 }
                 match page
                     .get("next")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    Some(n) => cursor.after = Some(n.to_string()),
+                    Some(n) => {
+                        cursor.after = Some(n.to_string());
+                        cursor.seen.clear();
+                    }
                     None => match cursor.step.next() {
                         // the report reads in a call of its own, after a call that handled objects
                         Some(Step::Report) if used > 0 => {
@@ -633,25 +751,28 @@ fn types_of(entry: &Value) -> Vec<String> {
 }
 
 /// One job or run: into the request room of its requester.
+/// `Ok(false)`: not handled, because the call found request rooms for as many accounts as it
+/// may.
 fn handle(
     system: &dyn Host,
     rooms: &ModuleRooms,
     run: &mut Run,
     step: Step,
     id: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let view = match system.get(id) {
         Ok(v) => v,
         // gone since the listing: nothing to do
-        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(()),
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(true),
         Err(e) => return Err(e),
     };
     let Some(account) = refs(&view, "requestedBy").into_iter().next() else {
         run.report.step(step).orphans += 1;
-        return Ok(());
+        return Ok(true);
     };
     let room = match run.rooms.get(&account) {
         Some(r) => r.clone(),
+        None if run.rooms.len() >= ROOMS_PER_CALL => return Ok(false),
         None => {
             let r = request_room(system, &rooms.requests, &account)?;
             run.rooms.insert(account.clone(), r.clone());
@@ -670,7 +791,7 @@ fn handle(
     if view.get("frozen").and_then(Value::as_bool) == Some(true) {
         counts.frozen += 1;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The step `report`: reads at most [`MARKS_PER_REPORT_CALL`] marks in this call and goes on in

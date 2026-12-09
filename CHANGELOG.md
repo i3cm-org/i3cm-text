@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.2.0 (release date open)
+## 0.2.0 (2026-12-09)
 
 For kernel 0.12.4 or later (`minKernel`, module interface `i3cm:module@0.11.0`); requires `dms`
 0.5.1 or later. A kernel from 0.12 on no longer loads 0.1.9, whose profiles carry conditions.
@@ -19,13 +19,17 @@ After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no
   request without objects no longer needs read access to the room object `tpl`.
 - Hook `guardJobDelete`: only `done` or `failed` jobs can be deleted, by anyone
   (`tpl.job_open`, 409).
-- New operation `upgradeStock {next?, retryFailed?}` for module administrators: moves the jobs
-  and runs of earlier versions into request rooms, in budgeted calls that can be repeated; an
-  object that cannot be moved is marked with the new type `tpl:UpgradeFailure` after a real
-  failed attempt and passed over until a run with `retryFailed`. New errors
-  `tpl.upgrade_object_failed` and `tpl.upgrade_mark_failed` (409). No lifecycle hook: nothing
+- New operation `upgradeStock {next?, retryFailed?, limit?}` for module administrators: moves
+  the jobs and runs of earlier versions into request rooms, in budgeted calls that can be
+  repeated (50 objects by default, request rooms for 20 accounts, 5 seconds); an object that
+  cannot be moved is marked with the new type `tpl:UpgradeFailure` after a real failed attempt
+  and passed over until a run with `retryFailed`. Errors that are not about one object are
+  passed on and never mark; three failures with the same error id stop the run. New errors
+  `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed` and `tpl.upgrade_systemic` (409). No lifecycle hook: nothing
   holds the new version back in a tenant
   ([decision 0022](docs/decisions/0022-the-stock-moves-by-an-operation.md)).
+- An agent a person invited cannot be given `tpl:requester` by module code: `request` and
+  `startRun` answer `tpl.requester_reserved` (409); a tenant administrator assigns it.
 - `tpl.no_module_room` now covers all three rooms and names the missing one in `params.room`.
 - Module interface `i3cm:module@0.11.0`: files travel as tickets (`tk_…`); `store` takes the
   drone's ticket and attaches the document's content with a ticket of its own.
@@ -36,6 +40,6 @@ After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no
 
 Open:
 
-- Measure the cost of one page of `startRun` and of one call of `upgradeStock` against the
-  kernel's time budget for an operation.
+- Measure the cost of one page of `startRun` against the kernel's time budget for an operation.
+- A test against a running kernel 0.12.4 (the unit tests run against a model of the kernel).
 - A mutation run over the room and right rows: each change must make a unit test fail.

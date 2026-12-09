@@ -15,21 +15,26 @@ one object and keep the rest of its work.
 
 ## Decision
 
-1. The module declares no lifecycle hook. The operation `upgradeStock {next?, retryFailed?}` moves
+1. The module declares no lifecycle hook. The operation `upgradeStock {next?, retryFailed?, limit?}` moves
    the stock; a module administrator (whoever may create `tpl:Settings` in the room `tpl`) calls
    it until an answer has no `more`. It works as the carrier `tpl:system`.
-2. Each call does a bounded part (100 jobs and runs, 20 pages of the room `tpl`) and answers
-   counters, `more` and `next`.
+2. Each call does a bounded part (by default 50 jobs and runs, at most 100; 20 pages of the room
+   `tpl`; request rooms for 20 accounts; no new object after 5 seconds) and answers counters,
+   `more` and `next`.
 3. The work is found by listing what still lies in the room `tpl`. A run from the beginning over a
    stock that was brought over writes nothing.
 4. A failing write answers `tpl.upgrade_object_failed` with a `next` that starts where the call
    began and names the object in `skip`. The call with that `next` passes the object over and
    writes a mark `tpl:UpgradeFailure`; later runs pass marked objects over. A mark is written only
    after a real failed attempt. `retryFailed` deletes the marks and tries again.
-5. Errors that say nothing about the object (`order.retry`, `module.timeout`) are passed on
-   unchanged; the caller repeats the call.
+5. Errors that say nothing about the one object (`order.retry`, `module.…`, `rights.denied`,
+   `placement.denied`, `placement.no_target`, `room.…`, `grant.…`) are passed on unchanged and
+   never mark; the caller repeats the call. Three failures with the same error id in one run stop
+   it (`tpl.upgrade_systemic`): a cause that hits many objects is fixed once, not marked object by
+   object.
 6. Frozen objects move: placing and removing do not change an object. They are counted.
-7. The rooms need no hook: the kernel creates the module's rooms when it loads the module.
+7. The rooms need no hook: the kernel creates the module's rooms when it loads the module, and its
+   rules run places the active templates of the old stock.
 
 ## Alternatives considered
 

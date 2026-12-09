@@ -6,10 +6,10 @@
 > here is final. Where a point is undecided it is listed under [Open questions](#open-questions);
 > do not build on it.
 
-> **Pre-build 0.2.0.** On a branch, version 0.2.0 of `tpl` already builds two parts of this
-> page: rights through rooms instead of conditions, and the hook that refuses deleting an open
-> job (see the top of [MODULE.md](../MODULE.md)). It still carries the namespace `tpl` and needs
-> kernel support that is not released. The rest of this page is still planned.
+> **Version 0.2.0 of `tpl`** (kernel 0.12.4 or later) already builds three parts of this page:
+> rights through rooms instead of conditions, the hook that refuses deleting an open job, and
+> results handed over as the kernel's tickets (see the top of [MODULE.md](../MODULE.md)). It
+> still carries the namespace `tpl`. The rest of this page is still planned.
 
 ## Why
 
@@ -38,9 +38,10 @@ Points marked **decided** are decisions of the product owner (records
   and assigns.
 - *proposed* — **A park room for base templates.** Templates that modules bring along live in a park room,
   apart from the templates of the tenant; documents are always rendered from ordinary templates.
-- *proposed* — **Pickup tickets instead of uploads in `store`.** Drones hand results over with the kernel's
-  pickup tickets; the module no longer reads the bytes, and its own 16 MiB limit for results goes
-  away in favour of the kernel's limits.
+- *proposed* — **Pickup tickets in `store` without reading the bytes.** Since 0.2.0 drones hand results
+  over as the kernel's pickup tickets, but the module still reads the bytes (16 MiB at most) to
+  attach them. The proposal is to attach the drone's ticket directly, so that the module's own
+  limit goes away in favour of the kernel's limits.
 - *decided* — **The final PDF from DOCX or ODT always through LibreOffice.** The PDF of a Word or LibreOffice
   template must look like the document in the office program. The built-in converter is meant to
   serve previews only, marked as approximate; the attribute `pdfRoute` is meant to go.

@@ -19,7 +19,7 @@
 use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
-use crate::rooms::{in_room, prepare};
+use crate::rooms::{in_room, prepare, reserved};
 use crate::view::{attr, has_content, part, refs, rooms, version};
 use crate::{
     DOCUMENT, Host, JOB, LINK_JOB_REQUESTER, LINK_JOB_RUN, LINK_JOB_SUBJECTS, LINK_JOB_TEMPLATE,
@@ -423,7 +423,7 @@ pub fn request(
     let (room, mut all) = prepare(caller, system)?;
     in_room(&mut ops, &room);
     all.extend(ops);
-    let result = system.order(&Value::Array(all))?;
+    let result = system.order(&Value::Array(all)).map_err(reserved)?;
     let job = created(&result, "job")?;
     Ok(json!({ "job": job, "title": values.get("title"), "dataHash": values["dataHash"] }))
 }
@@ -601,7 +601,7 @@ pub fn start_run(
         Some((id, v)) => json!({ "ops": ops, "expectVersions": { id.as_str(): v } }),
         None => Value::Array(ops),
     };
-    let result = system.order(&order)?;
+    let result = system.order(&order).map_err(reserved)?;
     let run = if run_id == "run" {
         created(&result, "run")?
     } else {

@@ -55,12 +55,20 @@ docker compose -f deploy/compose.yaml restart server
 
 - **Module:** install the new package; tenants keep their templates, jobs and documents. The
   module has no lifecycle hooks, so nothing holds a new version back in a tenant.
-- **From 0.1.x to 0.2.0:** upgrade the kernel to 0.12.4 or later first (it no longer loads
-  0.1.9). After installing 0.2.0, in each tenant an account with `tpl:admin` (or a tenant
-  administrator) calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with
+- **From 0.1.x to 0.2.0:** before the upgrade, check each tenant for active templates that also
+  carry a type of another module, or are hidden: the module's carrier cannot place them, and the
+  kernel's rules run would fail with `placement.denied` and hold the module in that tenant.
+  Retire, unhide or clean them up first. Upgrade the kernel to 0.12.4 or later (it no longer
+  loads 0.1.9) and install 0.2.0. The kernel then runs the module's rules over the whole stock
+  of each tenant; **until that run is through, the module's operations and writes of its types
+  answer `module.upgrade_pending` (409) there, reads work.** Then, in each tenant, an account
+  with `tpl:admin` (or a tenant administrator) calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with
   `{"next": …}` from each answer, **until an answer has no `more`**. It moves the jobs and runs
   of 0.1.x into the requesters' request rooms. If the last answer has `failed` above 0, clear the
-  cause and run again with `{"retryFailed": true}`. Details and the behaviour changes:
+  cause and run again with `{"retryFailed": true}`. A call that ends with the kernel's
+  `module.timeout` wrote nothing: repeat it with the same `next` and a smaller `limit` (default
+  50). `tpl.upgrade_systemic` means the same error hit several objects: fix the cause, then run
+  with `{"retryFailed": true}`. Details and the behaviour changes:
   [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
 - **Workers:** install the new package and restart. Open jobs are rendered by whichever version
   the drones run when they take them. A job records the tool version in `toolVersion` and in

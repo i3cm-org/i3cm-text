@@ -50,8 +50,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Document", "tpl:Generated"], room: "root" },
     // K3 jobs and runs; reaches the request rooms below `tpl`
     { sign: "+", art: ["read", "write", "create"], types: ["tpl:Job", "tpl:Run"], room: "tpl" },
-    // K4 the placement rule activeTemplate
-    { sign: "+", art: ["place", "remove"], types: ["tpl:Template"], room: "tpl/active" },
+    // K4 the placement rule activeTemplate: the carrier needs `place` in the target room for the
+    // template's types; the rule takes its own placement back without `remove`
+    { sign: "+", art: ["place"], types: ["tpl:Template"], room: "tpl/active" },
     // K5 creates request rooms and deletes an empty one of its own
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
     // K6 assigns `requester` at a request room

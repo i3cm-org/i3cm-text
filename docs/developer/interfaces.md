@@ -198,6 +198,8 @@ and the rooms `tpl/active` and `tpl/requests` are new in version 0.2.0.
 | `tpl.run_cursor` | 409 | `after` is not the run's cursor |
 | `tpl.job_open` | 409 | a job that is not `done` or `failed` was to be deleted |
 | `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call written; `params.next` passes it over |
+| `tpl.upgrade_systemic` | 409 | `upgradeStock`: the same error id hit three objects in one run; the run stops |
+| `tpl.requester_reserved` | 409 | an agent a person invited asked for a document: the module may not assign `tpl:requester` to it |
 | `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark; `params.next` passes the object over without one |
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |

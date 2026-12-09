@@ -27,10 +27,10 @@
 //!   removing stay free.
 //! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
 //!   who cannot read the job therefore gets the hook's `tpl.not_found`.
-//!
-//! Assumption of this model, to be checked against the kernel: when the rule takes back its
-//! placement, the carrier needs `remove` in the target room (the carrier's row for the rule
-//! carries it). The kernel may not ask for it.
+//! * A placement rule needs `place` in the target room for every type of the object and read on
+//!   the object, as the module's carrier; it takes its own placement back without `remove`.
+//!   [`World::rules_run`] runs the rules over the whole stock, as the kernel's sync does after
+//!   the module's rules changed.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +79,8 @@ struct State {
     next: u64,
     uploads: BTreeMap<(String, String), Vec<u8>>,
     guardians: BTreeSet<String>,
+    /// Agent accounts a person invited: only a tenant administrator assigns for them.
+    delegated: BTreeSet<String>,
     /// Ids of the objects of type `base:Assignment`.
     assignments: BTreeSet<String>,
     /// A room created under `tpl/requests` with this name brings a second one with it, as if
@@ -104,6 +106,9 @@ pub struct World {
     write_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
     create_fails: RefCell<BTreeMap<String, String>>,
+    /// The clock of `clock_ms`, and how far each reading moves it on.
+    clock: Cell<u64>,
+    tick: Cell<u64>,
 }
 
 fn kerr(id: &str, description: &str) -> String {
@@ -151,6 +156,8 @@ impl World {
             get_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
+            clock: Cell::new(0),
+            tick: Cell::new(0),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -225,6 +232,11 @@ impl World {
         o.parts.insert(ACCOUNT.into(), Map::new());
         self.st.borrow_mut().objects.insert(id.into(), o);
         id.into()
+    }
+
+    /// An agent account a person invited (a delegated account).
+    pub fn delegated(&self, id: &str) {
+        self.st.borrow_mut().delegated.insert(id.into());
     }
 
     pub fn guardian(&self, id: &str) {
@@ -328,6 +340,11 @@ impl World {
             .borrow_mut()
             .uploads
             .insert((who.into(), handle.into()), data);
+    }
+
+    /// Every reading of the clock moves it on by `ms`.
+    pub fn tick_ms(&self, ms: u64) {
+        self.tick.set(ms);
     }
 
     pub fn short_pages(&self, n: usize) {
@@ -1026,6 +1043,12 @@ impl World {
                         if !created.contains(&from) {
                             return Err(kerr("assignment.fixed", "an assignment never changes"));
                         }
+                        if st.delegated.contains(&to) && !st.guardians.contains(who) {
+                            return Err(kerr(
+                                "grant.reserved",
+                                "module code acting for a delegated account creates rights",
+                            ));
+                        }
                         if !self.target_readable(&st, who, &to) {
                             return Err(not_found(&to));
                         }
@@ -1248,6 +1271,19 @@ impl World {
     /// `tpl/active` as well; any other status takes back the placement the rule made. A placement
     /// made by hand is not the rule's and stays. Were the rule's placement the last one, the
     /// object goes to the rule's fallback room instead.
+    /// The kernel's rules run over the whole stock of the tenant (after a sync that changed the
+    /// module's rules), as the module's carrier; a missing right fails it with
+    /// `placement.denied`, and the kernel then holds the module.
+    pub fn rules_run(&self) -> Result<(), String> {
+        let ids: Vec<String> = self.st.borrow().objects.keys().cloned().collect();
+        let before = self.st.borrow().clone();
+        let r = self.placement_rule(&ids);
+        if r.is_err() {
+            *self.st.borrow_mut() = before;
+        }
+        r
+    }
+
     fn placement_rule(&self, templates: &[String]) -> Result<(), String> {
         let rules = self.cat.borrow().placements.clone();
         for rule in rules {
@@ -1304,13 +1340,7 @@ impl World {
                     }
                     st.rule_placed.insert(key);
                 } else if !wanted && own {
-                    if !o
-                        .types
-                        .iter()
-                        .all(|t| self.grants(&st, SYSTEM, "remove", t, &target))
-                    {
-                        return Err(kerr("placement.denied", "rule activeTemplate: remove"));
-                    }
+                    // the rule takes back its own placement without a right
                     st.rule_placed.remove(&key);
                     if st.hand_too.remove(&key) {
                         // the placement by hand stays
@@ -1488,6 +1518,12 @@ impl Host for Handle<'_> {
         self.w.note(&self.who, "may", &format!("{id} {art}"));
         Ok(self.w.may(&self.who, id, art))
     }
+    fn clock_ms(&self) -> u64 {
+        let now = self.w.clock.get();
+        self.w.clock.set(now + self.w.tick.get());
+        now
+    }
+
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
         self.w.note(&self.who, "room_children", room);
         self.w.room_children(&self.who, room, limit, cursor)

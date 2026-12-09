@@ -46,6 +46,14 @@ impl tpl_logic::Host for Kernel<'_> {
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
         parse(self.0.room_children(room, limit, cursor)?)
     }
+    fn clock_ms(&self) -> u64 {
+        // WASI monotonic clock; the instance lives for one order at most
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
         self.0.upload(handle)
     }
