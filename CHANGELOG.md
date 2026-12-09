@@ -1,5 +1,12 @@
 # Changelog of the module `tpl`
 
+## 0.2.1 (2026-12-09)
+
+- First published release of 0.2: the same code as 0.2.0, released with a signed module package
+  `tpl`. The tag `v0.2.0` has no package, because the release workflow did not yet allow this
+  repository to publish the module `tpl`. Operators install 0.2.1; everything said under 0.2.0
+  applies.
+
 ## 0.2.0 (2026-12-09)
 
 For kernel 0.12.4 or later (`minKernel`, module interface `i3cm:module@0.11.0`); requires `dms`
