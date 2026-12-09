@@ -943,10 +943,10 @@ impl World {
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let types = op["types"].as_object().cloned().unwrap_or_default();
                     let local = op["ref"].as_str().map(String::from);
-                    if let Some(l) = &local {
-                        if !self.order_refs.borrow_mut().insert(l.clone()) {
-                            return Err(kerr("order.duplicate_ref", "local reference used twice"));
-                        }
+                    if let Some(l) = &local
+                        && !self.order_refs.borrow_mut().insert(l.clone())
+                    {
+                        return Err(kerr("order.duplicate_ref", "local reference used twice"));
                     }
                     let id = if let Some(attrs) = types.get(ROOM) {
                         if !self.grants(&st, who, "create", ROOM, &room) {
