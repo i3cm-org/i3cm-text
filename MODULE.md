@@ -564,8 +564,9 @@ Kernel errors that are not about one object are passed on unchanged and never le
 `placement.no_target`, `room.…` and `grant.…`. Repeat the call with the same `next` once the
 cause is gone. If objects fail three times with the same error id in one run, the run stops
 with `tpl.upgrade_systemic` (409, `params.cause`, `params.count`) and nothing of that call is
-written: the cause is likely not one object. Fix it, then start a new run with
-`{"retryFailed": true}`. Moving jobs takes the room-tree lock as `request` does, so bring the stock over when
+written: the cause is likely not one object. `lock.held` does not count toward this: drones lock
+open jobs, so a held lock is a matter of one object, which is marked. After
+`tpl.upgrade_systemic`, fix the cause, then run again without `next` and without `retryFailed`; marked objects are passed over, the rest is tried. Use `retryFailed` only to retry the marked objects. Moving jobs takes the room-tree lock as `request` does, so bring the stock over when
 the tenant is quiet.
 
 ## Filters and aspects
@@ -1429,7 +1430,7 @@ and statuses and are not in this table.
 | `tpl.run_cursor` | 409 | `startRun` with `run`: `after` is not the run's cursor |
 | `tpl.job_open` | 409 | A job that is not `done` or `failed` was to be deleted |
 | `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call was written. `params.id`, `params.step`, `params.cause`, `params.next` (with the object in `skip`) |
-| `tpl.upgrade_systemic` | 409 | `upgradeStock`: objects failed three times with the same error id in one run; the run stops. `params.cause`, `params.count` |
+| `tpl.upgrade_systemic` | 409 | `upgradeStock`: objects failed three times with the same error id (other than `lock.held`) in one run; the run stops. `params.cause`, `params.count`. Fix the cause, then run again without `next` and without `retryFailed` |
 | `tpl.requester_reserved` | 409 | `request` or `startRun` by an agent a person invited: the module may not assign `tpl:requester` to it; nothing was written |
 | `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark of an object; nothing of the call was written. `params.next` passes it over without a mark |
 | `tpl.template_inactive` | 422 | The template is not active and the caller may not write it |

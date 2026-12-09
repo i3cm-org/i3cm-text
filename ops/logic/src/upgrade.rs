@@ -26,7 +26,7 @@
 //! one object (`order.retry`, `module.…`, `rights.denied`, `placement.denied`, `room.…`,
 //! `grant.…`) are passed on unchanged and never lead to a mark; the caller repeats the call once
 //! the cause is gone. A run whose objects fail [`SYSTEMIC_AFTER`] times with the same error id
-//! stops with `tpl.upgrade_systemic`.
+//! (other than `lock.held`, which concerns one object) stops with `tpl.upgrade_systemic`.
 //!
 //! Each call handles at most `limit` objects (default [`DEFAULT_LIMIT`]), finds request rooms for
 //! at most [`ROOMS_PER_CALL`] accounts and starts no further object after [`DEADLINE_MS`].
@@ -533,14 +533,20 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     let cause = cause_of(&e);
     let error_id = cause["error_id"].as_str().unwrap_or("").to_string();
     let mut retry = start.clone();
-    let count = retry.causes.entry(error_id.clone()).or_insert(0);
-    *count += 1;
-    if *count >= SYSTEMIC_AFTER {
+    // a held lock is a matter of one object (drones lock open jobs): it never stops the run
+    let count = if error_id == "lock.held" {
+        0
+    } else {
+        let c = retry.causes.entry(error_id.clone()).or_insert(0);
+        *c += 1;
+        *c
+    };
+    if count >= SYSTEMIC_AFTER {
         return error(
             "tpl.upgrade_systemic",
             "several objects failed with the same error in this run; the run stops and nothing of this call was written",
-            json!({ "cause": cause, "count": *count,
-                "hint": "the cause is likely not one object: fix it, then start a new run with retryFailed" }),
+            json!({ "cause": cause, "count": count,
+                "hint": "the cause is likely not one object: fix the cause, then run again without next and without retryFailed; marked objects are passed over, the rest is tried. Use retryFailed only to retry the marked objects" }),
         );
     }
     if !retry.skip.iter().any(|k| k.step == step && k.id == id) {
@@ -675,6 +681,15 @@ fn section(
                     cursor.after.as_deref().unwrap_or(""),
                 )?;
                 pages += 1;
+                // keep of `seen` only what is still on this page: it never outgrows a page
+                let on_page: BTreeSet<&str> = page
+                    .get("objects")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o.get("id").and_then(Value::as_str))
+                    .collect();
+                cursor.seen.retain(|id| on_page.contains(id.as_str()));
                 let ids: Vec<String> = page
                     .get("objects")
                     .and_then(Value::as_array)

@@ -138,8 +138,8 @@ object; the tenant must put it on the allow-list.
   the object over and marks it (`tpl:UpgradeFailure`). A failing mark: `tpl.upgrade_mark_failed`
   (409). Errors not about one object (`order.retry`, `module.…`, `rights.denied`,
   `placement.denied`, `placement.no_target`, `room.…`, `grant.…`) are passed on and never mark:
-  repeat with the same `next`. Three failures with the same error id stop the run
-  (`tpl.upgrade_systemic`, 409). `retryFailed` with `next` is refused.
+  repeat with the same `next`. Three failures with the same error id (not `lock.held`) stop the run
+  (`tpl.upgrade_systemic`, 409); then fix the cause, then run again without `next` and without `retryFailed`; marked objects are passed over, the rest is tried. Use `retryFailed` only to retry the marked objects. `retryFailed` with `next` is refused.
 - The caller needs the right to create `tpl:Settings` in the room `tpl`; otherwise
   `rights.denied` (404).
 

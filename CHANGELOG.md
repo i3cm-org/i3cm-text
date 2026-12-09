@@ -24,7 +24,8 @@ After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no
   repeated (50 objects by default, request rooms for 20 accounts, 5 seconds); an object that
   cannot be moved is marked with the new type `tpl:UpgradeFailure` after a real failed attempt
   and passed over until a run with `retryFailed`. Errors that are not about one object are
-  passed on and never mark; three failures with the same error id stop the run. New errors
+  passed on and never mark; three failures with the same error id (other than `lock.held`)
+  stop the run. New errors
   `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed` and `tpl.upgrade_systemic` (409). No lifecycle hook: nothing
   holds the new version back in a tenant
   ([decision 0022](docs/decisions/0022-the-stock-moves-by-an-operation.md)).

@@ -1267,10 +1267,6 @@ impl World {
         Ok(Value::Object(out))
     }
 
-    /// The rule `activeTemplate`, with the carrier's rights: an active template lies in
-    /// `tpl/active` as well; any other status takes back the placement the rule made. A placement
-    /// made by hand is not the rule's and stays. Were the rule's placement the last one, the
-    /// object goes to the rule's fallback room instead.
     /// The kernel's rules run over the whole stock of the tenant (after a sync that changed the
     /// module's rules), as the module's carrier; a missing right fails it with
     /// `placement.denied`, and the kernel then holds the module.
@@ -1284,6 +1280,10 @@ impl World {
         r
     }
 
+    /// The rule `activeTemplate`, with the carrier's rights: an active template lies in
+    /// `tpl/active` as well; any other status takes back the placement the rule made. A placement
+    /// made by hand is not the rule's and stays. Were the rule's placement the last one, the
+    /// object goes to the rule's fallback room instead.
     fn placement_rule(&self, templates: &[String]) -> Result<(), String> {
         let rules = self.cat.borrow().placements.clone();
         for rule in rules {

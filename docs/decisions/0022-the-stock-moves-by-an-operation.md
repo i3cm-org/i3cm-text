@@ -30,8 +30,10 @@ one object and keep the rest of its work.
 5. Errors that say nothing about the one object (`order.retry`, `module.…`, `rights.denied`,
    `placement.denied`, `placement.no_target`, `room.…`, `grant.…`) are passed on unchanged and
    never mark; the caller repeats the call. Three failures with the same error id in one run stop
-   it (`tpl.upgrade_systemic`): a cause that hits many objects is fixed once, not marked object by
-   object.
+   it (`tpl.upgrade_systemic`; `lock.held` does not count, it is a matter of one object): a cause
+   that hits many objects is fixed once, not marked object by object. After that, the caller
+   fixes the cause and runs again without `next` and without `retryFailed`; marked objects are
+   passed over, the rest is tried. `retryFailed` only retries the marked objects.
 6. Frozen objects move: placing and removing do not change an object. They are counted.
 7. The rooms need no hook: the kernel creates the module's rooms when it loads the module, and its
    rules run places the active templates of the old stock.

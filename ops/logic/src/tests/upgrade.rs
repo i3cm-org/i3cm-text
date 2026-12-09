@@ -176,8 +176,7 @@ pub(super) fn marks_case(cat: &Catalog) {
     );
     assert_eq!(
         e["params"]["next"],
-        json!({ "step": "jobs", "after": null, "skip": [{ "step": "jobs", "id": locked, "cause": "lock.held" }],
-            "causes": { "lock.held": 1 } })
+        json!({ "step": "jobs", "after": null, "skip": [{ "step": "jobs", "id": locked, "cause": "lock.held" }] })
     );
     assert_eq!(w.snapshot_ids(), before, "nothing written");
     // (2) with that next: the object is passed over and marked, the others move
@@ -340,28 +339,50 @@ fn the_same_error_three_times_stops_the_run() {
     let w = &s.w;
     let jobs: Vec<String> = (0..4).map(|_| old(w, JOB, "done", "N")).collect();
     for j in &jobs {
-        w.fail_write(j, Some("lock.held"));
+        w.fail_write(j, Some("version.changed"));
     }
     let e = err(call(w, json!({})));
     assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
     let e = err(call(w, json!({ "next": e["params"]["next"] })));
     assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
-    assert_eq!(e["params"]["next"]["causes"]["lock.held"], 2);
+    assert_eq!(e["params"]["next"]["causes"]["version.changed"], 2);
     let before = w.snapshot_ids();
     let e = err(call(w, json!({ "next": e["params"]["next"] })));
     assert_eq!(e["error_id"], "tpl.upgrade_systemic");
     assert_eq!(e["status"], 409);
-    assert_eq!(e["params"]["cause"]["error_id"], "lock.held");
+    assert_eq!(e["params"]["cause"]["error_id"], "version.changed");
     assert_eq!(e["params"]["count"], 3);
     assert!(e["params"].get("next").is_none());
+    assert!(e["hint"].as_str().unwrap().contains("without retryFailed"));
     assert_eq!(w.snapshot_ids(), before, "nothing written");
-    // the cause fixed: a new run with retryFailed moves them all
+    // the cause fixed: a new run without next and without retryFailed moves them all
     for j in &jobs {
         w.fail_write(j, None);
     }
-    let answers = upgrade_all(w, json!({ "retryFailed": true }));
+    let answers = upgrade_all(w, json!({}));
     assert_eq!(total(&answers, "jobs", "moved"), 4);
     assert_eq!(answers.last().unwrap()["failed"], 0);
+}
+
+#[test]
+fn held_locks_never_stop_the_run() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let jobs: Vec<String> = (0..4).map(|_| old(w, JOB, "open", "N")).collect();
+    for j in &jobs {
+        w.fail_write(j, Some("lock.held"));
+    }
+    let mut next = Value::Null;
+    for n in 1..=4 {
+        let e = err(call(w, json!({ "next": next })));
+        assert_eq!(e["error_id"], "tpl.upgrade_object_failed", "failure {n}");
+        assert!(e["params"]["next"].get("causes").is_none());
+        next = e["params"]["next"].clone();
+    }
+    // the fifth call marks all four and goes on
+    let answers = upgrade_all(w, json!({ "next": next }));
+    assert_eq!(marks(w).len(), 4);
+    assert_eq!(answers.last().unwrap()["failed"], 4);
 }
 
 #[test]
@@ -490,4 +511,31 @@ fn an_active_template_with_a_type_of_another_module_holds_the_rules_run() {
     assert_eq!(e["error_id"], "placement.denied");
     // nothing of the run is kept
     assert!(w.in_room(&w.room("tpl/active"), TEMPLATE).is_empty());
+}
+
+#[test]
+fn seen_stays_within_one_page_over_many_stops() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for _ in 0..130 {
+        old(w, JOB, "done", "N");
+    }
+    // five objects per call, all in the first page of 100: many stops within one page
+    w.tick_ms(1_000);
+    let mut params = json!({ "limit": 100 });
+    let mut calls = 0;
+    loop {
+        let r = ok(call(w, params.clone()));
+        calls += 1;
+        let Some(next) = r.get("next") else { break };
+        let seen = next
+            .get("seen")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        assert!(seen <= 100, "seen {seen} after call {calls}");
+        params = json!({ "next": next, "limit": 100 });
+        assert!(calls < 60);
+    }
+    assert!(calls > 21, "{calls}");
+    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
 }

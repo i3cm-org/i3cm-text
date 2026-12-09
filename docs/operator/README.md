@@ -67,8 +67,7 @@ docker compose -f deploy/compose.yaml restart server
   of 0.1.x into the requesters' request rooms. If the last answer has `failed` above 0, clear the
   cause and run again with `{"retryFailed": true}`. A call that ends with the kernel's
   `module.timeout` wrote nothing: repeat it with the same `next` and a smaller `limit` (default
-  50). `tpl.upgrade_systemic` means the same error hit several objects: fix the cause, then run
-  with `{"retryFailed": true}`. Details and the behaviour changes:
+  50). `tpl.upgrade_systemic` means the same error hit several objects: fix the cause, then run again without `next` and without `retryFailed`; marked objects are passed over, the rest is tried. Use `retryFailed` only to retry the marked objects. Details and the behaviour changes:
   [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
 - **Workers:** install the new package and restart. Open jobs are rendered by whichever version
   the drones run when they take them. A job records the tool version in `toolVersion` and in
