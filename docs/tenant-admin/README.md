@@ -22,9 +22,23 @@ rights that reach the root room (its carrier files documents in every room and r
 type to link them), so activation reports them as `red`; that is expected
 ([0002](../decisions/0002-carrier-reads-every-type.md)).
 
-This page describes version 0.2.0, a pre-build that cannot be loaded into a released kernel
-yet (see the top of [MODULE.md](../../MODULE.md)). For 0.1.9, profiles carry conditions and
-there are no request rooms.
+This page describes version 0.2.0, for kernel 0.12.4 or later. For 0.1.9, profiles carry
+conditions and there are no request rooms.
+
+**After an upgrade from 0.1.x**, bring the stock over once: as `tpl:admin` (or as tenant
+administrator) call `upgradeStock` until an answer has no `more`:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{}' $SERVER/v1/modules/tpl/ops/upgradeStock
+# then again with {"next": <next of the answer>} while the answer has "more": true
+```
+
+It moves earlier jobs and runs into the requesters' request rooms; a requester sees them again
+after their next request. If the last answer has `failed` above 0, the objects in `failedIds`
+could not be moved and are marked (`tpl:UpgradeFailure` in the room `tpl`); clear the cause and
+run again with `{"retryFailed": true}`. Details:
+[MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
 
 ## Profiles
 
@@ -35,7 +49,7 @@ Assign the profiles to groups (or accounts) with `POST /v1/assignments`:
 | `tpl:user` | everyone who asks for documents | read active templates and their assets; ask for documents. Own jobs and runs come with `tpl:requester`, which the module assigns by itself |
 | `tpl:requester` | **nobody by hand** (see below) | read own jobs and runs in the own request room; delete own finished jobs |
 | `tpl:author` | people who write templates | everything of `user`; create, change, activate, retire and delete templates and assets |
-| `tpl:admin` | people who decide which data operations templates may call | keep `tpl:Settings` |
+| `tpl:admin` | people who decide which data operations templates may call | keep `tpl:Settings`; call `upgradeStock` and read its failure marks |
 | `tpl:renderer` | drone accounts only | read jobs, templates, assets; lock and report jobs |
 | `tpl:keeper` | nobody: only the module's carrier holds it | — |
 
@@ -52,7 +66,8 @@ Two things a user needs from elsewhere:
 - **Read access to the objects** the document is about. What the user cannot read is not in the
   data.
 
-`tpl:admin` does not include `user` or `author`; it only decides about data operations.
+`tpl:admin` does not include `user` or `author`; it only decides about data operations and
+brings the stock over after an upgrade.
 
 **Never assign `tpl:requester` by hand.** The module assigns it to each account at the account's
 own request room (a room below `tpl/requests` named by the account's id) at its first request.
@@ -114,11 +129,12 @@ tenant produces jobs that stay `open`.
 Since 0.2.0 no right carries a condition
 ([0021](../decisions/0021-rights-through-rooms-without-conditions.md)). Active templates lie in
 `tpl/active` as well, placed there by a rule; `tpl:user` reads them there. Each account's jobs and
-runs lie in its own request room below `tpl/requests`. Version 0.2.0 is a pre-build: it needs a
-kernel that is not released yet.
+runs lie in its own request room below `tpl/requests`. Version 0.2.0 needs kernel 0.12.4 or
+later.
 
-After an upgrade from 0.1.x: assign `tpl:user` and `tpl:author` again if the kernel's upgrade
-did not keep them; users see their earlier jobs again after their next request. Create
+After an upgrade from 0.1.x: call `upgradeStock` until it has no `more` (see the top of this
+page); assign `tpl:user` and `tpl:author` again if the kernel's upgrade did not keep them; users
+see their earlier jobs again after their next request. Create
 templates in the room `tpl`, not in `tpl/active`: a template created in `tpl/active` is readable
 by every user whatever its status. The full list of changes is in
 [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).

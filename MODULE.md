@@ -6,14 +6,12 @@ A document is asked for with an operation, made by a drone and filed as a `dms:D
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The
 rendering itself is described in [README.md](README.md).
 
-> **Version 0.2.0 is a pre-build.** It grants rights through rooms instead of conditions
-> (see [Rooms and rights](#rooms-and-rights) and
-> [decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). It needs
-> kernel support that is not released yet: rooms with paths below their parent room,
-> assignments as objects created by module code, placement rules and lifecycle hooks that
-> answer in sections. Until a kernel with these parts is tagged, 0.2.0 is tested only against
-> a model of the kernel in the unit tests, and it is neither tagged nor packed. The last
-> released version, 0.1.9, uses conditions on rights.
+> **Version 0.2.0 needs kernel 0.12.4 or later** (module interface `i3cm:module@0.11.0`). It
+> grants rights through rooms instead of conditions (see [Rooms and rights](#rooms-and-rights)
+> and [decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)); a kernel
+> from 0.12 on refuses profiles with conditions, so version 0.1.9 no longer loads there. After the
+> upgrade, the stock of 0.1.x is brought over with the operation `upgradeStock` (see
+> [Upgrading from 0.1.x](#upgrading-from-01x)).
 
 Contents:
 
@@ -24,6 +22,7 @@ Contents:
 - [Profiles and the carrier](#profiles-and-the-carrier)
 - [Hooks](#hooks)
 - [Upgrading from 0.1.x](#upgrading-from-01x)
+- [`upgradeStock`](#upgradestock)
 - [Filters and aspects](#filters-and-aspects)
 - [The data of a document](#the-data-of-a-document)
 - [Operations for people](#operations-for-people)
@@ -65,11 +64,10 @@ The module does not render. Every document goes through a drone.
 | `i3cm/i18n/de.ftl`, `i3cm/i18n/en.ftl` | Names and labels |
 | `ops/logic/` | Crate `tpl-logic`: the operations, written against a small `Host` trait |
 | `ops/component/` | Crate `tpl-ops`: the WebAssembly component that connects `tpl-logic` to the kernel |
-| `ops/wit/module.wit` | The kernel's interface for module code (world `module`) |
-| `tools/prebuild-catalog.mjs` | Writes the catalog the unit tests read, until the kernel's `typecat` knows placement rules |
+| `ops/wit/module.wit` | The kernel's interface for module code (world `module`, `i3cm:module@0.11.0`), a copy from the kernel |
 
-The module is called `tpl`, version `0.2.0`. It requires the modules `base` and `dms`. It has
-three rooms: `tpl`, `tpl/active` and `tpl/requests` (see [Rooms and rights](#rooms-and-rights)).
+The module is called `tpl`, version `0.2.0`, for kernel 0.12.4 or later (`minKernel`). It
+requires the modules `base` and `dms`. It has three rooms: `tpl`, `tpl/active` and `tpl/requests` (see [Rooms and rights](#rooms-and-rights)).
 
 The three workers are in `worker/` (`templates`), `worker-office/` (`templates-office`)
 and `worker-latex/` (`templates-latex`). They are described in [README.md](README.md).
@@ -223,6 +221,18 @@ document. The type requires `dms:Document`.
 
 Reference: `template` to at most one `tpl:Template` (other end `generated`).
 
+### `tpl:UpgradeFailure`
+
+A mark that [`upgradeStock`](#upgradestock) writes for a job or run it could not move. It lies
+in the room `tpl`. The carrier writes and deletes it; `tpl:admin` reads it. It cannot be
+frozen.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `objectId` | string, indexed | The id of the job or run that could not be moved |
+| `step` | string | The step of `upgradeStock`: `jobs` or `runs` |
+| `cause` | string, optional | The kernel's error id of the failed write |
+
 ## Rooms and rights
 
 Version 0.2.0 grants every right through rooms. No right carries a condition (`when`), and no
@@ -230,11 +240,12 @@ profile denies anything.
 
 | Room | Holds |
 |---|---|
-| `tpl` | Templates in every status with their assets, `tpl:Settings`, the documents of requests without objects, and after an upgrade the jobs without a readable account |
+| `tpl` | Templates in every status with their assets, `tpl:Settings`, the documents of requests without objects, and after an upgrade the jobs without a readable account and the marks of `upgradeStock` (`tpl:UpgradeFailure`) |
 | `tpl/active` | In addition: the active templates. The placement rule `activeTemplate` places a template there when its `status` becomes `active` and takes that placement back when the status changes. Assets are parts of their template and follow it |
 | `tpl/requests` | One request room per requesting account, below it |
 
-`tpl/active` and `tpl/requests` lie below `tpl`, and `tpl` below `root`. A right at a room acts
+The kernel creates the three rooms when it loads the module, parents first; the module needs no
+hook for that. `tpl/active` and `tpl/requests` lie below `tpl`, and `tpl` below `root`. A right at a room acts
 in every room below it, so the rights of `tpl:renderer` and `tpl:keeper` at `tpl` reach every
 request room.
 
@@ -256,8 +267,9 @@ before they create the run and the jobs, and only if they create a run or a job:
    their own empty room and take the other one. If that delete fails, the call fails and
    nothing is created; repeat it.
 4. They ask, in the caller's identity, whether the caller reads the room. If not, the
-   carrier assigns `tpl:requester` to the caller at the room, in the same order that creates
-   the run and the jobs.
+   carrier assigns `tpl:requester` to the caller at the room (an assignment object with
+   `profile` `tpl:requester` and `profileRooms: false`, linked to the caller as `holder`), in
+   the same order that creates the run and the jobs.
 
 If an account has more than one request room (only possible if someone created one by
 hand), the room with the smallest id is taken, the same for every call. Rooms are not
@@ -268,8 +280,7 @@ error `order.retry`. That error is safe to repeat: call `request` or `startRun` 
 unchanged (with the same `Idempotency-Key`, see [Repeating a call](#repeating-a-call)).
 
 **An account that reads its request room for another reason does not get `tpl:requester`.**
-The check in step 4 looks at the effect, because the carrier cannot read which profile an
-assignment carries. An account that reads room objects (for example through a right on
+The check in step 4 looks at the effect, not at the account's assignments. An account that reads room objects (for example through a right on
 `base:Room`) or holds another profile at its request room is therefore not assigned
 `tpl:requester`, and does not see its jobs unless another profile lets it read `tpl:Job`.
 In that case the tenant administrator assigns `tpl:requester` to the account at its
@@ -286,44 +297,44 @@ the data text of open jobs:
 - at `tpl` (the request rooms lie below it, and old jobs without an account stay in `tpl`);
 - at `root`.
 
-The profile's own fixed room is `tpl/active`, where no job or run ever lies. An assignment
-with the profile's rooms (`profileRooms: true`, the usual way of assigning a profile) gives
-no job and no run.
+The rights of `tpl:requester` name no room, so they act only at the room of the assignment
+and below. An assignment with the profile's rooms (`profileRooms: true`) gives no job and no
+run: a right without a room acts nowhere then.
 
 ### Where the document goes
 
 The document goes to the room of the first object, in three steps:
 
-1. In the caller's identity: the first object can be read, and the caller may create a
-   `dms:Document` in one of its rooms. Otherwise `tpl.not_found` or `tpl.no_target_rights`.
-   This check does not need read access to room objects.
+1. In the caller's identity: the first object can be read. Otherwise `tpl.not_found`.
 2. As the carrier: the rooms the object lies in. (A caller who may not read room objects
-   sees none of them.)
-3. If the object lies in one room, that room is the target. If it lies in several, the
-   target is the one room the caller reads and may file a document in. If there is not
+   sees none of them.) In the caller's identity: the rooms among them where the caller may
+   create a `dms:Document`. Asking that needs no read access to the room objects. None:
+   `tpl.no_target_rights`.
+3. If the caller may file in one of the rooms, that room is the target. If in several, the
+   target is the one room among them the caller reads. If there is not
    exactly one such room, the call fails with `tpl.target_ambiguous` (422). `params.rooms`
    lists the rooms that qualify (never a room the caller cannot read), `params.count` their
    number, also `0`. The operation does not choose.
 
-For an object in one room nothing changes from 0.1.9. An object in several rooms and a
-caller who reads no room objects gives `tpl.target_ambiguous` with `count` `0`, even if the
-caller may file in exactly one of them: the operation cannot tell. `startRun` lists such an
+For an object in one room nothing changes from 0.1.9. An object in several rooms of which the
+caller may file in exactly one goes to that room. An object in several rooms the caller may
+file in, and a caller who reads none or more than one of them, gives `tpl.target_ambiguous`
+(with `count` `0` if it reads none). `startRun` lists such an
 object in `skipped` with `errorId` `tpl.target_ambiguous`.
 
 Without objects the target is the room `tpl`, if the caller may create a `dms:Document`
-there. Asking that needs read access to the room object `tpl`; a caller without it gets
-`tpl.no_target_rights`, as in 0.1.9.
+there. Asking that needs no read access to the room object `tpl` (in 0.1.9 it did).
 
 ## Profiles and the carrier
 
 | Profile | For | Rights |
 |---|---|---|
 | `tpl:user` | People who use templates | Read `tpl:Template` and `tpl:Asset` in the room `tpl/active`, that is active templates and their assets. Own jobs and runs come with `tpl:requester`. |
-| `tpl:requester` | Assigned only by the module, at the holder's own request room | Read `tpl:Job` and `tpl:Run`; delete `tpl:Job`. Fixed room `tpl/active`, which holds no jobs. See [Never assign `tpl:requester` by hand elsewhere](#never-assign-tplrequester-by-hand-elsewhere). |
+| `tpl:requester` | Assigned only by the module, at the holder's own request room (`assign: "data"`) | Read `tpl:Job` and `tpl:Run`; delete `tpl:Job`. No room: the rights act only where the profile is assigned. See [Never assign `tpl:requester` by hand elsewhere](#never-assign-tplrequester-by-hand-elsewhere). |
 | `tpl:author` | People who write templates | Everything in `tpl:user`. Read, write, create and delete `tpl:Template` and `tpl:Asset` in the room `tpl` and below, in every status. |
-| `tpl:admin` | People who keep the module's settings | Read, write, create and delete `tpl:Settings` in the room `tpl`. |
-| `tpl:renderer` | The drone that renders | Read `tpl:Job`, `tpl:Template` and `tpl:Asset` in the room `tpl` and below (so in every request room). Create `tpl:Attempt` there. |
-| `tpl:keeper` | Only the carrier `tpl:system` | See the rows below. |
+| `tpl:admin` | People who keep the module's settings and bring the stock over | Read, write, create and delete `tpl:Settings` in the room `tpl`; read `tpl:UpgradeFailure` there. Whoever may create `tpl:Settings` in `tpl` may call [`upgradeStock`](#upgradestock). |
+| `tpl:renderer` | The drone that renders (`assign: "account"`) | Read `tpl:Job`, `tpl:Template` and `tpl:Asset` in the room `tpl` and below (so in every request room). Create `tpl:Attempt` there. |
+| `tpl:keeper` | Only the carrier `tpl:system` (`assign: "account"`) | See the rows below. |
 
 The rows of `tpl:keeper`:
 
@@ -336,13 +347,15 @@ The rows of `tpl:keeper`:
 | K5 | create, delete `base:Room` in `tpl/requests` | creates request rooms, deletes an empty one of its own |
 | K6 | grant `base:Assignment` in `tpl/requests` | assigns `tpl:requester` at a request room |
 | K7 | delete `tpl:Job` in `tpl/requests` | the carrier must hold every right it grants |
-| K8 | place `tpl:Job` and `tpl:Run` in `tpl/requests` | `migrate012` moves old jobs and runs |
-| K9 | remove `tpl:Job` and `tpl:Run` in `tpl` | `migrate012` moves old jobs and runs |
+| K8 | place `tpl:Job` and `tpl:Run` in `tpl/requests` | `upgradeStock` moves old jobs and runs |
+| K9 | remove `tpl:Job` and `tpl:Run` in `tpl` | `upgradeStock` moves old jobs and runs |
+| K10 | create, delete `tpl:UpgradeFailure` in `tpl` | `upgradeStock` marks objects it could not move and deletes the marks with `retryFailed` |
 
 The unit tests remove each row in turn and check that some case fails.
 
 No profile lets a person or a drone write a job, a run or a generated document. These
-writes happen only inside the operations `request`, `startRun`, `store` and `fail`. Those
+writes happen only inside the operations `request`, `startRun`, `store`, `fail` and
+`upgradeStock`. Those
 operations act as the module's carrier `tpl:system`, which holds `tpl:keeper`.
 
 Version 0.2.0 has no `selfService` notes: they only mattered for rights with conditions.
@@ -385,8 +398,10 @@ again. So the carrier links only objects the requester could read when asking.
 
 ## Hooks
 
-Both handlers are marked `hookOnly`: the kernel refuses a direct call with `module.hook_only`.
-They run without impersonating.
+The module has one hook. Its handler is marked `hookOnly`: the kernel refuses a direct call
+with `module.hook_only`. It runs without impersonating. The module has no lifecycle hook
+(`activate`, `upgrade`): nothing holds a new version back in a tenant, and the stock of
+earlier versions is brought over by the operation [`upgradeStock`](#upgradestock).
 
 ### `guardJobDelete`
 
@@ -403,40 +418,21 @@ because its worker was retired) is ended this way: the tenant administrator assi
 deleted. The module itself never deletes request rooms; a tenant administrator who deletes
 one by hand gets the kernel's `room.not_empty` while an open job still lies in it.
 
-### `migrate012`
-
-A lifecycle hook on `activate` and on `upgrade`; it does the same in both cases. It moves
-every `tpl:Job` and `tpl:Run` still lying in the room `tpl` (as earlier versions left them)
-into the request room of the account in `requestedBy`: place in the request room, remove
-from `tpl`. It finds or creates the request room as `request` does. **It assigns nothing**:
-an account gets `tpl:requester` at its next `request` or `startRun`.
-
-- One call handles one page of the room `tpl` (at most 200 objects; a page can be shorter
-  and still have more after it). While there is more, it answers
-  `{"more": true, "state": {"cursor", "moved", "orphans"}}`, and the kernel calls it again
-  with `state`. The last answer is `{"moved", "orphans"}` with the totals.
-- A job or run without a readable account in `requestedBy` (the account was deleted) stays
-  in `tpl` and counts as an orphan. Only holders of rights at `tpl` (`tpl:renderer`, the
-  carrier) read it. Nothing clears it.
-- Open jobs stay open; drones still find them through their filters.
-- The hook can run again any time: what it moved no longer lies in `tpl`. A second run
-  writes nothing and answers `{"moved": 0, "orphans": <remaining>}`.
-- Where the kernel does not offer answers in sections, the hook counts first, without
-  writing, and moves everything in one call up to 1,000 jobs and runs. Above that it writes
-  nothing and fails with `tpl.migration_too_large` (409, `params.count`, `params.limit`).
-  Jobs and runs without an account count too, and they stay: more than 1,000 of them block
-  the hook on such a kernel for good. Count the jobs and runs in `tpl` before an upgrade on
-  such a kernel.
-- Moving jobs takes the room-tree lock, as `request` does. A call of the hook can therefore
-  end with `order.retry` while requests run. Where the kernel runs the hook while it syncs
-  the module, the module then stays pending in the tenant until the next sync. Upgrade when
-  the tenant is quiet, or sync again after such a failure.
-- If the hook cannot read an object of the page, the call ends with that error instead of
-  skipping the object. This is deliberate: a migration that skips objects it cannot read
-  would report totals that are not true. What earlier pages moved stays moved; a new run
-  picks up the rest.
-
 ## Upgrading from 0.1.x
+
+Steps for the operator and the tenant administrator:
+
+1. Upgrade the kernel to 0.12.4 or later, then install `tpl` 0.2.0 (and `dms` 0.5.1 or later,
+   which `tpl` requires). The kernel loads the new version in every tenant: it creates the
+   rooms `tpl/active` and `tpl/requests` and runs the placement rule over the stock. Version
+   0.1.9 does not load on such a kernel (`module.conditions_unsupported`): its profiles carry
+   conditions.
+2. In each tenant, an account with `tpl:admin` (or a tenant administrator) calls
+   `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an answer has no
+   `more`**. See [`upgradeStock`](#upgradestock). Users see their earlier jobs only after this
+   and their next request.
+3. If the last answer has `failed` above 0, look at `failedIds` (and the `tpl:UpgradeFailure`
+   objects in the room `tpl`), clear the cause, and run again with `{"retryFailed": true}`.
 
 What happens to the data:
 
@@ -444,7 +440,7 @@ What happens to the data:
 |---|---|
 | Rooms `tpl/active`, `tpl/requests` | created by the kernel below the existing room `tpl` |
 | Active templates | get the additional placement in `tpl/active` (placement rule); their assets follow |
-| Jobs and runs in `tpl` | moved into request rooms by `migrate012`; no assignment |
+| Jobs and runs in `tpl` | moved into request rooms by `upgradeStock`; no assignment |
 | Jobs and runs without a readable account | stay in `tpl` |
 | Documents, `tpl:Settings` | stay where they are |
 | Assignments of `tpl:admin`, `tpl:renderer`, `tpl:keeper` | kept |
@@ -467,7 +463,8 @@ Changes in behaviour against 0.1.9:
    included (`tpl.job_open`, 409, instead of "not found"). See [`guardJobDelete`](#guardjobdelete)
    for how to end a job no drone finishes.
 5. `tpl.target_ambiguous` (422) for a first object in several rooms, see
-   [Where the document goes](#where-the-document-goes).
+   [Where the document goes](#where-the-document-goes). A request without objects no longer
+   needs read access to the room object `tpl`.
 6. An account that already reads its request room for another reason does not get
    `tpl:requester`, see [Request rooms](#request-rooms).
 7. An author can create a template or an asset directly in `tpl/active`; it is then
@@ -476,7 +473,79 @@ Changes in behaviour against 0.1.9:
    `tpl.template_inactive`.
 
 Nothing else changes: templates, engines, workers, e-invoices, data rules, titles, error
-ids and the drone job contract are as in 0.1.9.
+ids and the drone job contract are as in 0.1.9, except that `store` takes the drone's file as a
+ticket of the kernel (`tk_…`), as the kernel from 0.12 on hands files over.
+
+## `upgradeStock`
+
+Brings the stock of 0.1.x over: every `tpl:Job` and `tpl:Run` still lying in the room `tpl`
+moves into the request room of the account in `requestedBy` (place there, remove from
+`tpl`). The operation finds or creates the request room as `request` does. **It assigns
+nothing**: an account gets `tpl:requester` at its next `request` or `startRun`. Templates,
+assets, settings and documents stay where they are; the kernel's placement rule places the
+active templates.
+
+Who may call it: whoever may create `tpl:Settings` in the room `tpl`, that is `tpl:admin` at
+`tpl` (or above) and tenant administrators. Others get `rights.denied` (404) and nothing is
+written. The operation works as the carrier `tpl:system`.
+
+| Parameter | Type | Meaning |
+|---|---|---|
+| `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning |
+| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+
+Each call does a bounded part: at most 100 jobs and runs, and at most 20 pages of the room
+`tpl`. The steps, in this order:
+
+1. `clearFailures` (only with `retryFailed`): deletes the `tpl:UpgradeFailure` marks.
+2. `jobs`: moves the jobs that lie in `tpl`.
+3. `runs`: moves the runs that lie in `tpl`.
+4. `report`: counts the failure marks. Only reads, in a call of its own after a call that
+   moved something.
+
+The work is found by listing what still lies in the room `tpl`: an object leaves that list when
+it moves. A run from the beginning over a stock that was brought over writes nothing.
+
+The answer:
+
+```json
+{
+  "jobs": { "moved": 100, "orphans": 0, "frozen": 2 },
+  "runs": { "moved": 0, "orphans": 0, "frozen": 0 },
+  "failed": 0,
+  "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
+  "more": true,
+  "next": { "step": "jobs", "after": "…" }
+}
+```
+
+- `moved`: moved in this call. `frozen`: of those, frozen objects. Placing and removing do
+  not change an object, so a frozen job moves like any other; it is counted, not written.
+- `orphans`: without a readable account in `requestedBy` (the account was deleted); they stay
+  in `tpl`. Only holders of rights at `tpl` (`tpl:renderer`, the carrier) read them. A later
+  run counts them again.
+- `failed`, `failedIds` (at most 50): objects passed over in this call. In the last answer
+  (without `more`) they are the totals of the failure marks in the tenant.
+- `failures`: marks written (`marked`) and deleted (`cleared`) in this call, and objects passed
+  over without a mark (`unmarked`, listed in `unmarkedIds`).
+- `more` and `next`: there is more; call again with `{"next": …}`. The last answer has neither.
+
+Open jobs stay open; drones still find them through their filters.
+
+**A failing object.** A write that fails aborts the whole call: the kernel rolls back
+everything the call wrote. The call answers `tpl.upgrade_object_failed` (409) with `params.id`,
+`params.step`, `params.cause` (the kernel's error) and `params.next`: the start of the failed
+call with the object in `skip`. Calling again with that `next` passes the object over, writes a
+mark `tpl:UpgradeFailure` (`objectId`, `step`, `cause`) and goes on. Later runs pass a marked
+object over without trying it, until a run with `retryFailed` deletes the marks. So an object is
+marked only after a real failed attempt. If writing the mark fails too, the answer is
+`tpl.upgrade_mark_failed` (409) with a `next` in which the entry is `unmarked`; with that `next`
+the object is passed over without a mark (and tried again by the next run).
+
+Kernel errors that are not about one object (for example `order.retry` while the room tree is
+locked by a concurrent request) are passed on unchanged. Repeat the call with the same
+`next`. Moving jobs takes the room-tree lock as `request` does, so bring the stock over when
+the tenant is quiet.
 
 ## Filters and aspects
 
@@ -1126,7 +1195,7 @@ Files the worker's result and closes the job.
 |---|---|---|
 | `id` | string, required | Id of the job |
 | `status` | string, required | Must be `done` |
-| `upload` | string, required | Handle of a completed upload of the drone with the file |
+| `upload` | string, required | The kernel's ticket (`tk_…`) for the drone's file, as its upload answered it |
 | `mediaType` | string, required | Media type of the file. It must fit the template's `output`, see below |
 | `filename` | string, optional | File name; default is the job's title. Sanitised, see below |
 | `texts` | optional | Texts of the worker's result. Accepted and ignored: the module stores none |
@@ -1142,7 +1211,8 @@ The file must be what the template promises. Any other media type is refused wit
 | `docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
 | `odt` | `application/vnd.oasis.opendocument.text` |
 
-The file is read from the drone's upload. Module code reads at most 16 MiB. A larger
+The file is read from the drone's ticket; the ticket stays valid, and the module attaches a
+ticket of its own as the document's content. Module code reads at most 16 MiB. A larger
 upload gives 422 `tpl.result_too_large`. This is a failure of the job, to be reported with
 `fail` like every other `tpl.…` error: it does not pass by trying again.
 
@@ -1337,7 +1407,8 @@ and statuses and are not in this table.
 | `tpl.template_changed` | 409 | The template was changed after the document was requested |
 | `tpl.run_cursor` | 409 | `startRun` with `run`: `after` is not the run's cursor |
 | `tpl.job_open` | 409 | A job that is not `done` or `failed` was to be deleted |
-| `tpl.migration_too_large` | 409 | `migrate012` without answers in sections: more jobs and runs in `tpl` than one call moves |
+| `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call was written. `params.id`, `params.step`, `params.cause`, `params.next` (with the object in `skip`) |
+| `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark of an object; nothing of the call was written. `params.next` passes it over without a mark |
 | `tpl.template_inactive` | 422 | The template is not active and the caller may not write it |
 | `tpl.no_content` | 422 | The template has no file |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
@@ -1368,7 +1439,11 @@ and statuses and are not in this table.
 | Title | 200 characters | `titlePattern` and the parameter `title` |
 | File name before the extension | 120 characters | `store` |
 | Attempts of one job | 3 | `MAX_ATTEMPTS` |
-| Result file handed to `store` | 16 MiB | the kernel's limit for an upload a module reads; `tpl.result_too_large` |
+| Result file handed to `store` | 16 MiB | the kernel's limit for a ticket a module reads; `tpl.result_too_large` |
+| Jobs and runs handled by one `upgradeStock` call | 100 | `OBJECTS_PER_CALL` |
+| Pages of the room `tpl` read by one `upgradeStock` call | 20 | `PAGES_PER_CALL` |
+| Failure marks read by one `upgradeStock` call in the step `report` | 1,000 | `MARKS_PER_REPORT_CALL` |
+| Ids in `failedIds` and `unmarkedIds` | 50 | `MAX_FAILED_IDS` |
 
 ## Building, packing, tests
 
@@ -1382,44 +1457,37 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module: the
 catalog part built from `i3cm/`, the component, the files in `i3cm/i18n/` and the sources.
-Check out the base repository at the tag `v0.11.1`, the kernel the module was tested
-against; the `dms` types must match the kernel the module is installed into. The same
-checkout provides the packer, the directory `types` and the sources of the `dms` types.
+Check out the base repository at the tag `v0.12.4`, the kernel the module is built against. The
+same checkout provides the packer and the directory `types`.
 
-The module requires `dms`, so the packer needs the `dms` sources to resolve
-`dms:Document`. The base repository ships them under `deploy/modules/src/dms`. Pass this
-directory with `--module`:
+The module requires `dms`, so the packer and `typecat` need the published package of `dms`
+(0.5.1) to resolve `dms:Document`. Pass it with `--module`:
 
 ```sh
 node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module <base repository>/deploy/modules/src/dms
+  --module dms-0.5.1.tar.gz
 ```
+
+The CI does this on a tag `v<x.y.z>`, and its release job signs the package and publishes it.
 
 The tests of the operations run natively, without a kernel. Two test hosts implement
 `Host`: a fake that serves prepared objects and records the orders (data rules, titles,
 hashes, worker choice, the drone contract), and `World`, a stateful model of the kernel's
-rooms, placements, assignments, rights, visibility, orders, hooks and transactions (request
-rooms, target room, the delete hook, the migration, each row of `tpl:keeper`). `World`
-reads the module's catalog from the file named by `TPL_CATALOG`; without it every test that
-builds a `World` fails:
+rooms, placements, assignments, rights, visibility, frozen objects, orders, hooks and
+transactions (request rooms, target room, the delete hook, `upgradeStock`, each row of
+`tpl:keeper`). `World` reads the module's catalog, as the kernel's `typecat` writes it, from the
+file named by `TPL_CATALOG`; without it every test that builds a `World` fails:
 
 ```sh
+node <base repository>/tools/typecat/typecat.mjs <base repository>/types \
+  --module dms-0.5.1.tar.gz --module . --out /tmp/tpl-catalog.json
 cd ops
-TPL_CATALOG=$PWD/logic/src/tests/fixtures/catalog-prebuild.json cargo test -p tpl-logic
+TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 ```
 
-Until the kernel's `typecat` knows placement rules, `tools/prebuild-catalog.mjs` writes that
-catalog from `i3cm/module.ts`. Run it after every change to `module.ts`; the CI checks it
-with `--check`:
-
-```sh
-node --experimental-strip-types tools/prebuild-catalog.mjs
-```
-
-`World` is a model and does not replace a test against the kernel. Version 0.2.0 is merged,
-tagged and packed only after these cases pass against a kernel with the required parts.
+`World` is a model and does not replace a test against the kernel.
 
 Beyond these tests, the module was tested end to end against a running kernel with a
 drone in job mode: a Typst template to PDF, a DOCX template, and a DOCX template to PDF
@@ -1429,18 +1497,15 @@ native tests of the library and of the operations.
 
 ## Known limitations
 
-- Version 0.2.0 is a pre-build: it cannot be loaded into a released kernel yet (see the top
-  of this file).
 - `tpl:requester` assigned by hand at `tpl/requests`, `tpl` or `root` exposes every job (see
   [Never assign `tpl:requester` by hand elsewhere](#never-assign-tplrequester-by-hand-elsewhere)).
   The kernel does not yet offer a way to reserve a profile to the module's carrier.
 - A caller who reads no room objects gets `tpl.target_ambiguous` for an object in several
-  rooms, even where they may file in exactly one.
+  rooms when they may file in more than one of them.
 - Jobs whose account was deleted stay in the room `tpl` after an upgrade.
-- Still open for the release: the cost of one page of `startRun` and of `migrate012` is not
-  yet measured against the kernel's time budget for an operation, and the unit tests are
-  not yet checked by a mutation run (each change to a room or right row must make a test
-  fail).
+- The cost of one page of `startRun` and of one call of `upgradeStock` is not yet measured
+  against the kernel's time budget for an operation (10 s); the budgets are chosen to stay
+  well below it. The unit tests are not yet checked by a mutation run.
 
 - No synchronous rendering yet. Every document goes through a drone, including a single
   letter and a preview. The worker `templates-office` cannot run as a preview at all: it

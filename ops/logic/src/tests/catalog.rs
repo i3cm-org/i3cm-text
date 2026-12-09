@@ -92,7 +92,7 @@ impl Catalog {
     pub fn load() -> Catalog {
         let path = std::env::var("TPL_CATALOG").unwrap_or_else(|_| {
             panic!(
-                "TPL_CATALOG is not set: point it to the module's catalog (ops/logic/src/tests/fixtures/catalog-prebuild.json, written by tools/prebuild-catalog.mjs)"
+                "TPL_CATALOG is not set: point it to the catalog the kernel's typecat writes for this module (see docs/developer/building-and-testing.md)"
             )
         });
         let text = std::fs::read_to_string(&path)
@@ -158,11 +158,12 @@ impl Catalog {
                 })
                 .collect(),
             placements: m["placements"].as_array().cloned().unwrap_or_default(),
+            // a list of `{name, type, where}` with qualified names
             filters: m["filters"]
-                .as_object()
+                .as_array()
                 .into_iter()
                 .flatten()
-                .map(|(k, f)| (k.clone(), s(f, "type"), s(f, "where")))
+                .map(|f| (s(f, "name"), s(f, "type"), s(f, "where")))
                 .collect(),
         }
     }

@@ -16,6 +16,7 @@ overview a developer needs.
 | `tpl:Run` | — | a batch: one job per object of a query |
 | `tpl:Settings` | — | the tenant's settings of the module |
 | `tpl:Generated` | — | attached to a `dms:Document` made from a template |
+| `tpl:UpgradeFailure` | — | a mark of `upgradeStock` for a job or run it could not move |
 
 ```mermaid
 erDiagram
@@ -118,6 +119,12 @@ Attached to the `dms:Document` that `store` files. It records what made the docu
 `templateHash`, `dataHash`, `engine` (the template's engine with the tool version, for example
 `typst (templates@0.1.0)`), and the reference `template`.
 
+## `tpl:UpgradeFailure`
+
+Written by `upgradeStock` in the room `tpl` for a job or run whose move failed, only after a real
+failed attempt: `objectId` (indexed), `step` (`jobs` or `runs`) and `cause` (the kernel's error
+id). Read by `tpl:admin`; deleted by a run with `retryFailed`. It cannot be frozen.
+
 ## Profiles
 
 | Profile | For | Rights in short |
@@ -125,13 +132,12 @@ Attached to the `dms:Document` that `store` files. It records what made the docu
 | `tpl:user` | people who use templates | read active templates and their assets (room `tpl/active`) |
 | `tpl:requester` | assigned only by the module, at the holder's request room | read own jobs and runs; delete own jobs (finished ones only, through the hook `guardJobDelete`) |
 | `tpl:author` | people who write templates | everything of `user`; read, write, create, delete templates and assets in every status |
-| `tpl:admin` | people who keep the settings | read, write, create, delete `tpl:Settings` |
+| `tpl:admin` | people who keep the settings | read, write, create, delete `tpl:Settings`; read `tpl:UpgradeFailure`; call `upgradeStock` |
 | `tpl:renderer` | drones | read jobs, templates, assets; create `tpl:Attempt` |
-| `tpl:keeper` | only the carrier `tpl:system` | write jobs and runs; create and write `dms:Document` and `tpl:Generated` in every room; read every type; place active templates; create request rooms and assign `requester`; move old jobs |
+| `tpl:keeper` | only the carrier `tpl:system` | write jobs and runs; create and write `dms:Document` and `tpl:Generated` in every room; read every type; place active templates; create request rooms and assign `requester`; move old jobs; write and delete `tpl:UpgradeFailure` |
 
 Since 0.2.0 no right carries a condition; rights come from rooms
-([0021](../decisions/0021-rights-through-rooms-without-conditions.md), a pre-build pending
-kernel support). The rows and the request rooms are in
+([0021](../decisions/0021-rights-through-rooms-without-conditions.md)). The rows and the request rooms are in
 [MODULE.md, Rooms and rights](../../MODULE.md#rooms-and-rights).
 
 ## Filters and aspects

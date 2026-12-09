@@ -1,6 +1,6 @@
 # 0021 — Rights through rooms instead of conditions
 
-- Status: accepted, pre-build pending kernel support (built on a working branch against a model of the kernel; merged and tagged as `tpl` 0.2.0 only against a kernel with rooms by path, assignments as objects, placement rules and lifecycle hooks in sections)
+- Status: accepted (`tpl` 0.2.0, kernel 0.12.4); point 7 superseded by [0022](0022-the-stock-moves-by-an-operation.md)
 - Date: 2026-12-07
 
 ## Context
@@ -14,7 +14,8 @@ did as far as rights without conditions allow.
 
 ## Decision
 
-1. Every right names a fixed room. No right carries a condition, and no row denies.
+1. Every right names a fixed room, except those of `tpl:requester` (point 4). No right carries a
+   condition, and no row denies.
 2. The module has three rooms: `tpl`, `tpl/active` below it and `tpl/requests` below it.
 3. Active templates: a placement rule places a template in `tpl/active` as well while its
    `status` is `active`. `tpl:user` reads templates and assets there; assets follow their
@@ -22,17 +23,18 @@ did as far as rights without conditions allow.
 4. Own jobs and runs: each requesting account gets a request room below `tpl/requests`, named by
    its id, holding its jobs and runs. `request` and `startRun` find or create it as the
    module's carrier and assign the new profile `tpl:requester` to the account at that room. The
-   profile's fixed room is `tpl/active`, which holds no jobs, so an assignment made the usual way
-   gives nothing.
+   profile's rights name no room, so they act only where it is assigned, and an assignment with
+   the profile's rooms gives nothing.
 5. Deleting only finished jobs: `tpl:requester` may delete jobs in its room; a `before` hook on
    deleting a job refuses every job that is not `done` or `failed`, for everyone.
 6. The drone and the carrier keep their rights at `tpl`; rights at a room act in every room below.
-7. A lifecycle hook moves the jobs and runs of earlier versions from `tpl` into request rooms. It
+7. A lifecycle hook moves the jobs and runs of earlier versions from `tpl` into request rooms
+   (superseded by [0022](0022-the-stock-moves-by-an-operation.md): an operation does it). It
    assigns nothing: an account gets `tpl:requester` at its next request, when it has shown that
    it still uses templates.
-8. The document's room is chosen in three steps: check the caller's right on the object, read the
-   object's rooms as the carrier, and if there are several take the one the caller reads and may
-   file in; otherwise refuse with `tpl.target_ambiguous`.
+8. The document's room is chosen in three steps: check that the caller reads the object, read the
+   object's rooms as the carrier and keep those the caller may file in, and if there are several
+   take the one the caller reads; otherwise refuse with `tpl.target_ambiguous`.
 
 ## Alternatives considered
 
@@ -41,11 +43,12 @@ did as far as rights without conditions allow.
 - **`tpl:requester` with fixed room `tpl/requests`:** anyone assigned it the usual way would read
   every account's jobs, including their data.
 - **Assign `tpl:requester` in the migration from `requestedBy`:** an account whose `tpl:user` was
-  withdrawn would get its jobs back. The migration cannot read earlier assignments.
-- **Check for the assignment itself instead of its effect:** the carrier cannot read which profile
-  an assignment carries.
+  withdrawn would get its jobs back; whether an account still uses templates shows only at its
+  next request.
+- **Check for the assignment itself instead of its effect:** the effect is what matters to the
+  caller; an account that reads its room through another profile needs no second assignment.
 - **A hook instead of the placement rule:** two ways to the same placement would both need
-  testing; the package waits for a kernel with placement rules instead.
+  testing; the kernel's placement rules do it.
 
 ## Consequences
 
@@ -63,5 +66,5 @@ did as far as rights without conditions allow.
   `tpl.template_inactive`).
 - Creating a request room takes the kernel's room-tree lock; concurrent first requests may end
   with `order.retry`, which is safe to repeat.
-- Until the kernel parts exist, the package is tested against a model of the kernel only and is
-  not tagged.
+- The unit tests run against a model of the kernel (`World`) with the catalog the kernel's
+  `typecat` writes; the model does not replace a test against the kernel.

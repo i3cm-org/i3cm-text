@@ -250,11 +250,12 @@ fn check_type(template: &TemplateInfo, view: &Value, id: &str) -> Result<(), Str
 
 /// The room the document will go to, after checking that the caller could file it there.
 ///
-/// 1. With the caller's handle: the first object can be read, and the caller may create a
-///    document in one of its rooms (`may` on the object needs no right on a room object).
+/// 1. With the caller's handle: the first object can be read.
 /// 2. With the carrier's handle: the rooms the object lies in (the caller may not read room
 ///    objects, and then sees none).
-/// 3. One room: that one. Several: the one room the caller reads and may file in; otherwise
+/// 3. The rooms in which the caller may create a document (`may` on a room answers without a
+///    right on the room object). None: `tpl.no_target_rights`. The object lies in one room: that
+///    one. Several: the one room the caller may file in and also reads; otherwise
 ///    `tpl.target_ambiguous`, naming only rooms the caller reads.
 fn target_room(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Result<String, String> {
     let create = format!("create@{DOCUMENT}");
@@ -266,18 +267,22 @@ fn target_room(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Result<S
         return Err(no_target());
     };
     caller.get(first).map_err(|_| unreadable(first))?;
-    if !caller.may(first, &create)? {
-        return Err(no_target());
-    }
     let all = rooms(&system.get(first).map_err(|_| unreadable(first))?);
-    match all.as_slice() {
-        [] => Err(unreadable(first)),
-        [one] => Ok(one.clone()),
+    let mut creatable = vec![];
+    for r in &all {
+        if caller.may(r, &create)? {
+            creatable.push(r.clone());
+        }
+    }
+    match (all.as_slice(), creatable.as_slice()) {
+        ([], _) => Err(unreadable(first)),
+        (_, []) => Err(no_target()),
+        ([_], [one]) => Ok(one.clone()),
         _ => {
             let mut candidates = vec![];
-            for r in &all {
-                if caller.may(r, &create)? {
-                    candidates.push(r.clone());
+            for r in creatable {
+                if caller.may(&r, "read")? {
+                    candidates.push(r);
                 }
             }
             if candidates.len() == 1 {

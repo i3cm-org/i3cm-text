@@ -1,9 +1,9 @@
-//! Rights through rooms, request rooms, the delete hook and the migration, against the stateful
+//! Rights through rooms, request rooms, the delete hook and moving the stock, against the stateful
 //! test host `World` with the rights of the catalog. Unless a case says otherwise, an account
 //! has `tpl:user` and `dms:clerk` and reads no room objects; "reads rooms" adds
 //! `test:roomReader`.
 //!
-//! The case numbers (T04 to T19, V3, V4) and the row names K1 to K9 of `tpl:keeper` are local to
+//! The case numbers (T04 to T18, V3, V4) and the row names K1 to K10 of `tpl:keeper` are local to
 //! this file and to the comments in `i3cm/module.ts`; they only name the cases.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -11,33 +11,32 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::world::{ROOT, SYSTEM, World};
-use crate::migrate::{Sections, migrate};
+use super::world::{ROOT, World};
 use crate::view::rooms;
 use crate::{ASSET, DOCUMENT, Host, JOB, RUN, TEMPLATE};
 
-const KEEPER: &str = "tpl:keeper";
+pub(super) const KEEPER: &str = "tpl:keeper";
 
 /// A case of T04 to T15 by name, as a function of the catalog.
 type Case = (&'static str, fn(&Catalog));
 
-fn ok(r: Result<Value, String>) -> Value {
+pub(super) fn ok(r: Result<Value, String>) -> Value {
     r.unwrap_or_else(|e| panic!("unexpected error: {e}"))
 }
 
-fn err(r: Result<Value, String>) -> Value {
+pub(super) fn err(r: Result<Value, String>) -> Value {
     serde_json::from_str(&r.expect_err("an error")).expect("a JSON error")
 }
 
-struct Setup {
-    w: World,
+pub(super) struct Setup {
+    pub w: World,
     /// an active template, lying in `tpl` and `tpl/active`
-    t: String,
-    asset: String,
+    pub t: String,
+    pub asset: String,
     /// a room for documents below `root`
-    docs: String,
-    doc: String,
-    doc2: String,
+    pub docs: String,
+    pub doc: String,
+    pub doc2: String,
 }
 
 fn user(w: &World, id: &str) {
@@ -46,7 +45,7 @@ fn user(w: &World, id: &str) {
     w.assign(id, "dms:clerk", None);
 }
 
-fn setup(cat: &Catalog) -> Setup {
+pub(super) fn setup(cat: &Catalog) -> Setup {
     let w = World::with_catalog(cat.clone());
     let (tpl, act) = (w.room("tpl"), w.room("tpl/active"));
     let t = w.object(
@@ -81,6 +80,9 @@ fn setup(cat: &Catalog) -> Setup {
     );
     user(&w, "N");
     user(&w, "M");
+    // a module administrator
+    w.account("A");
+    w.assign("A", "tpl:admin", None);
     Setup {
         w,
         t,
@@ -91,11 +93,11 @@ fn setup(cat: &Catalog) -> Setup {
     }
 }
 
-fn request(s: &Setup, who: &str, object: &str) -> Result<Value, String> {
+pub(super) fn request(s: &Setup, who: &str, object: &str) -> Result<Value, String> {
     s.w.call(who, "request", json!({ "template": s.t, "object": object }))
 }
 
-fn the_room(w: &World, account: &str) -> String {
+pub(super) fn the_room(w: &World, account: &str) -> String {
     let rooms = w.rooms_named(account);
     assert_eq!(rooms.len(), 1, "one request room for {account}");
     assert_eq!(
@@ -105,15 +107,39 @@ fn the_room(w: &World, account: &str) -> String {
     rooms[0].id.clone()
 }
 
-fn requester_count(w: &World, account: &str) -> usize {
+pub(super) fn requester_count(w: &World, account: &str) -> usize {
     w.assignments(account)
         .iter()
         .filter(|(p, _, _)| p == "tpl:requester")
         .count()
 }
 
+/// `upgradeStock` as the administrator `A`, call after call until the answer has no `more`;
+/// returns the answers.
+pub(super) fn upgrade_all(w: &World, first: Value) -> Vec<Value> {
+    let mut params = first;
+    let mut answers = vec![];
+    loop {
+        let r = ok(w.call("A", "upgradeStock", params));
+        answers.push(r.clone());
+        if r.get("more").is_none() {
+            return answers;
+        }
+        assert!(answers.len() < 50, "upgradeStock does not end");
+        params = json!({ "next": r["next"] });
+    }
+}
+
+/// The sum of one counter over all answers, e.g. `("jobs", "moved")`.
+pub(super) fn total(answers: &[Value], step: &str, counter: &str) -> u64 {
+    answers
+        .iter()
+        .map(|a| a[step][counter].as_u64().unwrap_or(0))
+        .sum()
+}
+
 /// A job or run as earlier versions left it: in the room `tpl`.
-fn old(w: &World, type_: &str, state: &str, by: &str) -> String {
+pub(super) fn old(w: &World, type_: &str, state: &str, by: &str) -> String {
     let tpl = w.room("tpl");
     let id = w.object(
         &[(type_, json!({ "state": state, "worker": "templates" }))],
@@ -464,9 +490,21 @@ fn t09(cat: &Catalog) {
     // R2 reads room objects, so it reads its request room already and is not given
     // `tpl:requester` (the documented remaining case)
     assert_eq!(requester_count(w, "R2"), 0);
-    // (e2) no object, a caller who reads no rooms
+    // (e2) no object, a caller who reads no rooms: asking whether it may file in tpl needs no
+    // right on the room object
+    let job = ok(w.call("N", "request", json!({ "template": s.t })))["job"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(
-        err(w.call("N", "request", json!({ "template": s.t })))["error_id"],
+        w.obj(&job).unwrap().parts[JOB]["targetRoom"],
+        json!(w.room("tpl"))
+    );
+    // (e3) no object, a caller who may not file in tpl
+    w.account("U");
+    w.assign("U", "tpl:user", None);
+    assert_eq!(
+        err(w.call("U", "request", json!({ "template": s.t })))["error_id"],
         "tpl.no_target_rights"
     );
     // (f) a run over three objects, one of them as in (c)
@@ -571,8 +609,12 @@ fn t11(cat: &Catalog) {
     let s = setup(cat);
     let w = &s.w;
     let (open, orphan) = t11_data(&s);
-    let r = ok(w.lifecycle("upgrade", None));
-    assert_eq!(r, json!({ "moved": 6, "orphans": 1 }));
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "jobs", "moved"), 4);
+    assert_eq!(total(&answers, "jobs", "orphans"), 1);
+    assert_eq!(total(&answers, "runs", "moved"), 2);
+    let last = answers.last().unwrap();
+    assert_eq!(last["failed"], 0);
     let tpl = w.room("tpl");
     for account in ["N", "M"] {
         let room = the_room(w, account);
@@ -593,86 +635,59 @@ fn t11(cat: &Catalog) {
 }
 
 fn t12(cat: &Catalog) {
-    let run = |short: Option<usize>, calls: usize| {
-        let s = setup(cat);
-        let w = &s.w;
-        // in tpl: a draft template with its asset and 450 jobs (the active one lies elsewhere)
-        let tpl = w.room("tpl");
-        let t2 = w.object(&[(TEMPLATE, json!({ "status": "draft" }))], &[&tpl]);
-        w.part_of(&t2, "assets", &[(ASSET, json!({ "name": "a" }))]);
-        w.move_to(&s.t, &[&w.room("tpl/active")]);
-        for i in 0..450 {
-            old(w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
-        }
-        if let Some(n) = short {
-            w.short_pages(n);
-        }
-        let mut state = None;
-        let mut answers = vec![];
-        loop {
-            let r = ok(w.lifecycle("upgrade", state.take()));
-            answers.push(r.clone());
-            if r.get("more").is_none() {
-                break;
-            }
-            state = Some(r["state"].clone());
-            assert!(answers.len() < 20);
-        }
-        assert_eq!(answers.len(), calls);
-        assert_eq!(
-            answers.last().unwrap(),
-            &json!({ "moved": 450, "orphans": 0 })
-        );
-        let mut last = 0;
-        for a in &answers[..answers.len() - 1] {
-            let m = a["state"]["moved"].as_u64().unwrap();
-            assert!(m > last);
-            last = m;
-        }
-        assert!(w.in_room(&tpl, JOB).is_empty());
-        // once more from the start: nothing to do
-        assert_eq!(
-            ok(w.lifecycle("upgrade", None)),
-            json!({ "moved": 0, "orphans": 0 })
-        );
-        answers
-    };
-    // (a) full pages: the first page holds the template and its asset
-    let a = run(None, 3);
-    assert_eq!(a[0]["state"]["moved"], 198);
-    assert_eq!(a[1]["state"]["moved"], 398);
-    // (b) short pages
-    run(Some(100), 5);
-    // a failing second call leaves the first one's work in place
     let s = setup(cat);
     let w = &s.w;
+    // in tpl: a draft template with its asset and 450 jobs (the active one lies elsewhere)
+    let tpl = w.room("tpl");
+    let t2 = w.object(&[(TEMPLATE, json!({ "status": "draft" }))], &[&tpl]);
+    w.part_of(&t2, "assets", &[(ASSET, json!({ "name": "a" }))]);
+    w.move_to(&s.t, &[&w.room("tpl/active")]);
     for i in 0..450 {
         old(w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
     }
-    let first = ok(w.lifecycle("upgrade", None));
-    // the first page holds the template and its asset
-    assert_eq!(first["state"]["moved"], 198);
+    let answers = upgrade_all(w, json!({}));
+    // 100 objects per call: five calls for the jobs (the last also looks for runs), one for the
+    // report
+    assert_eq!(answers.len(), 6);
+    for a in &answers[..5] {
+        assert_eq!(a["more"], true);
+        assert!(a["jobs"]["moved"].as_u64().unwrap() <= 100);
+    }
+    assert_eq!(total(&answers, "jobs", "moved"), 450);
+    assert!(w.in_room(&tpl, JOB).is_empty());
+    // the template and its asset stay
+    assert_eq!(w.in_room(&tpl, TEMPLATE), vec![t2]);
+    // a failing call leaves the work of the calls before in place
+    let s = setup(cat);
+    let w = &s.w;
+    for i in 0..250 {
+        old(w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
+    }
+    let first = ok(w.call("A", "upgradeStock", json!({})));
+    assert_eq!(first["jobs"]["moved"], 100);
     let k8 = keeper_row(cat, &["place"], "tpl/requests");
     w.set_catalog(cat.without_row(KEEPER, k8));
-    let e = err(w.lifecycle("upgrade", Some(first["state"].clone())));
-    assert_eq!(e["error_id"], "rights.denied");
-    assert_eq!(w.in_room(&w.room("tpl"), JOB).len(), 252);
+    let e = err(w.call("A", "upgradeStock", json!({ "next": first["next"] })));
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["cause"]["error_id"], "rights.denied");
+    assert_eq!(w.in_room(&w.room("tpl"), JOB).len(), 150);
 }
 
 fn t13(cat: &Catalog) {
     let s = setup(cat);
     t11_data(&s);
-    ok(s.w.lifecycle("upgrade", None));
+    upgrade_all(&s.w, json!({}));
     let before = s.w.snapshot_ids();
     let versions: Vec<i64> = before
         .1
         .iter()
         .map(|id| s.w.obj(id).unwrap().version)
         .collect();
-    assert_eq!(
-        ok(s.w.lifecycle("upgrade", None)),
-        json!({ "moved": 0, "orphans": 1 })
-    );
+    s.w.clear_calls();
+    let again = upgrade_all(&s.w, json!({}));
+    assert_eq!(total(&again, "jobs", "moved"), 0);
+    assert_eq!(total(&again, "jobs", "orphans"), 1);
+    assert_eq!(total(&again, "runs", "moved"), 0);
     assert_eq!(s.w.snapshot_ids(), before);
     let after: Vec<i64> = before
         .1
@@ -680,13 +695,19 @@ fn t13(cat: &Catalog) {
         .map(|id| s.w.obj(id).unwrap().version)
         .collect();
     assert_eq!(versions, after, "nothing written");
-    // an empty tenant, on activate
-    let w = World::with_catalog(cat.clone());
-    let before = w.snapshot_ids();
-    assert_eq!(
-        ok(w.lifecycle("activate", None)),
-        json!({ "moved": 0, "orphans": 0 })
+    assert!(
+        !s.w.calls().iter().any(|c| c.contains(" order ")),
+        "no order: {:?}",
+        s.w.calls()
     );
+    // an empty tenant
+    let w = World::with_catalog(cat.clone());
+    w.account("A");
+    w.assign("A", "tpl:admin", None);
+    let before = w.snapshot_ids();
+    let r = upgrade_all(&w, json!({}));
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0]["jobs"]["moved"], 0);
     assert_eq!(w.snapshot_ids(), before);
 }
 
@@ -958,7 +979,7 @@ fn t16(cat: &Catalog) {
 }
 
 /// The index of the keeper row with these arts at this room.
-fn keeper_row(cat: &Catalog, art: &[&str], room: &str) -> usize {
+pub(super) fn keeper_row(cat: &Catalog, art: &[&str], room: &str) -> usize {
     cat.profile(KEEPER)
         .unwrap()
         .rights
@@ -996,15 +1017,15 @@ fn t10_a_missing_module_room() {
     t10(&Catalog::load());
 }
 #[test]
-fn t11_migration_moves_jobs_and_runs() {
+fn t11_upgrade_stock_moves_jobs_and_runs() {
     t11(&Catalog::load());
 }
 #[test]
-fn t12_migration_in_sections() {
+fn t12_upgrade_stock_in_budgeted_calls() {
     t12(&Catalog::load());
 }
 #[test]
-fn t13_migration_is_repeatable() {
+fn t13_upgrade_stock_is_repeatable() {
     t13(&Catalog::load());
 }
 #[test]
@@ -1023,7 +1044,7 @@ fn t16_requester_assigned_by_hand() {
 #[test]
 fn t17_every_keeper_row_is_needed() {
     let cat = Catalog::load();
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         ("T04", t04),
         ("T05", t05),
         ("T06", t06),
@@ -1036,6 +1057,7 @@ fn t17_every_keeper_row_is_needed() {
         ("T13", t13),
         ("T14", t14),
         ("T15", t15),
+        ("U-marks", super::upgrade::marks_case),
     ];
     let kernel = [
         "rights.denied",
@@ -1044,7 +1066,7 @@ fn t17_every_keeper_row_is_needed() {
         "object.not_found",
     ];
     let rows = cat.profile(KEEPER).unwrap().rights.len();
-    assert_eq!(rows, 9, "K1 to K9");
+    assert_eq!(rows, 10, "K1 to K10");
     for k in 0..rows {
         let copy = cat.without_row(KEEPER, k);
         let mut failed = vec![];
@@ -1082,84 +1104,6 @@ fn t18_the_carrier_must_hold_what_it_grants() {
 }
 
 #[test]
-fn t19_without_sections() {
-    let cat = Catalog::load();
-    let with = |n: usize| {
-        let s = setup(&cat);
-        for i in 0..n {
-            old(&s.w, JOB, "done", if i % 2 == 0 { "N" } else { "M" });
-        }
-        s
-    };
-    let once = |s: &Setup, on: &str, sections: Sections| {
-        let params = if on == "activate" {
-            json!({ "on": on, "module": "tpl", "version": "0.2.0" })
-        } else {
-            json!({ "on": on, "module": "tpl", "from": "0.1.9", "to": "0.2.0" })
-        };
-        s.w.transaction(|| migrate(&s.w.handle(SYSTEM), &params, sections))
-    };
-    // (a)
-    let s = with(300);
-    assert_eq!(
-        ok(once(&s, "upgrade", Sections::None)),
-        json!({ "moved": 300, "orphans": 0 })
-    );
-    // (b)
-    let s = with(1001);
-    let before = s.w.snapshot_ids();
-    let e = err(once(&s, "upgrade", Sections::None));
-    assert_eq!(e["error_id"], "tpl.migration_too_large");
-    assert_eq!(e["status"], 409);
-    assert_eq!(e["params"]["count"], 1001);
-    assert_eq!(e["params"]["limit"], 1000);
-    assert_eq!(s.w.snapshot_ids(), before);
-    assert_eq!(s.w.in_room(&s.w.room("tpl"), JOB).len(), 1001);
-    // (c)
-    let s = with(450);
-    assert_eq!(
-        ok(once(&s, "activate", Sections::UpgradeOnly)),
-        json!({ "moved": 450, "orphans": 0 })
-    );
-    // (d)
-    let s = with(450);
-    let mut calls = 0;
-    let mut state: Option<Value> = None;
-    loop {
-        calls += 1;
-        let mut params =
-            json!({ "on": "upgrade", "module": "tpl", "from": "0.1.9", "to": "0.2.0" });
-        if let Some(st) = state.take() {
-            params["state"] = st;
-        }
-        let r =
-            ok(s.w.transaction(|| migrate(&s.w.handle(SYSTEM), &params, Sections::UpgradeOnly)));
-        if r.get("more").is_none() {
-            assert_eq!(r, json!({ "moved": 450, "orphans": 0 }));
-            break;
-        }
-        state = Some(r["state"].clone());
-    }
-    assert_eq!(calls, 3);
-    // (e) no `on` under UpgradeOnly: the fallback, all in one call
-    let s = with(450);
-    let params = json!({ "module": "tpl", "version": "0.2.0" });
-    let r =
-        ok(s.w.transaction(|| migrate(&s.w.handle(SYSTEM), &params, Sections::UpgradeOnly)));
-    assert_eq!(r, json!({ "moved": 450, "orphans": 0 }));
-    // (f) the threshold counts orphans too
-    let s = with(990);
-    for _ in 0..11 {
-        old(&s.w, JOB, "done", "GONE");
-    }
-    let before = s.w.snapshot_ids();
-    let e = err(once(&s, "upgrade", Sections::None));
-    assert_eq!(e["error_id"], "tpl.migration_too_large");
-    assert_eq!(e["params"]["count"], 1001);
-    assert_eq!(s.w.snapshot_ids(), before);
-}
-
-#[test]
 fn v3_a_failing_operation_leaves_nothing_behind() {
     let cat = Catalog::load();
     let k6 = keeper_row(&cat, &["grant"], "tpl/requests");
@@ -1182,22 +1126,32 @@ fn v4_visibility_of_rooms() {
     let v = n.get(&s.doc).unwrap();
     assert_eq!(v["rooms"], json!([]));
     assert!(v["room"].is_null());
-    assert!(!n.may(&s.docs, "create@dms:Document").unwrap());
-    assert!(n.may(&s.doc, "create@dms:Document").unwrap());
+    // `may` on a room answers `create@` without a right on the room object
+    assert!(n.may(&s.docs, "create@dms:Document").unwrap());
+    assert!(!n.may(&s.docs, "read").unwrap());
     ok(s.w.order_as("N", json!([{ "op": "create", "ref": "d", "room": s.docs, "types": { DOCUMENT: { "title": "new" } } }])));
 }
 
 #[test]
 fn the_catalog_has_no_conditions() {
     let cat = Catalog::load();
+    assert_eq!(cat.module, "tpl");
     assert_eq!(cat.version, "0.2.0");
     assert_eq!(cat.rooms, vec!["tpl", "tpl/active", "tpl/requests"]);
-    assert_eq!(cat.hooks.len(), 3);
+    // only the delete hook: no lifecycle hook holds a new version back
+    assert_eq!(cat.hooks.len(), 1);
+    assert!(cat.hooks.iter().all(|h| h.type_.is_some()));
     for p in cat.profiles.iter().filter(|p| p.name.starts_with("tpl:")) {
         for r in &p.rights {
             assert!(r.when.is_none(), "{} has a condition", p.name);
             assert_eq!(r.sign, "+", "{} has a denying row", p.name);
-            assert!(!r.room.is_empty(), "{} has a row without room", p.name);
+            // only `requester` acts where it is assigned
+            assert_eq!(
+                r.room.is_empty(),
+                p.name == "tpl:requester",
+                "{} and the room of its rows",
+                p.name
+            );
         }
     }
 }

@@ -24,7 +24,7 @@ fn caller() -> Fake {
         .with("L1", json!({ "id": "L1", "parts": [{ "type": "sales:Line", "attributes": { "text": "A" } }] }))
         .with("L2", json!({ "id": "L2", "parts": [{ "type": "sales:Line", "attributes": { "text": "B" } }] }))
         // L3 is not readable by the caller
-        .may("I", "create@dms:Document")
+        .may("R_SALES", "create@dms:Document")
         // the caller holds its assignment at its request room already
         .may("R_REQ", "read")
         .rooms3()
@@ -281,7 +281,7 @@ fn store_files_the_document_and_is_idempotent() {
     );
     assert_eq!(
         ops[1],
-        json!({ "op": "content", "id": "doc", "mediaType": "application/pdf", "filename": "Rechnung R-1.pdf", "upload": "upl_sys_1" })
+        json!({ "op": "content", "id": "doc", "mediaType": "application/pdf", "filename": "Rechnung R-1.pdf", "ticket": "upl_sys_1" })
     );
     assert_eq!(
         ops[2]["values"],
@@ -413,7 +413,10 @@ fn start_run_opens_one_job_per_readable_object() {
     let mut c = caller().with("I2", json!({ "id": "I2", "room": "R_OTHER", "parts": [{ "type": "sales:Invoice", "attributes": { "number": "R-2" } }] }));
     c.query_items = vec![json!({ "id": "I" }), json!({ "id": "I2" })];
     // no right to file documents in I2's room: skipped
-    let s = system();
+    let s = system().with(
+        "I2",
+        json!({ "id": "I2", "room": "R_OTHER", "rooms": ["R_OTHER"] }),
+    );
     let r = start_run(
         &c,
         &s,

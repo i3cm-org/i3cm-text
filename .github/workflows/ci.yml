@@ -1,38 +1,63 @@
-# CI of the tpl module: the library (repository root), the three workers and the
-# operations component (ops/). Checks every push on the organisation's runners.
-# Built against the kernel tag the module was tested with.
+# CI of the tpl module: the library (repository root), the three workers and the operations
+# component (ops/). Checks every push on GitHub-hosted runners (public repository). On a tag
+# v<x.y.z> the shared template packs the module (unsigned) in the build; the release job then signs
+# it on a GitHub-hosted runner and publishes it.
 name: ci
 
 on:
   push:
     branches: ["**"]
-  workflow_dispatch:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:                   # manual re-run of the checks
 
 permissions:
   contents: read
 
 jobs:
   ci:
-    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
-    uses: i3cm-org/.github/.github/workflows/push.yml@main
+    uses: i3cm-org/.github/.github/workflows/push.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
     with:
       kind: module
-      public: false
+      public: true                       # public repository: never the self-hosted runners
+      tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       cargo-dir: ops
-      kernel-ref: v0.11.1
-      # Pre-build of 0.2.0 (rights through rooms): the kernel tag only provides the tools; its
-      # typecat does not know placement rules yet. Until the kernel does, the catalog for the
-      # unit tests comes from tools/prebuild-catalog.mjs, and the lint step checks that it is
-      # up to date with i3cm/module.ts. Against a kernel with placement rules, typecat check
-      # comes back here and writes the catalog the tests read.
-      typecat: false
+      # The kernel the module is built against: the tag of release 0.12.4
+      # (WIT i3cm:module@0.11.0).
+      kernel-ref: v0.12.4
+      typecat: true
+      # tpl requires dms: typecat checks against its published package, and the package of tpl
+      # names it.
+      module-deps: |
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.5.1/dms-0.5.1.tar.gz 493bff7211608267c1cd130e8b903d652a5ec13151611b52838b83ebea33096f
+      module-wasm: tpl_ops.wasm
       lint-command: >-
-        for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done;
-        node --experimental-strip-types tools/prebuild-catalog.mjs --check
+        for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done
       clippy-args: --workspace --all-targets -- -D warnings
+      # The unit tests of tpl-logic read the catalog typecat writes for this module (TPL_CATALOG).
       test-command: >-
-        export TPL_CATALOG="$GITHUB_WORKSPACE/ops/logic/src/tests/fixtures/catalog-prebuild.json" &&
+        set -- ;
+        while read -r f; do set -- "$@" --module "$f"; done < "$RUNNER_TEMP/module-args" ;
+        node "$GITHUB_WORKSPACE/.i3cm-kernel/tools/typecat/typecat.mjs" "$GITHUB_WORKSPACE/.i3cm-kernel/types"
+        "$@" --module "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/tpl-catalog.json" &&
+        export TPL_CATALOG="$RUNNER_TEMP/tpl-catalog.json" &&
         cargo test --locked -p tpl-logic &&
         for d in .. ../worker ../worker-office ../worker-latex; do
         (cd "$d" && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked) || exit 1; done
+
+  release:
+    needs: ci
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    uses: i3cm-org/.github/.github/workflows/release.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
+    permissions:
+      contents: write
+      packages: write                  # requested by the image jobs of the shared release workflow
+    with:
+      kind: module
+      package-name: tpl
+      package-sha256: ${{ needs.ci.outputs.package-sha256 }}
+      package-artifact: ${{ needs.ci.outputs.package-artifact }}
+      tuf-entry: false                   # until the signed list exists
+    secrets:
+      I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
+      I3CM_REGISTRY_TOKEN: ${{ secrets.I3CM_REGISTRY_TOKEN }}

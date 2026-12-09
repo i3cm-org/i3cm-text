@@ -288,7 +288,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     }
     let mut ops = vec![
         json!({ "op": "create", "ref": "doc", "room": room, "types": { DOCUMENT: doc } }),
-        json!({ "op": "content", "id": "doc", "mediaType": media_type, "filename": filename, "upload": own }),
+        json!({ "op": "content", "id": "doc", "mediaType": media_type, "filename": filename, "ticket": own }),
         json!({ "op": "attach", "id": "doc", "type": GENERATED, "values": {
             "templateHash": template_hash,
             "dataHash": attr(&job, JOB, "dataHash").unwrap_or(""),

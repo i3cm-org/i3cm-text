@@ -78,12 +78,13 @@ way: [0008](decisions/0008-one-tool-free-worker-component.md).
 The module brings templates into an i3cm tenant. It consists of:
 
 - **Types and profiles** (`i3cm/`, TypeScript compiled by the kernel's `typecat`): the types
-  `tpl:Template`, `tpl:Asset`, `tpl:Job`, `tpl:Attempt`, `tpl:Run`, `tpl:Settings` and
-  `tpl:Generated`; the rooms `tpl`, `tpl/active` and `tpl/requests`; the placement rule
+  `tpl:Template`, `tpl:Asset`, `tpl:Job`, `tpl:Attempt`, `tpl:Run`, `tpl:Settings`,
+  `tpl:Generated` and `tpl:UpgradeFailure`; the rooms `tpl`, `tpl/active` and `tpl/requests`; the placement rule
   `activeTemplate`; the profiles `user`, `requester`, `author`, `admin`, `renderer` and
-  `keeper`, all without conditions; the carrier `system`; the hooks `guardJobDelete` and
-  `migrate012`; five named filters; three aspects. Version 0.2.0 is a pre-build pending kernel
-  support ([0021](decisions/0021-rights-through-rooms-without-conditions.md)). See
+  `keeper`, all without conditions; the carrier `system`; the hook `guardJobDelete`; the operation
+  `upgradeStock` for the stock of earlier versions; five named filters; three aspects
+  ([0021](decisions/0021-rights-through-rooms-without-conditions.md),
+  [0022](decisions/0022-the-stock-moves-by-an-operation.md)). See
   [developer/types.md](developer/types.md).
 - **The operations component** (`ops/`): the crate `tpl-logic` holds the logic against a small
   `Host` trait, the crate `tpl-ops` connects it to the kernel's module interface. The component
@@ -153,10 +154,10 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates` | 0.1.2 |
 | Worker `templates-office` | 0.1.1 |
 | Worker `templates-latex` | 0.1.2 |
-| Operations crates `tpl-logic`, `tpl-ops` | 0.1.0; the module package gets its version when it is packed (`--version`) |
-| Module interface | `i3cm:module@0.6.6` |
+| Operations crates `tpl-logic`, `tpl-ops` | 0.2.0, the version of the module package |
+| Module interface | `i3cm:module@0.11.0` |
 | Worker interface | `i3cm:worker@0.1.0` |
-| Kernel the module was tested with | `v0.11.1` |
+| Kernel the module is built against | `v0.12.4` (`minKernel` 0.12.4) |
 
 ## What comes next
 

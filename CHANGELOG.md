@@ -1,30 +1,41 @@
 # Changelog of the module `tpl`
 
-## 0.2.0 (pre-build, not released)
+## 0.2.0 (release date open)
 
-Needs kernel support that is not released yet: rooms with paths below their parent, assignments
-as objects created by module code, placement rules and lifecycle hooks that answer in sections.
-Not tagged until it passes against such a kernel.
+For kernel 0.12.4 or later (`minKernel`, module interface `i3cm:module@0.11.0`); requires `dms`
+0.5.1 or later. A kernel from 0.12 on no longer loads 0.1.9, whose profiles carry conditions.
+After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no `more`
+([MODULE.md, Upgrading from 0.1.x](MODULE.md#upgrading-from-01x)).
 
 - Rights through rooms instead of conditions
   ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). New rooms
-  `tpl/active` and `tpl/requests`; placement rule `activeTemplate`; new profile `tpl:requester`;
-  `tpl:user` reads templates in `tpl/active`; `tpl:keeper` gains the rows for the rule, request
-  rooms, assignments and the migration.
+  `tpl/active` and `tpl/requests` (created by the kernel); placement rule `activeTemplate`; new
+  profile `tpl:requester`, whose rights name no room; `tpl:user` reads templates in
+  `tpl/active`; `tpl:keeper` gains the rows for the rule, request rooms, assignments and
+  bringing the stock over. Profiles say whom they are for (`assign`).
 - `request` and `startRun` create jobs and runs in the caller's request room and assign
-  `tpl:requester` there on first use.
-- The document's room is chosen in three steps; new error `tpl.target_ambiguous` (422).
+  `tpl:requester` there on first use (an assignment object naming its profile).
+- The document's room is chosen in three steps; new error `tpl.target_ambiguous` (422). A
+  request without objects no longer needs read access to the room object `tpl`.
 - Hook `guardJobDelete`: only `done` or `failed` jobs can be deleted, by anyone
   (`tpl.job_open`, 409).
-- Hook `migrate012` on `activate` and `upgrade`: moves jobs and runs of earlier versions into
-  request rooms; `tpl.migration_too_large` (409) on kernels without answers in sections.
+- New operation `upgradeStock {next?, retryFailed?}` for module administrators: moves the jobs
+  and runs of earlier versions into request rooms, in budgeted calls that can be repeated; an
+  object that cannot be moved is marked with the new type `tpl:UpgradeFailure` after a real
+  failed attempt and passed over until a run with `retryFailed`. New errors
+  `tpl.upgrade_object_failed` and `tpl.upgrade_mark_failed` (409). No lifecycle hook: nothing
+  holds the new version back in a tenant
+  ([decision 0022](docs/decisions/0022-the-stock-moves-by-an-operation.md)).
 - `tpl.no_module_room` now covers all three rooms and names the missing one in `params.room`.
+- Module interface `i3cm:module@0.11.0`: files travel as tickets (`tk_…`); `store` takes the
+  drone's ticket and attaches the document's content with a ticket of its own.
 - Behaviour changes against 0.1.9: [MODULE.md, Upgrading from 0.1.x](MODULE.md#upgrading-from-01x).
-- Tests: a stateful model of the kernel (`World`) with the module's catalog; the catalog comes
-  from `tools/prebuild-catalog.mjs` until the kernel's `typecat` knows placement rules.
+- Tests: a stateful model of the kernel (`World`) with the catalog the kernel's `typecat` writes.
+- CI against kernel `v0.12.4`, with `typecat check`; a tag `v<x.y.z>` packs the module, and the
+  release job signs and publishes the package.
 
-Open before the release:
+Open:
 
-- Measure the cost of one page of `startRun` and of `migrate012` against the kernel's time
-  budget for an operation.
+- Measure the cost of one page of `startRun` and of one call of `upgradeStock` against the
+  kernel's time budget for an operation.
 - A mutation run over the room and right rows: each change must make a unit test fail.

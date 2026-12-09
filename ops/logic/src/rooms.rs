@@ -123,16 +123,12 @@ pub(crate) fn requester_ops(
     if caller.may(room, "read")? {
         return Ok(vec![]);
     }
+    // an assignment names its profile in the attribute `profile` and carries no other type; it
+    // acts at the room it lies in
     Ok(vec![
-        json!({ "op": "create", "ref": "as", "room": room, "types": { ASSIGNMENT: { "profileRooms": false } } }),
-        json!({ "op": "link", "reference": "base:Assignment.profile", "from": "as", "to": requester_profile_ref() }),
+        json!({ "op": "create", "ref": "as", "room": room, "types": { ASSIGNMENT: { "profile": REQUESTER, "profileRooms": false } } }),
         json!({ "op": "link", "reference": "base:Assignment.holder", "from": "as", "to": account }),
     ])
-}
-
-/// The only place that says how an order names the profile `requester`.
-pub(crate) fn requester_profile_ref() -> Value {
-    json!(REQUESTER)
 }
 
 /// Sets the room of every `create` in `ops` (jobs and runs) to `room`.

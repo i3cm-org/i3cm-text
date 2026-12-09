@@ -185,9 +185,8 @@ unchanged.
 
 ### Module (`tpl.…`)
 
-`tpl.job_open`, `tpl.target_ambiguous`, `tpl.migration_too_large` and the rooms `tpl/active`
-and `tpl/requests` belong to version 0.2.0, a pre-build that cannot be loaded into a released
-kernel yet (see the top of [MODULE.md](../../MODULE.md)).
+`tpl.job_open`, `tpl.target_ambiguous`, `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`
+and the rooms `tpl/active` and `tpl/requests` are new in version 0.2.0.
 
 | Id | Status | Meaning |
 |---|---|---|
@@ -198,7 +197,8 @@ kernel yet (see the top of [MODULE.md](../../MODULE.md)).
 | `tpl.template_changed` | 409 | the template changed after the request |
 | `tpl.run_cursor` | 409 | `after` is not the run's cursor |
 | `tpl.job_open` | 409 | a job that is not `done` or `failed` was to be deleted |
-| `tpl.migration_too_large` | 409 | `migrate012` without sections: too many jobs and runs to move in one call |
+| `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not move one object; nothing of the call written; `params.next` passes it over |
+| `tpl.upgrade_mark_failed` | 409 | `upgradeStock` could not write the failure mark; `params.next` passes the object over without one |
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |
 | `tpl.bad_data_rule` | 422 | invalid `dataRule`, or the data are not a JSON object |

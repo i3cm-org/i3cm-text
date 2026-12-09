@@ -384,8 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.2.0)
 
-Version 0.2.0 is a pre-build that cannot be loaded into a released kernel yet (see the top of
-[MODULE.md](MODULE.md)); this section describes it, not 0.1.9.
+This section describes version 0.2.0 (kernel 0.12.4 or later), not 0.1.9.
 
 The module `tpl` grants rights through rooms; no right carries a condition
 ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). What protects
@@ -395,10 +394,11 @@ whom:
 |---|---|---|
 | Users read only active templates and their assets: they hold `read` in `tpl/active`, where the placement rule `activeTemplate` places active templates; authors must not create templates there | `i3cm/module.ts` (profile `user`, `placements`) | `t14_profile_rows_replace_the_old_conditions` |
 | An account reads only its own jobs and runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `t04_a_first_request_makes_the_room_and_the_assignment`, `t05_later_calls_reuse_room_and_assignment`, `t07_one_room_per_account` |
-| `tpl:requester` assigned the usual way (with the profile's rooms) gives nothing: its fixed room `tpl/active` holds no job | `i3cm/module.ts` (profile `requester`) | `t16_requester_assigned_by_hand` |
+| `tpl:requester` assigned the usual way (with the profile's rooms) gives nothing: its rights name no room, so they act only where it is assigned | `i3cm/module.ts` (profile `requester`) | `t16_requester_assigned_by_hand` |
 | An open job cannot be deleted, by anyone | `ops/logic/src/hooks.rs` | `t08_only_done_or_failed_jobs_go`, `t14_profile_rows_replace_the_old_conditions` |
 | The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `target_room` in `ops/logic/src/request.rs` | `t09_target_room_in_three_steps` |
-| The migration assigns nothing, so an account whose `tpl:user` was withdrawn does not get its jobs back by the upgrade | `ops/logic/src/migrate.rs` | `t11_migration_moves_jobs_and_runs` |
+| `upgradeStock` assigns nothing, so an account whose `tpl:user` was withdrawn does not get its jobs back by the upgrade | `ops/logic/src/upgrade.rs` | `t11_upgrade_stock_moves_jobs_and_runs`, `a_mixed_stock` |
+| Only module administrators bring the stock over; the operation writes as the carrier only after that check | `ops/logic/src/upgrade.rs` | `only_module_administrators_call_it` |
 | The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `t17_every_keeper_row_is_needed`, `t18_the_carrier_must_hold_what_it_grants` |
 
 These tests run against `World`, a model of the kernel, not against the kernel itself.

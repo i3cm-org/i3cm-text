@@ -19,13 +19,18 @@
 //! * Every host call is recorded (`World::calls`), so tests can check the order of reads and
 //!   writes.
 //! * An account reads its own account object, as the kernel shows the caller its own account.
-//!
-//! Assumptions of this model, to be checked against the kernel:
-//!
+//! * An assignment names its profile in the attribute `profile`, carries no other type
+//!   (`assignment.alone`), is linked to its holder in the order that creates it, and the granting
+//!   identity holds every right of the profile at the assignment's room (`grant.beyond_own`).
+//! * `may` on a room answers `create@…` without a right on the room object.
+//! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
+//!   removing stay free.
 //! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
 //!   who cannot read the job therefore gets the hook's `tpl.not_found`.
-//! * When the rule takes back its placement, the carrier needs `remove` in the target room
-//!   (the carrier's row for the rule carries it). The kernel may not ask for it.
+//!
+//! Assumption of this model, to be checked against the kernel: when the rule takes back its
+//! placement, the carrier needs `remove` in the target room (the carrier's row for the rule
+//! carries it). The kernel may not ask for it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +68,7 @@ pub struct Obj {
     pub version: i64,
     pub rooms: Vec<String>,
     pub whole: Option<String>,
+    pub frozen: bool,
 }
 
 #[derive(Clone, Default)]
@@ -94,6 +100,10 @@ pub struct World {
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
     get_fails: RefCell<BTreeMap<String, String>>,
+    /// Objects every write to which fails with the given error id (a lock someone holds).
+    write_fails: RefCell<BTreeMap<String, String>>,
+    /// Types whose creation fails with the given error id.
+    create_fails: RefCell<BTreeMap<String, String>>,
 }
 
 fn kerr(id: &str, description: &str) -> String {
@@ -139,6 +149,8 @@ impl World {
             depth: Cell::new(0),
             log: RefCell::new(vec![]),
             get_fails: RefCell::new(BTreeMap::new()),
+            write_fails: RefCell::new(BTreeMap::new()),
+            create_fails: RefCell::new(BTreeMap::new()),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -236,9 +248,9 @@ impl World {
             ..Obj::default()
         };
         let mut a = Map::new();
+        a.insert("profile".into(), json!(profile));
         a.insert("profileRooms".into(), json!(room.is_none()));
         o.parts.insert(ASSIGNMENT.into(), a);
-        o.refs.insert("profile".into(), vec![profile.into()]);
         o.refs.insert("holder".into(), vec![holder.into()]);
         st.objects.insert(id.clone(), o);
         st.assignments.insert(id.clone());
@@ -358,6 +370,37 @@ impl World {
         };
     }
 
+    /// Every write to `id` fails with `error_id` (as with a lock someone else holds); `None`
+    /// ends that.
+    pub fn fail_write(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.write_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Creating an object of `type_` fails with `error_id`; `None` ends that.
+    pub fn fail_create(&self, type_: &str, error_id: Option<&str>) {
+        let mut f = self.create_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(type_.into(), e.into()),
+            None => f.remove(type_),
+        };
+    }
+
+    /// Freezes an object.
+    pub fn freeze(&self, id: &str) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().frozen = true;
+    }
+
+    fn write_fail(&self, id: &str) -> Result<(), String> {
+        match self.write_fails.borrow().get(id) {
+            Some(e) => Err(kerr(e, "prepared failure")),
+            None => Ok(()),
+        }
+    }
+
     pub fn clear_calls(&self) {
         self.log.borrow_mut().clear();
     }
@@ -400,7 +443,10 @@ impl World {
             })
             .map(|o| {
                 (
-                    o.refs["profile"][0].clone(),
+                    o.parts[ASSIGNMENT]["profile"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
                     o.rooms[0].clone(),
                     o.parts[ASSIGNMENT]["profileRooms"]
                         .as_bool()
@@ -472,13 +518,13 @@ impl World {
             {
                 continue;
             }
-            let Some(profile) = o.refs.get("profile").and_then(|p| p.first()) else {
+            let Some(profile) = o.parts[ASSIGNMENT].get("profile").and_then(Value::as_str) else {
                 continue;
             };
             let pr = o.parts[ASSIGNMENT]["profileRooms"]
                 .as_bool()
                 .unwrap_or(false);
-            out.push((profile.clone(), o.rooms.first().cloned(), pr));
+            out.push((profile.to_string(), o.rooms.first().cloned(), pr));
         }
         out
     }
@@ -642,7 +688,8 @@ impl World {
         Ok(json!({ "id": id, "room": rooms.first(), "rooms": rooms,
             "types": o.types.iter().map(|t| json!({ "type": t })).collect::<Vec<_>>(),
             "parts": parts, "content": o.content, "texts": o.texts.keys().collect::<Vec<_>>(),
-            "references": refs, "referencesTruncated": [], "_version": o.version }))
+            "references": refs, "referencesTruncated": [], "_version": o.version,
+            "frozen": o.frozen }))
     }
 
     fn matches_where(o: &Obj, type_: &str, expr: &str) -> bool {
@@ -651,6 +698,16 @@ impl World {
             return true;
         }
         let attrs = o.parts.get(type_).cloned().unwrap_or_default();
+        if let Some((k, list)) = expr.split_once(" in (") {
+            let list = list
+                .strip_suffix(')')
+                .unwrap_or_else(|| panic!("not a list: {expr}"));
+            let v = attrs.get(k.trim()).and_then(Value::as_str);
+            return list
+                .split(',')
+                .map(|x| x.trim().trim_matches('\''))
+                .any(|x| Some(x) == v);
+        }
         expr.split(" and ").all(|c| {
             let (k, v) = c
                 .split_once('=')
@@ -783,13 +840,15 @@ impl World {
     fn may(&self, who: &str, id: &str, art: &str) -> bool {
         let st = self.st.borrow();
         if st.rooms.contains_key(id) {
+            // create@ on a room answers as an order creating there would, without a right on
+            // the room object
+            if let Some(t) = art.strip_prefix("create@") {
+                return self.grants(&st, who, "create", t, id);
+            }
             if !self.room_readable(&st, who, id) {
                 return false;
             }
-            return match art.strip_prefix("create@") {
-                Some(t) => self.grants(&st, who, "create", t, id),
-                None => art == "read" || self.grants(&st, who, art, ROOM, id),
-            };
+            return art == "read" || self.grants(&st, who, art, ROOM, id);
         }
         let Some(o) = st.objects.get(id) else {
             return false;
@@ -891,9 +950,41 @@ impl World {
                         id
                     } else {
                         for t in types.keys() {
+                            if let Some(e) = self.create_fails.borrow().get(t) {
+                                return Err(kerr(e, "prepared failure"));
+                            }
                             let art = if t == ASSIGNMENT { "grant" } else { "create" };
                             if !self.grants(&st, who, art, t, &room) {
                                 return Err(denied(&format!("{art} {t}")));
+                            }
+                        }
+                        if let Some(a) = types.get(ASSIGNMENT) {
+                            if types.len() > 1 {
+                                return Err(kerr(
+                                    "assignment.alone",
+                                    "an assignment carries no other type",
+                                ));
+                            }
+                            let profile = a["profile"].as_str().ok_or_else(|| {
+                                kerr("value.required", "an assignment names its profile")
+                            })?;
+                            if self.cat.borrow().profile(profile).is_none() {
+                                return Err(kerr("profile.unknown", "unknown profile"));
+                            }
+                            // the granting identity holds every right of the profile there
+                            let mut rows = vec![];
+                            World::rows(&self.cat.borrow(), profile, &mut rows, &mut vec![]);
+                            for r in rows {
+                                for a in &r.art {
+                                    for t in &r.types {
+                                        if !self.grants(&st, who, a, t, &room) {
+                                            return Err(kerr(
+                                                "grant.beyond_own",
+                                                &format!("the granting identity lacks {a} on {t}"),
+                                            ));
+                                        }
+                                    }
+                                }
                             }
                         }
                         let id = World::fresh(&mut st);
@@ -929,36 +1020,13 @@ impl World {
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
                     if type_ == ASSIGNMENT {
-                        if !created.contains(&from) {
-                            return Err(denied(
-                                "an assignment is linked only in the order that creates it",
-                            ));
+                        if end != "holder" {
+                            return Err(kerr("reference.unknown", "no such reference"));
                         }
-                        if end == "profile" {
-                            if !st
-                                .objects
-                                .get(&to)
-                                .is_some_and(|o| o.types.iter().any(|t| t == PROFILE))
-                            {
-                                return Err(not_found(&to));
-                            }
-                            // the granting identity holds every right of the profile there
-                            let room = st.objects[&from].rooms[0].clone();
-                            let mut rows = vec![];
-                            World::rows(&self.cat.borrow(), &to, &mut rows, &mut vec![]);
-                            for r in rows {
-                                for a in &r.art {
-                                    for t in &r.types {
-                                        if !self.grants(&st, who, a, t, &room) {
-                                            return Err(kerr(
-                                                "grant.beyond_own",
-                                                &format!("the granting identity lacks {a} on {t}"),
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        } else if !self.target_readable(&st, who, &to) {
+                        if !created.contains(&from) {
+                            return Err(kerr("assignment.fixed", "an assignment never changes"));
+                        }
+                        if !self.target_readable(&st, who, &to) {
                             return Err(not_found(&to));
                         }
                     } else {
@@ -969,6 +1037,10 @@ impl World {
                         if !self.type_art(&st, who, o, "write", type_) {
                             return Err(denied(&format!("write {type_}")));
                         }
+                        if o.frozen {
+                            return Err(kerr("object.frozen", "the object is frozen"));
+                        }
+                        self.write_fail(&from)?;
                         if !self.target_readable(&st, who, &to) {
                             return Err(not_found(&to));
                         }
@@ -1012,6 +1084,10 @@ impl World {
                             }
                         }
                     }
+                    if o.frozen {
+                        return Err(kerr("object.frozen", "the object is frozen"));
+                    }
+                    self.write_fail(&id)?;
                     let o = st.objects.get_mut(&id).unwrap();
                     match kind {
                         "text" => {
@@ -1064,6 +1140,7 @@ impl World {
                     {
                         return Err(denied(&format!("{kind} in {room}")));
                     }
+                    self.write_fail(&id)?;
                     let key = (id.clone(), room.clone());
                     let there = o.rooms.contains(&room);
                     let by_rule = st.rule_placed.contains(&key);
@@ -1138,9 +1215,20 @@ impl World {
                     if !self.readable(&st, who, o) {
                         return Err(not_found(&id));
                     }
-                    if !self.all_types(&st, who, o, "delete") {
+                    let assignment = st.assignments.contains(&id);
+                    if assignment {
+                        // an assignment ends with grant at its room, never with delete
+                        if !self.grants(&st, who, "grant", ASSIGNMENT, &o.rooms[0]) {
+                            return Err(denied("grant base:Assignment"));
+                        }
+                    } else if !self.all_types(&st, who, o, "delete") {
                         return Err(denied("delete"));
                     }
+                    if o.frozen {
+                        return Err(kerr("object.frozen", "the object is frozen"));
+                    }
+                    self.write_fail(&id)?;
+                    st.assignments.remove(&id);
                     st.objects.remove(&id);
                     st.objects.retain(|_, p| p.whole.as_deref() != Some(&id));
                 }
@@ -1280,8 +1368,8 @@ impl World {
             "jobInput" => crate::job_input(&caller, params),
             "store" => crate::store(&caller, &system(), params),
             "fail" => crate::fail(&caller, &system(), params),
+            "upgradeStock" => crate::upgrade_stock(&caller, &system(), params),
             "guardJobDelete" => crate::guard_job_delete(&caller, params),
-            "migrate012" => crate::migrate012(&caller, params),
             other => panic!("the test host cannot run {other}"),
         };
         self.depth.set(self.depth.get() - 1);
@@ -1314,38 +1402,6 @@ impl World {
     /// One order from outside (object API) in one transaction; runs the hooks of the catalog.
     pub fn order_as(&self, identity: &str, ops: Value) -> Result<Value, String> {
         self.transaction(|| self.order(identity, &ops))
-    }
-
-    /// One call of the lifecycle hooks (`activate` or `upgrade`) as the module's first carrier.
-    pub fn lifecycle(&self, on: &str, state: Option<Value>) -> Result<Value, String> {
-        let (module, version) = {
-            let c = self.cat.borrow();
-            (c.module.clone(), c.version.clone())
-        };
-        let mut params = if on == "activate" {
-            json!({ "on": on, "module": module, "version": version })
-        } else {
-            json!({ "on": on, "module": module, "from": "0.1.9", "to": version })
-        };
-        if let Some(s) = state {
-            params["state"] = s;
-        }
-        let hooks: Vec<String> = self
-            .cat
-            .borrow()
-            .hooks
-            .iter()
-            .filter(|h| h.on == on && h.type_.is_none())
-            .map(|h| h.op.clone())
-            .collect();
-        let carrier = self.cat.borrow().carriers[0].0.clone();
-        self.transaction(|| {
-            let mut last = Value::Null;
-            for op in &hooks {
-                last = self.run_op(&carrier, op, &params)?;
-            }
-            Ok(last)
-        })
     }
 }
 

@@ -30,8 +30,8 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
 1. **Build or obtain the packages.** The module package and the three worker packages, each
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
-   Check that the module was packed against the `dms` types of the kernel you run; the module on
-   `main` was tested with kernel `v0.11.1`.
+   Version 0.2.0 needs kernel 0.12.4 or later and the module `dms` 0.5.1 or later; the
+   release package on the tag `v0.2.0` is signed by the organisation's key.
 2. **Install the module** with the kernel's `module install`.
 3. **Install the workers** with the kernel's `worker install` and restart the server; workers load
    at start. `GET /v1/workers` lists them; `templates` is previewable, the other two declare tools
@@ -54,7 +54,14 @@ docker compose -f deploy/compose.yaml restart server
 ## Upgrades
 
 - **Module:** install the new package; tenants keep their templates, jobs and documents. The
-  module has no lifecycle hooks today, so an upgrade does not touch tenant data.
+  module has no lifecycle hooks, so nothing holds a new version back in a tenant.
+- **From 0.1.x to 0.2.0:** upgrade the kernel to 0.12.4 or later first (it no longer loads
+  0.1.9). After installing 0.2.0, in each tenant an account with `tpl:admin` (or a tenant
+  administrator) calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with
+  `{"next": …}` from each answer, **until an answer has no `more`**. It moves the jobs and runs
+  of 0.1.x into the requesters' request rooms. If the last answer has `failed` above 0, clear the
+  cause and run again with `{"retryFailed": true}`. Details and the behaviour changes:
+  [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
 - **Workers:** install the new package and restart. Open jobs are rendered by whichever version
   the drones run when they take them. A job records the tool version in `toolVersion` and in
   `tpl:Generated.engine`.

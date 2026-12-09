@@ -1,7 +1,7 @@
 # Templates in a tenant
 
-This page describes version 0.2.0, a pre-build that cannot be loaded into a released kernel
-yet (see the top of [MODULE.md](../../MODULE.md)).
+This page describes version 0.2.0 (kernel 0.12.4 or later, see the top of
+[MODULE.md](../../MODULE.md)).
 
 ## Templates and assets
 
@@ -11,7 +11,8 @@ by every user whatever its status. Every file the template uses (logo, fonts, Ty
 pictures) is a `tpl:Asset`, linked to the template and named as the template uses it.
 Authors (`tpl:author`) create and change both.
 
-Create a DOCX template with a logo in one order, after uploading the two files:
+Create a DOCX template with a logo in one order, after uploading the two files (each upload
+answers a ticket `tk_…`):
 
 ```json
 {"ops": [
@@ -19,9 +20,9 @@ Create a DOCX template with a logo in one order, after uploading the two files:
       "name": "Invoice", "kind": "invoice", "engine": "docx", "output": "pdf",
       "pdfStandard": "a-2b", "locale": "de-DE", "titlePattern": "Rechnung {number}",
       "forType": "sales:Invoice", "status": "draft"}}},
-  {"op": "content", "id": "t", "upload": "<upload of invoice.docx>"},
+  {"op": "content", "id": "t", "ticket": "<ticket of invoice.docx>"},
   {"op": "create", "ref": "a", "room": "<id of room tpl>", "types": {"tpl:Asset": {"name": "logo.png"}}},
-  {"op": "content", "id": "a", "upload": "<upload of logo.png>"},
+  {"op": "content", "id": "a", "ticket": "<ticket of logo.png>"},
   {"op": "link", "reference": "tpl:Asset.template", "from": "a", "to": "t"}
 ]}
 ```

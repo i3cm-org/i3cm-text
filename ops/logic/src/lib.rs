@@ -9,23 +9,23 @@
 //! worker and hands the result to `store`, or the worker's error to `fail`.
 //!
 //! Rights come from rooms, without conditions: jobs and runs lie in the requester's own room
-//! under `tpl/requests` (`rooms`), a hook keeps open jobs from being deleted (`hooks`), and a
-//! lifecycle hook moves the jobs of earlier versions there (`migrate`).
+//! under `tpl/requests` (`rooms`), a hook keeps open jobs from being deleted (`hooks`), and the
+//! operation `upgradeStock` moves the jobs of earlier versions there (`upgrade`).
 
 pub mod data;
 pub mod drone;
 pub mod hooks;
-pub mod migrate;
 pub mod request;
 pub mod rooms;
+pub mod upgrade;
 pub mod view;
 
 use serde_json::{Value, json};
 
 pub use drone::{fail, job_input, store};
 pub use hooks::guard_job_delete;
-pub use migrate::migrate012;
 pub use request::{request, start_run};
+pub use upgrade::upgrade_stock;
 
 pub const CARRIER_SYSTEM: &str = "tpl:system";
 pub const MODULE_ROOM: &str = "tpl";
@@ -37,6 +37,7 @@ pub const ATTEMPT: &str = "tpl:Attempt";
 pub const SETTINGS: &str = "tpl:Settings";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
+pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
 pub const DOCUMENT: &str = "dms:Document";
 
 pub const LINK_JOB_TEMPLATE: &str = "tpl:Job.template";
@@ -104,11 +105,11 @@ pub trait Host {
     fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
         unimplemented!("room_children is not offered by this test host")
     }
-    /// The bytes of a completed upload of this identity.
+    /// The bytes of a pickup ticket (`tk_…`) the caller handed in, without using it up.
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
         Err(error("tpl.no_upload", "no such upload", json!({})))
     }
-    /// Store bytes as a completed upload of this identity; returns its handle.
+    /// Store bytes and return a pickup ticket, which an order attaches with `content`.
     fn put_upload(&self, _data: &[u8]) -> Result<String, String> {
         Err(error(
             "tpl.no_upload",
@@ -136,8 +137,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.template_changed"
         | "tpl.run_cursor"
         | "tpl.job_open"
-        | "tpl.migration_too_large" => 409,
-        "tpl.not_found" | "tpl.no_module_room" => 404,
+        | "tpl.upgrade_object_failed"
+        | "tpl.upgrade_mark_failed" => 409,
+        "tpl.not_found" | "tpl.no_module_room" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"
         | "tpl.bad_asset"

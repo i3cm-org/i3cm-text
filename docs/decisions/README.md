@@ -38,4 +38,5 @@ New records start from [the template](0000-template.md).
 | [0018](0018-final-pdf-through-libreoffice.md) | The final PDF from a DOCX or ODT template always comes from LibreOffice | accepted, not yet built |
 | [0019](0019-e-invoice-stays.md) | The e-invoice (Factur-X) stays in the module | accepted, not yet built |
 | [0020](0020-mandatory-module-text.md) | Templates, runs and results move into the mandatory module `text` | accepted, not yet built |
-| [0021](0021-rights-through-rooms-without-conditions.md) | Rights through rooms instead of conditions (`tpl` 0.2.0) | accepted, pre-build pending kernel support |
+| [0021](0021-rights-through-rooms-without-conditions.md) | Rights through rooms instead of conditions (`tpl` 0.2.0) | accepted; point 7 superseded by 0022 |
+| [0022](0022-the-stock-moves-by-an-operation.md) | The stock of earlier versions moves by a repeatable operation, not a lifecycle hook | accepted |

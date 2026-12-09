@@ -15,8 +15,9 @@ The repository holds four Cargo projects with their own lock files and a module 
 
 Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
 for packing and type checks Node 22 and a checkout of
-[i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module was tested with
-(`v0.11.1`).
+[i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
+(`v0.12.4`, module interface `i3cm:module@0.11.0`), and the published package of `dms` 0.5.1
+(`dms-0.5.1.tar.gz` from the releases of i3cm-dms), which the module requires.
 
 ## Library
 
@@ -67,50 +68,46 @@ node <kernel checkout>/tools/typecat/pack.mjs worker worker-office \
 cd ops
 cargo build --release --target wasm32-wasip2 -p tpl-ops
 # target/wasm32-wasip2/release/tpl_ops.wasm
-TPL_CATALOG=$PWD/logic/src/tests/fixtures/catalog-prebuild.json cargo test -p tpl-logic
+cd ..
+node <kernel checkout>/tools/typecat/typecat.mjs <kernel checkout>/types \
+  --module dms-0.5.1.tar.gz --module . --out /tmp/tpl-catalog.json
+cd ops && TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 ```
 
 The tests of `tpl-logic` run without a kernel (`ops/logic/src/tests/`). A fake `Host` serves
 prepared objects and records the orders. `World` is a stateful model of the kernel's rooms,
-placements, assignments, rights, orders, hooks and transactions; it reads the module's catalog
-from the file `TPL_CATALOG` names and fails every test that builds it when the variable or the
-file is missing. Profiles of other modules come from `fixtures/foreign-profiles.json`.
+placements, assignments, rights, frozen objects, orders, hooks and transactions; it reads the
+module's catalog, as the kernel's `typecat` writes it, from the file `TPL_CATALOG` names and
+fails every test that builds it when the variable or the file is missing. Profiles of other
+modules come from `fixtures/foreign-profiles.json`.
 
-Until the kernel's `typecat` knows placement rules, `tools/prebuild-catalog.mjs` writes that
-catalog from `i3cm/module.ts` (Node 22):
-
-```sh
-node --experimental-strip-types tools/prebuild-catalog.mjs          # write
-node --experimental-strip-types tools/prebuild-catalog.mjs --check  # fail if out of date
-```
-
-The file is never edited by hand. Against a kernel with placement rules, `typecat` writes the
-catalog instead and the script goes.
-
-Pack the module; it requires `dms`, whose sources the kernel checkout ships:
+Check the module against the kernel's types and pack it:
 
 ```sh
+node <kernel checkout>/tools/typecat/typecat.mjs check <kernel checkout>/types \
+  --module dms-0.5.1.tar.gz --module . --server none
 node <kernel checkout>/tools/typecat/pack.mjs <kernel checkout>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module <kernel checkout>/deploy/modules/src/dms
+  --module dms-0.5.1.tar.gz
 ```
-
-The `dms` types must match the kernel the module is installed into.
 
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
-workflow, against the kernel tag `v0.11.1`:
+workflow pinned to a commit, against the kernel tag `v0.12.4`, on GitHub-hosted runners:
 
-1. `cargo fmt --check` in the library and the three workers;
-2. while 0.2.0 is a pre-build: `tools/prebuild-catalog.mjs --check` instead of `typecat check`
-   (the kernel tag's `typecat` does not know placement rules); against a kernel that does,
-   `typecat check` of the module against the kernel's types and the `dms` sources comes back;
-3. `cargo clippy -D warnings` and `cargo test --locked` for `tpl-logic` (with `TPL_CATALOG`), the
-   library and the three workers.
+1. `cargo fmt --check` in `ops/`, the library and the three workers;
+2. `typecat check` of the module against the kernel's types and the `dms` 0.5.1 package
+   (`module-deps`, checked by its SHA-256);
+3. `cargo clippy -D warnings` and the build of the component for `wasm32-wasip2`;
+4. `typecat` writes the catalog, then `cargo test --locked` for `tpl-logic` (with
+   `TPL_CATALOG`), and clippy and tests for the library and the three workers.
 
-The pre-build is not packed: the shared workflow packs only on a tag.
+On a tag `v<x.y.z>` (the version of the `ops` crates must be the same) the workflow packs the
+module, unsigned; the job `release` then signs the package with the organisation's key, attaches
+it to the tag's release and uploads it to the registry. The workers are not part of the module
+package.
 
 ## Tests beyond CI
 

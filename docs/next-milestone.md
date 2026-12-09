@@ -17,7 +17,7 @@ The kernel is moving to version 0.12. Two of its changes affect this module dire
 
 - **Rights without conditions.** Kernel 0.12 refuses module packages whose rights carry
   conditions (`when`). The module `tpl` 0.1.9 uses conditions (active templates, own jobs);
-  the pre-build 0.2.0 expresses the same with rooms.
+  `tpl` 0.2.0 expresses the same with rooms.
 - **Templates, runs and results become a base function.** The kernel's direction is that making
   texts and documents from data through templates belongs to every installation. The module that
   carries it becomes a **mandatory module** named `text`, which takes over `tpl`. The repository
@@ -61,7 +61,7 @@ Points marked **decided** are decisions of the product owner (records
 - *proposed* — **Documents are never overwritten.** Making a document again creates a new document that refers
   to the old one.
 - *proposed* — **Hooks.** Checks that in 0.1.9 are conditions or not done at all are meant to move into hooks of
-  the module. The pre-build 0.2.0 has the hook for deleting an open job; checking a template
+  the module. Version 0.2.0 has the hook for deleting an open job; checking a template
   when it becomes active is still planned.
 
 What stays: the threat model, the engines' sandboxes and the requirement of an isolating runner
