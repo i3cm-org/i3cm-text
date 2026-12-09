@@ -1,6 +1,6 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms"], version: "0.2.1", minKernel: "0.12.4" };
+export const module = { name: "tpl", requires: ["base", "dms"], version: "0.2.2", minKernel: "0.12.4" };
 
 /**
  * `tpl` holds templates in every status, their assets, `tpl:Settings` and the marks of

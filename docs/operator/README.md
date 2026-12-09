@@ -31,8 +31,8 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
    Version 0.2.x needs kernel 0.12.4 or later and the module `dms` 0.5.1 or later; the
-   release package on the tag `v0.2.1` is signed by the organisation's key (the tag `v0.2.0`
-   has no published package).
+   release package on the tag `v0.2.2` is signed by the organisation's key (the tags `v0.2.0`
+   and `v0.2.1` have no published package).
 2. **Install the module** with the kernel's `module install`.
 3. **Install the workers** with the kernel's `worker install` and restart the server; workers load
    at start. `GET /v1/workers` lists them; `templates` is previewable, the other two declare tools

@@ -1,11 +1,12 @@
 # Changelog of the module `tpl`
 
-## 0.2.1 (2026-12-09)
+## 0.2.2 (2026-12-09)
 
-- First published release of 0.2: the same code as 0.2.0, released with a signed module package
-  `tpl`. The tag `v0.2.0` has no package, because the release workflow did not yet allow this
-  repository to publish the module `tpl`. Operators install 0.2.1; everything said under 0.2.0
-  applies.
+- First published release of 0.2: the same module code as 0.2.0, released with a signed module
+  package `tpl`. Operators install 0.2.2; everything said under 0.2.0 applies.
+- The tags `v0.2.0` and `v0.2.1` have no package: the release workflow did not yet allow this
+  repository to publish the module `tpl`, and the checks of 0.2.1 failed on a test that compared
+  the module version with a fixed string. That test now compares it with the crate version.
 
 ## 0.2.0 (2026-12-09)
 

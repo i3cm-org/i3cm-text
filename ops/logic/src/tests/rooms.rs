@@ -1145,7 +1145,8 @@ fn v4_visibility_of_rooms() {
 fn the_catalog_has_no_conditions() {
     let cat = Catalog::load();
     assert_eq!(cat.module, "tpl");
-    assert_eq!(cat.version, "0.2.0");
+    // the module version in i3cm/module.ts and the crate version move together
+    assert_eq!(cat.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(cat.rooms, vec!["tpl", "tpl/active", "tpl/requests"]);
     // only the delete hook: no lifecycle hook holds a new version back
     assert_eq!(cat.hooks.len(), 1);
