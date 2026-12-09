@@ -99,6 +99,9 @@ pub struct World {
     cat: RefCell<Catalog>,
     st: RefCell<State>,
     depth: Cell<u32>,
+    /// The local references of the open module order: as in the kernel they hold across all
+    /// orders of one operation (a second create with the same one is `order.duplicate_ref`).
+    order_refs: RefCell<std::collections::BTreeSet<String>>,
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
     get_fails: RefCell<BTreeMap<String, String>>,
@@ -152,6 +155,7 @@ impl World {
             cat: RefCell::new(cat.clone()),
             st: RefCell::new(st),
             depth: Cell::new(0),
+            order_refs: RefCell::new(Default::default()),
             log: RefCell::new(vec![]),
             get_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
@@ -884,6 +888,10 @@ impl World {
     // ----- writing -----
 
     fn order(&self, who: &str, v: &Value) -> Result<Value, String> {
+        if self.depth.get() == 0 {
+            // an order outside an operation is a module order of its own
+            self.order_refs.borrow_mut().clear();
+        }
         let snap = self.st.borrow().clone();
         let r = self.apply(who, v);
         if r.is_err() {
@@ -935,6 +943,11 @@ impl World {
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let types = op["types"].as_object().cloned().unwrap_or_default();
                     let local = op["ref"].as_str().map(String::from);
+                    if let Some(l) = &local {
+                        if !self.order_refs.borrow_mut().insert(l.clone()) {
+                            return Err(kerr("order.duplicate_ref", "local reference used twice"));
+                        }
+                    }
                     let id = if let Some(attrs) = types.get(ROOM) {
                         if !self.grants(&st, who, "create", ROOM, &room) {
                             return Err(denied("create base:Room"));
@@ -1380,6 +1393,10 @@ impl World {
             .cloned()
             .unwrap_or_else(|| panic!("no operation {op} in the catalog"));
         self.depth.set(self.depth.get() + 1);
+        if self.depth.get() == 1 {
+            // a new module order: its local references start empty
+            self.order_refs.borrow_mut().clear();
+        }
         if self.depth.get() > 16 {
             self.depth.set(self.depth.get() - 1);
             return Err(kerr("module.depth", "hooks nested too deep"));

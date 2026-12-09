@@ -1,5 +1,12 @@
 # Changelog of the module `tpl`
 
+## 0.2.3 (2026-12-09)
+
+- **Fixed: `upgradeStock` failed with `order.duplicate_ref`** as soon as one call created the
+  request rooms of two or more accounts. The kernel keeps local references for the whole module
+  order, across its orders; every request room created now has a reference of its own. The test
+  host checks local references the same way.
+
 ## 0.2.2 (2026-12-09)
 
 - First published release of 0.2: the same module code as 0.2.0, released with a signed module

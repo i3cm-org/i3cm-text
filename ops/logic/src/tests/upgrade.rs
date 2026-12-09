@@ -401,6 +401,20 @@ fn limit_lowers_the_objects_per_call() {
 }
 
 #[test]
+fn one_call_creates_the_rooms_of_several_accounts() {
+    // local references hold for the whole module order: each new room needs its own
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for a in ["A1", "A2", "A3"] {
+        w.account(a);
+        old(w, JOB, "done", a);
+    }
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["jobs"]["moved"], 3);
+    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+}
+
+#[test]
 fn at_most_twenty_request_rooms_per_call() {
     let s = setup(&Catalog::load());
     let w = &s.w;

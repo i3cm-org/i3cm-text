@@ -92,10 +92,13 @@ pub(crate) fn request_room(
     if let Some(first) = find(system, requests, account)?.into_iter().next() {
         return Ok(first);
     }
+    // local references hold for the whole module order, across its orders: one per account, so
+    // an operation that creates the rooms of several accounts never uses a reference twice
+    let local = format!("rr-{account}");
     let result = system.order(&json!([
-        { "op": "create", "ref": "rr", "room": requests, "types": { ROOM: { "name": account } } }
+        { "op": "create", "ref": local, "room": requests, "types": { ROOM: { "name": account } } }
     ]))?;
-    let own = created(&result, "rr")?;
+    let own = created(&result, &local)?;
     // the room-tree lock has ordered concurrent creations: a room another transaction committed
     // in the meantime is visible now
     let others: Vec<String> = find(system, requests, account)?

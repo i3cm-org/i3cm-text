@@ -55,7 +55,7 @@ docs/
 
 ## State of this documentation
 
-The documentation describes what is built: the module `tpl` 0.2.2, built against the kernel
+The documentation describes what is built: the module `tpl` 0.2.3, built against the kernel
 tag `v0.12.4` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) (module interface
 `i3cm:module@0.11.0`). The next milestone, the
 mandatory module `text` for kernel 0.12, is specified but not built; it is described only in
