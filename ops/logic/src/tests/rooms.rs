@@ -581,11 +581,27 @@ fn the_catalog_has_no_conditions() {
     // the module version in i3cm/module.ts and the crate version move together
     assert_eq!(cat.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(cat.rooms, vec!["tpl", "tpl/active", "tpl/requests"]);
-    // only the freeze guard: no lifecycle hook holds a new version back
-    assert_eq!(cat.hooks.len(), 1);
-    assert_eq!(cat.hooks[0].on, "freeze");
-    assert_eq!(cat.hooks[0].phase, "before");
-    assert_eq!(cat.hooks[0].type_.as_deref(), Some(RENDERING));
+    // only the guards, all `before`: no lifecycle hook holds a new version back
+    let hooks: Vec<(&str, &str, &str)> = cat
+        .hooks
+        .iter()
+        .map(|h| {
+            assert_eq!(h.phase, "before");
+            (
+                h.type_.as_deref().unwrap_or(""),
+                h.on.as_str(),
+                h.op.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        hooks,
+        [
+            (RENDERING, "freeze", "guardFreeze"),
+            ("tpl:Attempt", "create", "guardMarker"),
+            ("tpl:Resolve", "create", "guardMarker"),
+        ]
+    );
     for p in cat.profiles.iter().filter(|p| p.name.starts_with("tpl:")) {
         for r in &p.rights {
             assert!(r.when.is_none(), "{} has a condition", p.name);

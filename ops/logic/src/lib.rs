@@ -27,7 +27,7 @@ pub mod view;
 use serde_json::{Value, json};
 
 pub use drone::{fail, render_input, store};
-pub use hooks::guard_freeze;
+pub use hooks::{guard_freeze, guard_marker};
 pub use manage::{discard, retry, run_state, state};
 pub use request::{request, start_run};
 pub use upgrade::upgrade_stock;
@@ -151,6 +151,8 @@ pub fn status_of(error_id: &str) -> u16 {
     match error_id {
         "tpl.rendering_closed"
         | "tpl.rendering_open"
+        | "tpl.rendering_pending"
+        | "tpl.marker_type"
         | "tpl.content_present"
         | "tpl.document_frozen"
         | "tpl.foreign_type"
@@ -204,7 +206,12 @@ pub(crate) fn required<'a>(params: &'a Value, name: &str, hint: &str) -> Result<
 }
 
 /// An optional list of ids: strings, trimmed, without duplicates, at most `max`.
-pub(crate) fn id_list(params: &Value, name: &str, max: usize) -> Result<Vec<String>, String> {
+pub(crate) fn id_list(
+    params: &Value,
+    name: &str,
+    max: usize,
+    hint: &str,
+) -> Result<Vec<String>, String> {
     let Some(v) = params.get(name).filter(|v| !v.is_null()) else {
         return Ok(vec![]);
     };
@@ -235,8 +242,8 @@ pub(crate) fn id_list(params: &Value, name: &str, max: usize) -> Result<Vec<Stri
     if out.len() > max {
         return Err(error(
             "tpl.too_many_objects",
-            "too many objects for one document",
-            json!({ "max": max, "hint": "use startRun for one document per object" }),
+            "too many ids for one call",
+            json!({ "param": name, "max": max, "hint": hint }),
         ));
     }
     Ok(out)

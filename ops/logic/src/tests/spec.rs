@@ -332,28 +332,53 @@ fn t10d(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
     let d = ask(&s, "N", &s.doc);
-    ok(w.order_as(
-        GUARD,
-        json!([{ "op": "attach", "id": d, "type": RESOLVE, "values": {} }]),
+    // nobody attaches a marker type, nor creates an object with one
+    w.account("E");
+    w.assign("E", "test:everything", None);
+    for who in [GUARD, "E"] {
+        for m in [RESOLVE, ATTEMPT] {
+            let e = err(w.order_as(
+                who,
+                json!([{ "op": "attach", "id": d, "type": m, "values": {} }]),
+            ));
+            assert_eq!(eid(&e), "tpl.marker_type", "{who} {m}");
+            assert_eq!(e["status"], 409);
+        }
+    }
+    let e = err(w.order_as(
+        "E",
+        json!([{ "op": "create", "ref": "x", "room": s.docs,
+            "types": { DOCUMENT: { "title": "x" }, RENDERING: { "state": "failed" }, RESOLVE: {} } }]),
     ));
+    assert_eq!(eid(&e), "tpl.marker_type");
+    assert_eq!(
+        eid(&err(w.call(
+            GUARD,
+            "guardMarker",
+            json!({ "type": RESOLVE })
+        ))),
+        "module.hook_only"
+    );
+    // the hook leaves `may` as it is: the drone and the steward still pass their checks
+    assert!(
+        w.handle(DRONE)
+            .may(&d, &format!("create@{ATTEMPT}"))
+            .unwrap()
+    );
+    // stock from before the hook: a marker attached all the same is taken off
+    w.attach_raw(&d, RESOLVE);
     ok(store(w, &d));
     assert!(!carries(w, &d, RESOLVE) && !carries(w, &d, RENDERING));
     // T33: an attached tpl:Attempt blocks the drone; discard ends it
     let d = ask(&s, "N", &s.doc);
-    ok(w.order_as(
-        GUARD,
-        json!([{ "op": "attach", "id": d, "type": ATTEMPT, "values": {} }]),
-    ));
+    w.attach_raw(&d, ATTEMPT);
     assert_eq!(eid(&err(input(w, DRONE, &d))), "tpl.not_a_renderer");
     let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
     assert_eq!(r["discarded"], json!([d]));
     assert!(w.obj(&d).is_none());
     // T17c: asked for again with another template by someone else, with a tpl:Attempt on it
     let d = failed(&s, "N", &s.doc);
-    ok(w.order_as(
-        GUARD,
-        json!([{ "op": "attach", "id": d, "type": ATTEMPT, "values": {} }]),
-    ));
+    w.attach_raw(&d, ATTEMPT);
     let t2 = w.object(
         &[(
             TEMPLATE,
@@ -541,14 +566,7 @@ fn t21(cat: &Catalog) {
     let own = ask(&s, "N", &s.doc);
     ok(w.call("N", "discard", json!({ "document": own })));
     assert!(w.obj(&own).is_none());
-    // with content from elsewhere
-    let c = ask(&s, "N", &s.doc);
-    w.set_content(&c, json!({ "mediaType": "text/plain" }));
-    let r = ok(w.call(STEWARD, "discard", json!({ "document": c })));
-    assert_eq!(
-        refused(&r),
-        vec![(c.clone(), "tpl.content_present".to_string())]
-    );
+    // with content from elsewhere: see t34
     // T22a: a type of another module on one of them
     let tagged = ask(&s, "N", &s.doc);
     let plain = ask(&s, "N", &s.doc);
@@ -790,6 +808,133 @@ fn t28(cat: &Catalog) {
     assert!(failed_list("N").is_empty());
 }
 
+/// T34: a file someone else put into a waiting document ends its rendering; the module takes off
+/// only its own parts and leaves the document.
+fn t34(cat: &Catalog) {
+    let s = world(cat);
+    let w = &s.w;
+    // the drone fails for good: no task nobody could complete
+    let d = ask(&s, "N", &s.doc);
+    w.set_content(
+        &d,
+        json!({ "mediaType": "text/plain", "filename": "x.txt" }),
+    );
+    assert_eq!(eid(&err(store(w, &d))), "tpl.content_present");
+    let r = ok(fail(w, &d, "failed"));
+    assert_eq!(r["state"], "failed");
+    assert!(!carries(w, &d, TASK));
+    // retry is refused; discard takes off the rendering and leaves the document with its file
+    let r = ok(w.call(STEWARD, "retry", json!({ "document": d })));
+    assert_eq!(
+        refused(&r),
+        vec![(d.clone(), "tpl.content_present".to_string())]
+    );
+    let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
+    assert_eq!(r["discarded"], json!([]));
+    assert_eq!(r["released"], json!([d]));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.types, vec![DOCUMENT.to_string()]);
+    assert_eq!(o.content["filename"], "x.txt");
+    assert!(o.texts.is_empty());
+    assert!(o.ends("template").is_empty() && o.ends("requestedBy").is_empty());
+    assert_eq!(
+        o.ends("concerns"),
+        vec![s.doc.clone()],
+        "the document's own links stay"
+    );
+    // a failed one with its task, filled afterwards, by whoever asked for it: the task goes too
+    let d = failed(&s, "N", &s.doc);
+    w.attach_raw(&d, RESOLVE);
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    let r = ok(w.call("N", "discard", json!({ "document": d })));
+    assert_eq!(r["released"], json!([d]));
+    assert_eq!(w.obj(&d).unwrap().types, vec![DOCUMENT.to_string()]);
+    // a task of someone else stays
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        "W",
+        json!([{ "op": "attach", "id": d, "type": TASK, "values": { "subject": "check", "status": "open", "role": "dms:archivist" } }]),
+    ));
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    ok(w.call(STEWARD, "discard", json!({ "document": d })));
+    let o = w.obj(&d).unwrap();
+    assert!(o.carries(TASK) && !o.carries(RENDERING));
+}
+
+/// T35: the module's task where a person linked it with other tasks; the subject of a task that
+/// stays follows the new failure.
+fn t35(cat: &Catalog) {
+    let s = world(cat);
+    let w = &s.w;
+    let task = |subject: &str| {
+        w.object(
+            &[(
+                TASK,
+                json!({ "subject": subject, "status": "open", "role": "dms:archivist" }),
+            )],
+            &[&s.docs],
+        )
+    };
+    // links held at the module's task: a whole, a series, the current one of a series
+    let d = failed(&s, "N", &s.doc);
+    let (whole, series) = (task("whole"), task("series"));
+    w.link(&d, "tasks:Task.parent", &whole);
+    w.link(&d, "tasks:Task.series", &series);
+    w.link(&d, "tasks:Task.current", &series);
+    w.link(&d, "tasks:Task.editor", "W");
+    ok(w.call(STEWARD, "retry", json!({ "document": d })));
+    let o = w.obj(&d).unwrap();
+    assert!(!o.carries(TASK));
+    assert!(
+        !o.refs
+            .iter()
+            .any(|(k, v)| k.starts_with("tasks:") && !v.is_empty())
+    );
+    // links held at other tasks (a sub-task of it): taking it off would break them, so it is
+    // closed and stays
+    let d = failed(&s, "N", &s.doc);
+    let sub = task("sub");
+    w.link(&sub, "tasks:Task.parent", &d);
+    let v = w.handle(GUARD).get(&d).unwrap();
+    assert_eq!(crate::view::refs(&v, "subtasks"), vec![sub.clone()]);
+    ok(w.call(STEWARD, "retry", json!({ "document": d })));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[TASK]["status"], "done");
+    assert_eq!(o.parts[RENDERING]["state"], "open");
+    // failing again opens it with the new subject
+    w.set_attr(&s.t, TEMPLATE, "name", json!("Letter B"));
+    ok(fail(w, &d, "failed"));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[TASK]["status"], "open");
+    assert_eq!(
+        o.parts[TASK]["subject"],
+        "Letter B: template.compile_failed"
+    );
+    assert_eq!(o.parts[TASK]["role"], "tpl:steward");
+    // asked for again and failing at a limit: the task stays and names the new error
+    let big = w.object(
+        &[(
+            DOCUMENT,
+            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
+        )],
+        &[&s.docs],
+    );
+    let r = ok(w.call(
+        "N",
+        "request",
+        json!({ "template": s.t, "document": d, "object": big }),
+    ));
+    assert_eq!(r["state"], "failed");
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[TASK]["subject"], "Letter B: tpl.data_too_large");
+    // an id the kernel cannot read is refused like an unknown one
+    let r = ok(w.call(STEWARD, "retry", json!({ "document": "not an id" })));
+    assert_eq!(
+        refused(&r),
+        vec![("not an id".to_string(), "tpl.not_found".to_string())]
+    );
+}
+
 /// T31: the fallback title.
 fn t31(cat: &Catalog) {
     let s = world(cat);
@@ -810,7 +955,7 @@ fn t32(cat: &Catalog) {
     w.assign("E", "test:everything", None);
     for who in ["E", GUARD] {
         let e = err(w.order_as(who, json!([{ "op": "freeze", "id": d }])));
-        assert_eq!(eid(&e), "tpl.rendering_open", "{who}");
+        assert_eq!(eid(&e), "tpl.rendering_pending", "{who}");
         assert_eq!(e["status"], 409);
     }
     assert!(!w.obj(&d).unwrap().frozen);
@@ -879,6 +1024,8 @@ fn cases() -> Vec<Case> {
         ("T25", t25),
         ("T28", t28),
         ("T32", t32),
+        ("T34", t34),
+        ("T35", t35),
         ("activation", activation),
         ("R01", super::rooms::r01),
         ("R02", super::rooms::r02),
@@ -963,6 +1110,16 @@ fn t28_t29_what_the_profiles_read() {
 fn t31_the_fallback_title() {
     t31(&Catalog::load());
 }
+#[test]
+fn t34_a_file_from_elsewhere_ends_the_rendering() {
+    t34(&Catalog::load());
+}
+
+#[test]
+fn t35_task_links_and_subjects() {
+    t35(&Catalog::load());
+}
+
 #[test]
 fn t32_frozen_documents_and_the_freeze_guard() {
     t32(&Catalog::load());

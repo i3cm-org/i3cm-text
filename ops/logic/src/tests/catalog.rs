@@ -62,6 +62,8 @@ pub struct Catalog {
     pub types: Vec<TypeDef>,
     /// (reference name, holder type, holder end)
     pub references: Vec<(String, String, String)>,
+    /// (reference name, target type, target end): the end a link shows at its target
+    pub targets: Vec<(String, String, String)>,
     /// (text type, owner type)
     pub text_types: Vec<(String, String)>,
 }
@@ -204,6 +206,18 @@ impl Catalog {
                     )
                 })
                 .collect(),
+            targets: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    (
+                        s(r, "name"),
+                        s(&r["target"], "type"),
+                        s(&r["target"], "end"),
+                    )
+                })
+                .collect(),
             text_types: v["textTypes"]
                 .as_array()
                 .into_iter()
@@ -244,6 +258,14 @@ impl Catalog {
         self.references
             .iter()
             .any(|(_, h, e)| e == end && chain.contains(h))
+    }
+
+    /// The target type and end of a reference by name.
+    pub fn target(&self, reference: &str) -> Option<(String, String)> {
+        self.targets
+            .iter()
+            .find(|(n, _, _)| n == reference)
+            .map(|(_, t, e)| (t.clone(), e.clone()))
     }
 
     pub fn text_owner(&self, text_type: &str) -> Option<String> {

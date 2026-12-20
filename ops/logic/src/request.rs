@@ -28,11 +28,11 @@ use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
 use crate::parts::{
-    detach_markers, detach_task, end_text, error_text, failure_subject, steward_task, task_values,
-    unlink_all,
+    detach_markers, end_text, error_text, failure_subject, failure_task, release_task,
+    steward_task, task_values, unlink_all,
 };
 use crate::rooms::{prepare, reserved};
-use crate::view::{attr, carries, frozen, has_content, part, refs, rooms, version};
+use crate::view::{attr, frozen, has_content, part, refs, rooms, version};
 use crate::{
     CONFIG, DOCUMENT, Host, LINK_CONCERNS, LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE,
     LINK_RUN_DOCUMENTS, LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, MAX_TITLE, RENDERING,
@@ -513,7 +513,12 @@ fn objects(
     template: &TemplateInfo,
     params: &Value,
 ) -> Result<Vec<String>, String> {
-    let mut ids = id_list(params, "objects", MAX_OBJECTS)?;
+    let mut ids = id_list(
+        params,
+        "objects",
+        MAX_OBJECTS,
+        "use startRun for one document per object",
+    )?;
     if let Some(one) = opt_str(params, "object")?
         && !ids.iter().any(|i| i == one)
     {
@@ -598,12 +603,19 @@ fn request_again(
     // able to file documents where it lies and to write this one.
     let mut may_file = false;
     for r in rooms(&view) {
-        if caller.may(&r, &format!("create@{DOCUMENT}"))? {
+        if caller
+            .may(&r, &format!("create@{DOCUMENT}"))
+            .unwrap_or(false)
+        {
             may_file = true;
             break;
         }
     }
-    if !may_file || !caller.may(id, &format!("write@{DOCUMENT}"))? {
+    if !may_file
+        || !caller
+            .may(id, &format!("write@{DOCUMENT}"))
+            .unwrap_or(false)
+    {
         return Err(error(
             "tpl.no_target_rights",
             "you may not write this document or file documents where it lies",
@@ -680,11 +692,14 @@ fn request_again(
     }
     ops.extend(detach_markers(&view, id));
     match &prepared {
-        Prepared::Open { .. } if steward_task(&view) => ops.extend(detach_task(&view, id)),
-        Prepared::Failed { error_id, .. } if !carries(&view, TASK) => ops.push(json!({
-            "op": "attach", "id": id, "type": TASK,
-            "values": task_values(&failure_subject(&template.name, error_id), ROLE_STEWARD) })),
-        _ => {}
+        Prepared::Open { .. } if steward_task(&view) => ops.extend(release_task(&view, id)),
+        Prepared::Open { .. } => {}
+        // failed again at a limit: the task says the new template and error
+        Prepared::Failed { error_id, .. } => ops.extend(failure_task(
+            &view,
+            id,
+            &failure_subject(&template.name, error_id),
+        )),
     }
     system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
     Ok(answer(id, &prepared))

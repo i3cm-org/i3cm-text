@@ -40,7 +40,8 @@ impl tpl_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
-        // no fallback room: the module asks `create@…` only on rooms
+        // no fallback room: the module asks `create@…` on rooms, and on documents only for the
+        // marker types, which need a host (`@requires`) and so never a room
         self.0.may(id, art, None)
     }
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
@@ -129,6 +130,7 @@ impl Guest for Tpl {
             }
             // a `before` hook runs in the identity of the order that runs it, read-only
             "guardFreeze" => tpl_logic::guard_freeze(&params),
+            "guardMarker" => tpl_logic::guard_marker(&params),
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",

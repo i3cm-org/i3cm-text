@@ -377,6 +377,15 @@ impl World {
         self.st.borrow_mut().objects.get_mut(id).unwrap().content = content;
     }
 
+    /// Attaches a type without hooks or rights: stock from before a hook existed.
+    pub fn attach_raw(&self, id: &str, type_: &str) {
+        let mut st = self.st.borrow_mut();
+        let o = st.objects.get_mut(id).unwrap();
+        o.types.push(type_.into());
+        o.parts.insert(type_.into(), Default::default());
+        o.version += 1;
+    }
+
     pub fn set_attr(&self, id: &str, type_: &str, name: &str, value: Value) {
         let mut st = self.st.borrow_mut();
         let o = st.objects.get_mut(id).unwrap();
@@ -758,6 +767,24 @@ impl World {
                 }
             }
         }
+        // links held at other objects show at their target end (links of the builders under a
+        // bare end show only where they are held)
+        for (from, other) in &st.objects {
+            for (key, ids) in &other.refs {
+                if !ids.contains(&id.to_string()) {
+                    continue;
+                }
+                let Some((t, end)) = self.cat.borrow().target(key) else {
+                    continue;
+                };
+                if (t == "*" || self.carries_chain(o, &t)) && self.target_readable(&st, who, from) {
+                    let list = refs.entry(end).or_default();
+                    if !list.contains(from) {
+                        list.push(from.clone());
+                    }
+                }
+            }
+        }
         refs.retain(|_, v| !v.is_empty());
         // as the kernel, at most 100 ids per end; longer ends are named in referencesTruncated
         let mut truncated = vec![];
@@ -1028,6 +1055,13 @@ impl World {
             let kind = op["op"].as_str().unwrap_or("");
             match kind {
                 "create" => {
+                    let names: Vec<String> = op["types"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(t, _)| t.clone())
+                        .collect();
+                    self.create_hooks(who, &names, None, op)?;
                     let mut st = self.st.borrow_mut();
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let types = op["types"].as_object().cloned().unwrap_or_default();
@@ -1352,8 +1386,13 @@ impl World {
                     touched.insert(id);
                 }
                 "update" | "attach" | "detach" => {
-                    let mut st = self.st.borrow_mut();
                     let id = res(&locals, &op["id"]);
+                    if kind == "attach" {
+                        // attaching runs the `create` hooks of the type named
+                        let t = op["type"].as_str().unwrap_or("").to_string();
+                        self.create_hooks(who, &[t], Some(&id), op)?;
+                    }
+                    let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
                     if !self.readable(&st, who, o) {
                         return Err(not_found(&id));
@@ -1653,10 +1692,21 @@ impl World {
             let Some(o) = st.objects.get(id) else {
                 continue;
             };
+            // links held at the object, and links of other objects whose target is the type
+            let held_elsewhere = || {
+                st.objects.values().any(|x| {
+                    x.refs.iter().any(|(k, v)| {
+                        v.contains(id)
+                            && self.cat.borrow().target(k).is_some_and(|(tt, _)| tt == *t)
+                    })
+                })
+            };
             if !o.carries(t)
-                && o.refs
+                && (o
+                    .refs
                     .iter()
                     .any(|(k, v)| type_of_key(k) == Some(t.as_str()) && !v.is_empty())
+                    || held_elsewhere())
             {
                 return Err(violated("reference.type_lost", id, t));
             }
@@ -1767,6 +1817,32 @@ impl World {
         r
     }
 
+    /// The `before` hooks on `create` of the types named in a create or an attach, in the order's
+    /// identity (types implied along with them run none).
+    fn create_hooks(
+        &self,
+        who: &str,
+        types: &[String],
+        id: Option<&str>,
+        op: &Value,
+    ) -> Result<(), String> {
+        let hooks: Vec<_> = self
+            .cat
+            .borrow()
+            .hooks
+            .iter()
+            .filter(|h| h.on == "create" && h.phase == "before")
+            .filter(|h| h.type_.as_ref().is_some_and(|t| types.contains(t)))
+            .cloned()
+            .collect();
+        for h in hooks {
+            let params = json!({ "phase": "before", "on": "create",
+                "type": h.type_, "id": id, "op": op });
+            self.run_op(who, &h.op, &params)?;
+        }
+        Ok(())
+    }
+
     fn run_op(&self, who: &str, op: &str, params: &Value) -> Result<Value, String> {
         let def = self
             .cat
@@ -1808,6 +1884,7 @@ impl World {
             "discard" => crate::discard(&caller, &system(), params),
             "upgradeStock" => crate::upgrade_stock(&caller, &system(), params),
             "guardFreeze" => crate::guard_freeze(params),
+            "guardMarker" => crate::guard_marker(params),
             other => panic!("the test host cannot run {other}"),
         };
         self.depth.set(self.depth.get() - 1);
@@ -1932,6 +2009,10 @@ impl Host for Handle<'_> {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.w.note(&self.who, "may", &format!("{id} {art}"));
+        // as the kernel: an id it cannot read as one is an error, not `false`
+        if id.contains(char::is_whitespace) {
+            return Err(kerr("request.bad_id", "not an object id"));
+        }
         Ok(self.w.may(&self.who, id, art))
     }
     fn clock_ms(&self) -> u64 {

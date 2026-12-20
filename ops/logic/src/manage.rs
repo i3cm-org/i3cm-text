@@ -6,8 +6,9 @@
 //!   for whoever reads the run, counted over at most 500 documents per call;
 //! * `retry {document? | documents?} -> {retried, refused}`: a failed document again with its data
 //!   and the template as it is now, for the role `tpl:steward`;
-//! * `discard {document? | documents?} -> {discarded, refused}`: deletes documents still waiting
-//!   or failed, for the role `tpl:steward` or whoever asked for them.
+//! * `discard {document? | documents?} -> {discarded, released, refused}`: deletes documents
+//!   still waiting or failed, for the role `tpl:steward` or whoever asked for them; a document
+//!   someone put a file into stays, without the module's parts (`released`).
 //!
 //! The carrier reads; the callers often read only one part of the document. `retry` and
 //! `discard` check every document first and write after that: the kernel has no savepoints, so
@@ -15,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{detach_markers, detach_task, end_text, steward_task};
+use crate::parts::{detach_markers, detach_rendering, end_text, release_task, steward_task};
 use crate::request::usable_template;
 use crate::view::{attr, attr_i64, carries, frozen, has_content, has_text, part, refs, version};
 use crate::{
@@ -37,7 +38,7 @@ fn no_document(id: &str) -> String {
 pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "document", "give the id of the document")?;
     // reading the object is not enough: whoever reads only a task on it learns nothing here
-    if !caller.may(id, &format!("read@{DOCUMENT}"))? {
+    if !caller.may(id, &format!("read@{DOCUMENT}")).unwrap_or(false) {
         return Err(no_document(id));
     }
     let view = system.get(id).map_err(|_| no_document(id))?;
@@ -67,7 +68,12 @@ pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
 
 /// The documents of `retry` and `discard`: `document` and `documents`, at most 50.
 fn documents(params: &Value) -> Result<Vec<String>, String> {
-    let mut ids = id_list(params, "documents", MAX_OBJECTS)?;
+    let mut ids = id_list(
+        params,
+        "documents",
+        MAX_OBJECTS,
+        "give at most 50 documents per call",
+    )?;
     if let Some(one) = opt_str(params, "document")?
         && !ids.iter().any(|i| i == one)
     {
@@ -91,31 +97,34 @@ fn documents(params: &Value) -> Result<Vec<String>, String> {
 }
 
 /// The checks `retry` and `discard` share. `Ok(view)`: the carrier's view; `Err(error id)`:
-/// refused.
+/// refused. An error of `may` (an id the kernel cannot read as one) counts as no right.
 fn common(
     caller: &dyn Host,
     system: &dyn Host,
     id: &str,
-    requester_may: bool,
+    discarding: bool,
 ) -> Result<Result<Value, &'static str>, String> {
-    // false as soon as the document carries no `tpl:Rendering`, or a `tpl:Resolve` already
-    let steward = caller.may(id, &format!("create@{RESOLVE}"))?;
+    // false as soon as the document carries no `tpl:Rendering`
+    let steward = caller
+        .may(id, &format!("create@{RESOLVE}"))
+        .unwrap_or(false);
     let view = match system.get(id) {
         Ok(v) => v,
         Err(_) => return Ok(Err("tpl.not_found")),
     };
     let rendering = part(&view, RENDERING).is_some();
-    let requester = requester_may
+    let requester = discarding
         && rendering
         && refs(&view, "requestedBy").first() == Some(&caller.me())
-        && caller.may(id, &format!("read@{DOCUMENT}"))?;
+        && caller.may(id, &format!("read@{DOCUMENT}")).unwrap_or(false);
     if !rendering || !(steward || requester) {
         return Ok(Err("tpl.not_found"));
     }
     if frozen(&view) {
         return Ok(Err("tpl.document_frozen"));
     }
-    if has_content(&view) {
+    // a file someone put in ends the rendering: `discard` takes the module's parts off
+    if has_content(&view) && !discarding {
         return Ok(Err("tpl.content_present"));
     }
     Ok(Ok(view))
@@ -159,7 +168,7 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         ops.extend(end_text(&view, id, TEXT_ERROR));
         ops.extend(detach_markers(&view, id));
         if steward_task(&view) {
-            ops.extend(detach_task(&view, id));
+            ops.extend(release_task(&view, id));
         }
         orders.push((id.clone(), ops, version(&view)));
     }
@@ -175,6 +184,7 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let ids = documents(params)?;
     let mut refused = vec![];
     let mut doomed = vec![];
+    let mut kept = vec![];
     for id in &ids {
         let view = match common(caller, system, id, true)? {
             Ok(v) => v,
@@ -183,8 +193,18 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
                 continue;
             }
         };
+        // Someone put a file into it: the document is theirs now. The module takes off only its
+        // own parts (`tpl:Rendering` with its texts, links and markers, and its own task).
+        if has_content(&view) {
+            let mut ops = detach_rendering(&view, id);
+            if steward_task(&view) {
+                ops.extend(release_task(&view, id));
+            }
+            kept.push((id.clone(), ops, version(&view)));
+            continue;
+        }
         // the carrier deletes only what it may delete with all its types
-        if !system.may(id, "delete")? {
+        if !system.may(id, "delete").unwrap_or(false) {
             refused.push(json!({ "document": id, "errorId": "tpl.foreign_type" }));
             continue;
         }
@@ -197,7 +217,12 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         )?;
         discarded.push(id);
     }
-    Ok(json!({ "discarded": discarded, "refused": refused }))
+    let mut released = vec![];
+    for (id, ops, v) in kept {
+        system.order(&json!({ "ops": ops, "expectVersions": { id.as_str(): v } }))?;
+        released.push(id);
+    }
+    Ok(json!({ "discarded": discarded, "released": released, "refused": refused }))
 }
 
 pub fn run_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {

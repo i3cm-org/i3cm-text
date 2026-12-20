@@ -16,12 +16,12 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{detach_rendering, failure_subject, task_values};
+use crate::parts::{detach_rendering, failure_subject, failure_task};
 use crate::request::{content_present, document_frozen};
-use crate::view::{attr, attr_i64, carries, frozen, has_content, part, refs, truncated, version};
+use crate::view::{attr, attr_i64, frozen, has_content, part, refs, truncated, version};
 use crate::{
-    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, LINK_GENERATED_TEMPLATE, RENDERING, ROLE_STEWARD,
-    TASK, TEMPLATE, TEXT_DATA, TEXT_ERROR, WORKER, bad_param, error, opt_str, required,
+    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, LINK_GENERATED_TEMPLATE, RENDERING, TEMPLATE,
+    TEXT_DATA, TEXT_ERROR, WORKER, bad_param, error, opt_str, required,
 };
 
 /// Attempts after which a `retry` counts as failed.
@@ -314,17 +314,18 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         json!({ "op": "update", "id": id, "types": { RENDERING: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
         json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": crate::parts::error_text(error_id, description, hint) }),
     ];
-    // A final failure is a task for the role `tpl:steward`, unless the document carries a task
-    // already (someone else's: it stays as it is). The data stay, so that `retry` can repeat.
-    if final_ && !carries(&doc, TASK) {
+    // A final failure is a task for the role `tpl:steward` (a task of someone else stays as it
+    // is). Not when someone put a file into the document: that ended its rendering, nothing is
+    // left to do but `discard`, which takes off the module's parts. The data stay, so that
+    // `retry` can repeat.
+    if final_ && !has_content(&doc) {
         let name = refs(&doc, "template")
             .into_iter()
             .next()
             .and_then(|t| system.get(&t).ok())
             .and_then(|t| attr(&t, TEMPLATE, "name").map(String::from))
             .unwrap_or_default();
-        ops.push(json!({ "op": "attach", "id": id, "type": TASK,
-            "values": task_values(&failure_subject(&name, error_id), ROLE_STEWARD) }));
+        ops.extend(failure_task(&doc, id, &failure_subject(&name, error_id)));
     }
     system.order(&json!({ "ops": ops, "expectVersions": { id: version(&doc) } }))?;
     Ok(json!({ "document": id, "state": new_state, "attempts": attempts }))

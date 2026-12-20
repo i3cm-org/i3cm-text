@@ -121,7 +121,9 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  * - `upgradeStock {next?, limit?, retryFailed?}` brings the stock of earlier versions over, one
  *   budgeted part per call; call it again with `next` while the answer says `more`.
  * Hook only:
- * - `guardFreeze` refuses to freeze a document while it carries `tpl:Rendering`.
+ * - `guardFreeze` refuses to freeze a document while it carries `tpl:Rendering`;
+ * - `guardMarker` refuses to create or attach `tpl:Attempt` or `tpl:Resolve`, which only mark a
+ *   right that `may` asks for.
  */
 export const operations: OperationDef[] = [
   { name: "request", impersonates: ["system"] },
@@ -135,12 +137,15 @@ export const operations: OperationDef[] = [
   { name: "discard", impersonates: ["system"] },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "guardFreeze", hookOnly: true },
+  { name: "guardMarker", hookOnly: true },
 ];
 
 /** No lifecycle hook: nothing holds a new version back in a tenant; the stock moves through
  *  `upgradeStock`. A document waiting for its rendering is not frozen. */
 export const hooks: HookDef[] = [
   { type: "tpl:Rendering", on: "freeze", phase: "before", op: "guardFreeze" },
+  { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },
+  { type: "tpl:Resolve", on: "create", phase: "before", op: "guardMarker" },
 ];
 
 export const filters: Record<string, FilterDef> = {
