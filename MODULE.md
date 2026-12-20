@@ -898,9 +898,10 @@ a template the component `<tpl-template-files>` works with its files:
   in the form). A ticket an order did not use is released.
 - **Sample data and description:** replace `sample.json` (checked as JSON first) and
   `description.md` with `PUT /v1/aspects/tpl:templates/file`.
-- **Assets:** add a file into the folder `assets` (`POST /v1/aspects/tpl:templates/drop`). A file
-  whose name the folder holds already is not sent, as `request` refuses a template with two
-  assets of one name; assets are replaced, deleted and renamed through the API.
+- **Assets:** add a file into the folder `assets` (`POST /v1/aspects/tpl:templates/drop`). The page
+  first reads the `name` of the template's assets and does not send a file whose name is taken
+  (compared exactly, case matters) or is `template`: the same rule by which `request` refuses a
+  template. Assets are replaced, deleted and renamed through the API.
 - A file that is there already is replaced only after a question.
 
 **Handle failed documents** lists the failed documents the caller reads, through the named

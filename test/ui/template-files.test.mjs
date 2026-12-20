@@ -11,7 +11,7 @@ const enc = encodeURIComponent;
 
 /** A template with a file (or without), its node files and the answers of the writes. */
 function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst" }, files = ["invoice.typ", "sample.json"], order, put, assets = [] } = {}) {
-  const folder = `/v1/aspects/tpl%3Atemplates/children?node=${enc(`f:${ID}:assets`)}&limit=500`;
+  // assets: [{id, name}], read as request reads them (reference end assets, then tpl:Asset.name)
   return fakeApi((req) => {
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/node?node=${enc(NODE)}`) return { body: { node: { node: NODE }, files } };
     if (req.method === "GET" && req.path === `/v1/objects/${ID}`) return { body: { id: ID, _version: 7, content, parts: [{ type: "tpl:Template", attributes: { engine: "typst" } }] } };
@@ -21,14 +21,16 @@ function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst"
     if (req.method === "POST" && req.path === "/v1/tickets/release") return { body: { released: true } };
     if (req.method === "PUT" && req.path.startsWith("/v1/aspects/tpl%3Atemplates/file?")) return put ? put(req) : { body: {} };
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}`) return { body: [{ node: "c1", file: true, name: "invoice.typ" }, { node: `f:${ID}:assets`, file: false, name: "Files" }] };
-    if (req.method === "GET" && req.path === folder) return { body: assets };
-    if (req.method === "GET" && req.path.startsWith(`${folder}&after=`)) return { body: [] };
+    if (req.method === "POST" && req.path === "/v1/objects/batch") {
+      if (req.body.references) return { body: { objects: req.body.ids.includes(ID) ? [{ id: ID, references: { assets: assets.map((a) => a.id) } }] : [], missing: [] } };
+      return { body: { objects: assets.filter((a) => req.body.ids.includes(a.id)).map((a) => ({ id: a.id, parts: [{ type: "tpl:Asset", attributes: { name: a.name } }] })), missing: [] } };
+    }
     if (req.method === "POST" && req.path.startsWith("/v1/aspects/tpl%3Atemplates/drop?")) return { body: {} };
     return undefined;
   });
 }
 
-const writes = (api) => api.calls.filter((c) => c.method !== "GET");
+const writes = (api) => api.calls.filter((c) => c.method !== "GET" && c.path !== "/v1/objects/batch");
 const input = (e, kind) => byTag(e, "input").find((i) => i.getAttribute("data-kind") === kind);
 const pick = (e, kind, f) => fire(input(e, kind), "change", { files: [f] });
 
@@ -107,17 +109,23 @@ test("an asset is dropped into the folder found in children", async () => {
   assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=logo.png`]);
 });
 
-test("an asset whose name is in the folder already is not sent", async () => {
-  const api = server({ assets: [{ node: "o:a1", id: uid(41), file: false, name: "seal.png" }, { node: "o:a2", id: uid(42), file: false, name: "logo.png" }] });
+test("asset names follow the rule of request: exact, case matters, never template", async () => {
+  const api = server({ assets: [{ id: uid(41), name: "seal.png" }, { id: uid(42), name: "logo.png" }] });
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "asset", file("logo.png"));
   assert.equal(writes(api).length, 0);
   assert.match(textOf(e), /already a file logo\.png in the folder; replace or delete it through the API/);
-  await pick(e, "asset", file("stamp.png"));
-  assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=stamp.png`]);
+  const batch = api.calls.filter((c) => c.path === "/v1/objects/batch");
+  assert.deepEqual(batch.map((c) => c.body), [{ ids: [ID], references: true }, { ids: [uid(41), uid(42)] }]);
+  await pick(e, "asset", file("template"));
+  assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /may not be called template/);
+  // request compares names exactly: another case is another name
+  await pick(e, "asset", file("Logo.png"));
+  assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=Logo.png`]);
 });
 
-test("the engine hint comes from the loaded file; Saved. outlasts the frame's rebuild", async () => {
+test("the engine hint comes from the loaded file; Saved. shows once after the frame's rebuild", async () => {
   const api = server({ content: { filename: "letter.docx", mediaType: "x" }, files: [] });
   const e = await mount("tpl-template-files", { api, context: ctx() });
   assert.match(textOf(e), /for the engine docx, the template says typst/, "without any pick");
@@ -126,6 +134,8 @@ test("the engine hint comes from the loaded file; Saved. outlasts the frame's re
   const again = await mount("tpl-template-files", { api, context: ctx() });
   assert.match(textOf(again), /Saved\./);
   assert.match(textOf(again), /for the engine docx/);
+  const later = await mount("tpl-template-files", { api, context: ctx() });
+  assert.doesNotMatch(textOf(later), /Saved\./, "only the first element after the rebuild shows it");
   await pick(again, "template", file("scan.pdf"));
   assert.doesNotMatch(textOf(again), /Saved\./, "a new pick ends the message");
   const fits = await mount("tpl-template-files", { api: server(), context: ctx() });

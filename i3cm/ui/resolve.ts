@@ -1,5 +1,5 @@
 import { I3cmElement, el } from "@i3cm/ui";
-import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question } from "./common.ts";
+import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question, redraw } from "./common.ts";
 
 /**
  * `<tpl-resolve>`: ends one failed or waiting document. "Retry" only for `failed`, "Discard"
@@ -10,6 +10,8 @@ import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question } 
 export class ResolveElement extends I3cmElement {
   busy = false;
   asking = false;
+  /** Where the focus goes with the next redraw: "No" of a question just opened, or its trigger. */
+  focusNext: string | null = null;
   result: HTMLElement | null = null;
 
   /** The document and its state. */
@@ -54,11 +56,13 @@ export class ResolveElement extends I3cmElement {
       ? el("button", { type: "button", class: "tpl-retry", "data-focus": `retry:${id}`, disabled: this.busy, onclick: () => void this.run("retry") }, this.t("tpl-ui-retry"))
       : null;
     const discard = el("button", { type: "button", class: "tpl-discard", "data-focus": `discard:${id}`, disabled: this.busy,
-      onclick: () => { if (!this.busy) { this.asking = true; this.draw(); } } }, this.t("tpl-ui-discard"));
+      onclick: () => { if (!this.busy) { this.asking = true; this.focusNext = `ask:${id}:no`; this.draw(); } } }, this.t("tpl-ui-discard"));
     const ask = this.asking
-      ? question(this.t, this.t("tpl-ui-discard-question", { count: 1 }), () => void this.run("discard"), () => { this.asking = false; this.draw(); })
+      ? question(this.t, this.t("tpl-ui-discard-question", { count: 1 }),
+        () => { this.focusNext = `discard:${id}`; void this.run("discard"); },
+        () => { this.asking = false; this.focusNext = `discard:${id}`; this.draw(); }, `ask:${id}`)
       : null;
     const busy = this.busy ? el("p", { class: "tpl-status", "aria-busy": "true" }, this.t("tpl-ui-sending")) : null;
-    this.replaceChildren(el("div", { class: "tpl-resolve" }, retry, discard, ask, busy, this.result));
+    if (redraw(this, [el("div", { class: "tpl-resolve" }, retry, discard, ask, busy, this.result)], this.focusNext) || !this.busy) this.focusNext = null;
   }
 }

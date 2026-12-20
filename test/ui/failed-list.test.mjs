@@ -121,8 +121,10 @@ test("discard asks first; No sends nothing; released is shown on its own", async
   await selectAll(e);
   await click(byClass(e, "tpl-discard-selected")[0]);
   assert.match(textOf(e), /Delete 3 document\(s\)\?/);
+  assert.equal(document.activeElement, byClass(e, "tpl-no")[0], "the question takes the focus on No");
   await click(byClass(e, "tpl-no")[0]);
   assert.equal(opCalls(api).length, 0);
+  assert.equal(document.activeElement, byClass(e, "tpl-discard-selected")[0], "closed: back on its button");
   await click(byClass(e, "tpl-discard-selected")[0]);
   await click(byClass(e, "tpl-yes")[0]);
   assert.deepEqual(opCalls(api).map((c) => c.path), ["/v1/modules/tpl/ops/discard"]);
