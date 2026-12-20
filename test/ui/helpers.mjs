@@ -1,6 +1,6 @@
 // Shared setup of the component tests: the frame's minimal DOM (ui/lib/testing.js of the frame
 // named by I3CM_FRAME_UI), a fake api that records every call, the module's English texts, and
-// what that DOM lacks for this module (events with a target, the text of a subtree).
+// what that DOM lacks for this module (events with a target, the text of a subtree, focus).
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -12,8 +12,14 @@ if (!ui) throw new Error("set I3CM_FRAME_UI to the frame's ui/ directory (the ke
 const { installDom, settle } = await import(pathToFileURL(path.join(ui, "lib", "testing.js")).href);
 installDom();
 globalThis.location ??= { hash: "" };
+// focus: the element that called focus() is the document's active element
+{
+  let proto = Object.getPrototypeOf(document.createElement("div"));
+  while (proto && !Object.hasOwn(proto, "getAttribute")) proto = Object.getPrototypeOf(proto);
+  proto.focus ??= function focus() { document.activeElement = this; };
+}
 
-const { translator, ApiError } = await import("@i3cm/ui");
+const { translator, ApiError, apiPath } = await import("@i3cm/ui");
 // the components: tpl.ts defines every tag once
 await import("../../i3cm/ui/tpl.ts");
 
@@ -28,11 +34,13 @@ export const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")
 /**
  * A fake api: `handler({method, path, headers, body})` answers `{status?, body?, headers?}` or
  * undefined (404 object.not_found). Status >= 400 rejects with ApiError. `api.calls` records calls;
- * a JSON body is parsed, any other body kept as it is.
+ * a JSON body is parsed, any other body kept as it is. Every path goes through the frame's own
+ * check of API paths first (a single leading slash, no other host), as the real api does.
  */
 export function fakeApi(handler) {
   const calls = [];
   const api = async (p, init = {}) => {
+    apiPath(p);
     let body = init.body;
     if (typeof body === "string") { try { body = JSON.parse(body); } catch { /* raw */ } }
     const req = { method: (init.method ?? "GET").toUpperCase(), path: p, headers: init.headers ?? {}, body };

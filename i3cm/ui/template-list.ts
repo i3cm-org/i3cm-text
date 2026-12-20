@@ -38,6 +38,8 @@ export class TemplateListElement extends I3cmElement {
   rows: TemplateRow[] = [];
   truncated = false;
   filter = "";
+  /** Groups the reader opened or closed, per status; a redraw keeps that. */
+  folded = new Map<string, boolean>();
   private loaded = false;
   private seq = 0;
   private body: HTMLElement | null = null;
@@ -95,7 +97,10 @@ export class TemplateListElement extends I3cmElement {
       this.body.replaceChildren(el("p", { class: "tpl-empty" }, this.t("tpl-ui-filter-none")));
       return;
     }
-    this.body.replaceChildren(...groups.map((g) => el("details", { class: "tpl-group", "data-status": g.status, open: g.status !== "retired" },
+    this.body.replaceChildren(...groups.map((g) => el("details", {
+      class: "tpl-group", "data-status": g.status, open: this.folded.get(g.status) ?? g.status !== "retired",
+      ontoggle: (ev: Event) => { this.folded.set(g.status, !!(ev.target as HTMLDetailsElement | null)?.open); },
+    },
       el("summary", {}, stateView(this.t, "tpl:Template", "status", g.status), ` (${g.rows.length})`),
       el("table", { class: "tpl-rows" },
         el("thead", {}, el("tr", {},

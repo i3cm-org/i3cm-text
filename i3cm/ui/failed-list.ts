@@ -4,6 +4,7 @@ import {
 } from "./common.ts";
 import { goToNode, templateRow } from "./template-list.ts";
 import { stateView } from "./state.ts";
+import type { ResolveElement } from "./resolve.ts";
 
 /** Ids per page of the list, objects per batch read with references, documents per call. */
 export const PAGE = 200;
@@ -25,7 +26,7 @@ export function failedRow(o: Obj): FailedRow {
   const parts = Array.isArray(o.parts) ? (o.parts as Array<{ type?: string; attributes?: Record<string, unknown> }>) : [];
   const a = parts.find((p) => p.type === "tpl:Rendering")?.attributes ?? {};
   const refs = (o.references ?? {}) as Record<string, unknown>;
-  const tpl = Array.isArray(refs.template) && typeof refs.template[0] === "string" ? refs.template[0] : null;
+  const tpl = Array.isArray(refs.template) && typeof refs.template[0] === "string" ? refs.template[0].toLowerCase() : null;
   return { id: text(o.id).toLowerCase(), requestedAt: text(a.requestedAt), attempts: text(a.attempts), errorId: text(a.errorId), state: text(a.state), template: tpl };
 }
 
@@ -47,6 +48,36 @@ export function namedDocument(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null;
   const p = e.params ?? {};
   for (const k of ["document", "id", "object"]) if (typeof p[k] === "string") return (p[k] as string).toLowerCase();
+  return null;
+}
+
+/** A time as the reader's locale writes it; a value that is no time stays as it is. */
+export function localTime(v: string, lang: string): string {
+  if (!v) return v;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return v;
+  try {
+    return d.toLocaleString(lang || undefined);
+  } catch {
+    return v;
+  }
+}
+
+/** The key of the element that has the focus, so that a redraw can give it back. */
+function focusKey(root: Element): string | null {
+  let n = (globalThis.document as Document | undefined)?.activeElement as Element | null | undefined;
+  const key = n?.getAttribute?.("data-focus") ?? null;
+  while (n && n !== root) n = n.parentNode as Element | null;
+  return n ? key : null;
+}
+
+/** The element below root with this focus key. */
+function findFocus(root: Element, key: string): HTMLElement | null {
+  for (const c of Array.from(root.children ?? [])) {
+    if (c.getAttribute?.("data-focus") === key) return c as HTMLElement;
+    const below = findFocus(c, key);
+    if (below) return below;
+  }
   return null;
 }
 
@@ -80,12 +111,25 @@ export class FailedListElement extends I3cmElement {
   pagesRead = 0;
   private started = false;
   private seq = 0;
+  /**
+   * The `<tpl-resolve>` of each opened row, kept across redraws so that its question, its busy
+   * state and its answer stay; `resolved` holds the rows whose own action changed something.
+   */
+  private resolvers = new Map<string, ResolveElement>();
+  private resolved = new Set<string>();
 
   override update(): void {
     if (!this.api) return;
     if (!this.started) {
       this.started = true;
-      this.addEventListener("i3cm-changed", () => void this.refresh());
+      this.addEventListener("i3cm-changed", (ev: Event) => {
+        const from = ev.target as Element | null;
+        if (from && from !== this && from.localName === "tpl-resolve") {
+          const id = from.getAttribute("document");
+          if (id) this.resolved.add(id);
+        }
+        void this.refresh();
+      });
       void this.refresh();
     }
   }
@@ -117,6 +161,7 @@ export class FailedListElement extends I3cmElement {
       if (mine !== this.seq) return;
       Object.assign(this, { order, rows, cursor: after, ended, pinned, pagesRead: read });
       for (const id of [...this.selected]) if (!rows.has(id) && pinned?.id !== id) this.selected.delete(id);
+      this.dropResolvers();
       this.failure = null;
     } catch (e) {
       if (mine !== this.seq) return;
@@ -125,6 +170,22 @@ export class FailedListElement extends I3cmElement {
     this.loading = false;
     this.draw();
     if (this.pinned && !this.details.has(this.pinned.id)) void this.loadDetail(this.pinned.id);
+  }
+
+  /**
+   * Forget the row actions of documents no longer listed. A row that went away through its own
+   * action leaves its answer in the list's result, so the action is confirmed.
+   */
+  private dropResolvers(): void {
+    const listed = (id: string) => this.rows.has(id) || this.pinned?.id === id;
+    const done: HTMLElement[] = [];
+    for (const [id, r] of [...this.resolvers]) {
+      if (listed(id)) continue;
+      if (this.resolved.has(id) && r.result) done.push(el("div", { class: "tpl-row-result", "data-id": id }, `${id.slice(0, 8)}: `, r.result));
+      this.resolvers.delete(id);
+    }
+    this.resolved.clear();
+    if (done.length) this.result = el("div", { class: "tpl-result" }, done);
   }
 
   /** Load the next page. The list ends only with an empty page. */
@@ -268,10 +329,10 @@ export class FailedListElement extends I3cmElement {
     else this.draw();
   }
 
-  private checkbox(ids: string[], label: string): HTMLElement {
+  private checkbox(ids: string[], label: string, focus: string): HTMLElement {
     const all = ids.length > 0 && ids.every((id) => this.selected.has(id));
     return el("input", {
-      type: "checkbox", checked: all, "aria-label": label, "data-ids": ids.join(","),
+      type: "checkbox", checked: all, "aria-label": label, "data-ids": ids.join(","), "data-focus": `select:${focus}`,
       onchange: (ev: Event) => {
         const on = !!(ev.target as HTMLInputElement | null)?.checked;
         for (const id of ids) {
@@ -286,12 +347,12 @@ export class FailedListElement extends I3cmElement {
   private row(r: FailedRow): HTMLElement[] {
     const t = this.t;
     const out = [el("tr", { "data-id": r.id, class: r.id === this.marked ? "tpl-row tpl-marked" : "tpl-row" },
-      el("td", {}, this.checkbox([r.id], t("tpl-ui-select-one"))),
-      el("td", {}, r.requestedAt),
+      el("td", {}, this.checkbox([r.id], t("tpl-ui-select-one"), `row:${r.id}`)),
+      el("td", {}, localTime(r.requestedAt, this.lang)),
       el("td", {}, r.attempts),
       el("td", {}, r.errorId),
       el("td", { class: "tpl-id" }, r.id.slice(0, 8)),
-      el("td", {}, el("button", { type: "button", class: "tpl-details", "aria-expanded": this.open.has(r.id) ? "true" : "false",
+      el("td", {}, el("button", { type: "button", class: "tpl-details", "data-focus": `details:${r.id}`, "aria-expanded": this.open.has(r.id) ? "true" : "false",
         onclick: () => void this.toggle(r.id) }, t("tpl-ui-details"))))];
     if (this.open.has(r.id)) out.push(el("tr", { class: "tpl-detail-row", "data-detail": r.id }, el("td", { colspan: "6" }, this.detail(r))));
     return out;
@@ -300,10 +361,7 @@ export class FailedListElement extends I3cmElement {
   private detail(r: FailedRow): HTMLElement {
     const t = this.t;
     const d = this.details.get(r.id);
-    const resolve = document.createElement("tpl-resolve") as HTMLElement & Record<string, unknown>;
-    resolve.setAttribute("document", r.id);
-    resolve.setAttribute("state", r.state);
-    Object.assign(resolve, { api: this.api, t: this.t, lang: this.lang, theme: this.theme, context: null });
+    const resolve = this.resolver(r);
     return el("div", { class: "tpl-detail" },
       d?.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
       d?.error != null ? el("pre", { class: "tpl-error-text" }, d.error) : null,
@@ -313,6 +371,24 @@ export class FailedListElement extends I3cmElement {
       d?.node ? el("p", { class: "tpl-address" }, t("tpl-ui-address"), " ",
         el("a", { href: pageHref("tpl", "renderings", { a: RENDERINGS, n: d.node }) }, r.id)) : null,
       resolve);
+  }
+
+  /** The row's `<tpl-resolve>`: the one made before, or a new one wired like the frame would. */
+  private resolver(r: FailedRow): ResolveElement {
+    let resolve = this.resolvers.get(r.id);
+    if (!resolve) {
+      resolve = document.createElement("tpl-resolve") as ResolveElement;
+      resolve.setAttribute("document", r.id);
+      resolve.setAttribute("state", r.state);
+      Object.assign(resolve, { api: this.api, t: this.t, lang: this.lang, theme: this.theme, context: null });
+      // drawn at once: its update runs only once it is in the page
+      resolve.draw();
+      this.resolvers.set(r.id, resolve);
+    } else if (resolve.getAttribute("state") !== r.state) {
+      resolve.setAttribute("state", r.state);
+      resolve.draw();
+    }
+    return resolve;
   }
 
   private groups(): HTMLElement[] {
@@ -335,13 +411,13 @@ export class FailedListElement extends I3cmElement {
       const info = key ? this.templates.get(key) ?? null : null;
       const head = info
         ? el("div", { class: "tpl-group-head" },
-          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group")),
+          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group"), `group:${key}`),
           el("button", { type: "button", class: "tpl-link tpl-template-link", onclick: () => void goToNode(this.api, "tpl:templates", key) }, info.name || key),
           " ", stateView(t, "tpl:Template", "status", info.status),
           ` (${rows.length})`,
           info.status !== "active" ? el("p", { class: "tpl-hint" }, t("tpl-ui-template-not-active")) : null)
         : el("div", { class: "tpl-group-head" },
-          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group")),
+          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group"), "group:"),
           el("span", { class: "tpl-unreadable" }, t("tpl-ui-template-unreadable")), ` (${rows.length})`);
       const byError = new Map<string, FailedRow[]>();
       for (const r of rows) (byError.get(r.errorId) ?? byError.set(r.errorId, []).get(r.errorId) ?? []).push(r);
@@ -362,9 +438,9 @@ export class FailedListElement extends I3cmElement {
     const n = this.chosen().length;
     const listed = [...(this.pinned ? [this.pinned.id] : []), ...this.order.filter((id) => id !== this.pinned?.id)];
     const actions = el("div", { class: "tpl-actions" },
-      this.checkbox(listed, t("tpl-ui-select-all")), " ", t("tpl-ui-selected", { count: n }), " ",
-      el("button", { type: "button", class: "tpl-retry-selected", disabled: this.busy || !n, onclick: () => void this.act("retry") }, t("tpl-ui-retry")),
-      el("button", { type: "button", class: "tpl-discard-selected", disabled: this.busy || !n,
+      this.checkbox(listed, t("tpl-ui-select-all"), "all"), " ", t("tpl-ui-selected", { count: n }), " ",
+      el("button", { type: "button", class: "tpl-retry-selected", "data-focus": "retry", disabled: this.busy || !n, onclick: () => void this.act("retry") }, t("tpl-ui-retry")),
+      el("button", { type: "button", class: "tpl-discard-selected", "data-focus": "discard", disabled: this.busy || !n,
         onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.draw(); } } }, t("tpl-ui-discard")),
       this.asking ? question(t, t("tpl-ui-discard-question", { count: n }), () => void this.act("discard"), () => { this.asking = false; this.draw(); }) : null,
       this.busy ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-sending")) : null,
@@ -376,7 +452,7 @@ export class FailedListElement extends I3cmElement {
     const empty = !this.loading && !this.failure && !this.order.length && !this.pinned
       ? el("p", { class: "tpl-empty" }, t("tpl-ui-failed-empty")) : null;
     const more = !this.ended
-      ? el("button", { type: "button", class: "tpl-more", disabled: this.loading, onclick: () => void this.more() }, t("tpl-ui-load-more"))
+      ? el("button", { type: "button", class: "tpl-more", "data-focus": "more", disabled: this.loading, onclick: () => void this.more() }, t("tpl-ui-load-more"))
       : null;
     const parts: Array<HTMLElement | null> = [
       actions,
@@ -387,6 +463,9 @@ export class FailedListElement extends I3cmElement {
       this.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
       more,
     ];
+    // a redraw replaces every control: the one that had the focus gets it back
+    const focus = focusKey(this);
     this.replaceChildren(...parts.filter((x): x is HTMLElement => x != null));
+    if (focus) findFocus(this, focus)?.focus();
   }
 }

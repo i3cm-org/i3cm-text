@@ -35,7 +35,7 @@ function pages() {
     .map(([, name, level, title, titleKey, requires]) => ({ name, level, title, titleKey, requires: requires.replace(/\s+/g, " ") }));
 }
 
-test("T1: the pages main, renderings and config with level, titleKey and requires", () => {
+test("the pages main, renderings and config with level, titleKey and requires", () => {
   assert.deepEqual(pages(), [
     { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
       requires: '{ may: { art: "write", type: "tpl:Template", room: "tpl" } }' },
@@ -48,13 +48,13 @@ test("T1: the pages main, renderings and config with level, titleKey and require
   assert.match(moduleTs, /minKernel: "0\.12\.7"/);
 });
 
-test("T1: every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {
+test("every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {
   const want = [...pages().map((p) => p.titleKey), "tpl-module-title", "tpl-Rendering-name"];
   for (const lang of ["en", "de"]) for (const k of want) assert.ok(keys(ftl[lang]).has(k), `${k} in ${lang}.ftl`);
   assert.deepEqual([...keys(ftl.en)].sort(), [...keys(ftl.de)].sort(), "en.ftl and de.ftl have the same keys");
 });
 
-test("T1: the name of tpl:Rendering uses only requestedAt", () => {
+test("the name of tpl:Rendering uses only requestedAt", () => {
   for (const lang of ["en", "de"]) {
     const v = value(ftl[lang], "tpl-Rendering-name");
     assert.deepEqual([...v.matchAll(/\$(\w+)/g)].map((m) => m[1]), ["requestedAt"], lang);
@@ -85,7 +85,7 @@ function aspectKeys(aspect) {
   return new Set([...attrs[1].matchAll(/(\w+):/g)].map((m) => m[1]));
 }
 
-test("T2: one template per declared page, none undeclared, no <base-action>", () => {
+test("one template per declared page, none undeclared, no <base-action>", () => {
   const declared = pages().map((p) => p.name).sort();
   const pageTemplates = templates().filter((x) => x.page);
   assert.ok(pageTemplates.every((x) => x.page === "tpl"));
@@ -94,7 +94,7 @@ test("T2: one template per declared page, none undeclared, no <base-action>", ()
   assert.doesNotMatch(html, /<script|\son\w+=|javascript:/i, "no code in the snippets");
 });
 
-test("T2: every data-attr of a node template is a key of its aspect", () => {
+test("every data-attr of a node template is a key of its aspect", () => {
   const nodes = templates().filter((x) => x.aspect);
   assert.deepEqual(nodes.map((x) => `${x.aspect} ${x.type}`).sort(), ["renderings tpl:Rendering", "runs tpl:Run", "templates tpl:Template"]);
   for (const n of nodes) {
@@ -107,10 +107,12 @@ test("T2: every data-attr of a node template is a key of its aspect", () => {
   assert.doesNotMatch(renderings, /data-attr="(requestedAt|errorId)"/);
 });
 
-test("T1: typecat check reports no page.* and no ui.* issue", (t) => {
+test("typecat check reports no page.* and no ui.* issue", (t) => {
   const kernel = path.join(root, ".i3cm-kernel");
   const typecat = path.join(kernel, "tools/typecat/typecat.mjs");
   if (!existsSync(typecat) || !existsSync(path.join(kernel, "tools/typecat/node_modules"))) {
+    // in a CI run the check must run: a missing checkout fails there instead of being skipped
+    if (process.env.CI || process.env.GITHUB_ACTIONS) assert.fail("no kernel checkout with typecat in .i3cm-kernel");
     t.skip("no kernel checkout with typecat in .i3cm-kernel");
     return;
   }

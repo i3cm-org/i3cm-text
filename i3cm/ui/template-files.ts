@@ -27,6 +27,17 @@ interface Pending { kind: Kind; file: Picked }
 const ASPECT = "tpl:templates";
 const A = encodeURIComponent(ASPECT);
 
+/** The engine a template file name stands for, by its extension; undefined for another one. */
+export const engineOf = (name: string): string | undefined => TEMPLATE_FILES[ext(name)]?.engine;
+
+/**
+ * What was last saved per template id. After a save the component reports a change, and the
+ * frame then builds the node again with a new element; the message lives here so that the new
+ * element shows it too. It is dropped with the next pick, or after a few minutes.
+ */
+const saved = new Map<string, number>();
+const SAVED_FOR_MS = 5 * 60 * 1000;
+
 /**
  * Upload a file with an upload token and attach it as the content of an object in one order
  * (`content` with `ticket`, `filename`, `mediaType`, against the version read). A ticket the order
@@ -69,8 +80,6 @@ export class TemplateFilesElement extends I3cmElement {
   version: number | null = null;
   pending: Pending | null = null;
   message: HTMLElement | null = null;
-  /** The hint that the picked file does not fit `engine`; stays until the next pick. */
-  notice: HTMLElement | null = null;
   busy = false;
   private loadedFor: string | null = null;
 
@@ -127,17 +136,13 @@ export class TemplateFilesElement extends I3cmElement {
   async pick(kind: Kind, file: Picked | null | undefined): Promise<void> {
     if (!file || this.busy) return;
     this.message = null;
-    this.notice = null;
-    if (kind === "template") {
-      const known = TEMPLATE_FILES[ext(file.name)];
-      if (!known) {
-        this.pending = null;
-        this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-file-unknown-extension", { name: file.name }));
-        this.draw();
-        return;
-      }
-      if (this.engine && known.engine !== this.engine)
-        this.notice = el("p", { class: "tpl-hint tpl-engine-mismatch" }, this.t("tpl-ui-engine-mismatch", { engine: this.engine, file: known.engine }));
+    const id = this.context?.id;
+    if (id) saved.delete(id);
+    if (kind === "template" && !TEMPLATE_FILES[ext(file.name)]) {
+      this.pending = null;
+      this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-file-unknown-extension", { name: file.name }));
+      this.draw();
+      return;
     }
     if (kind === "sample") {
       try {
@@ -166,6 +171,13 @@ export class TemplateFilesElement extends I3cmElement {
         await uploadContent(this.api, id, this.version, p.file, TEMPLATE_FILES[ext(p.file.name)].mediaType);
       } else if (p.kind === "asset") {
         const folder = await this.assetsFolder();
+        if (await this.hasAsset(folder, p.file.name)) {
+          this.busy = false;
+          this.pending = null;
+          this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-asset-exists", { name: p.file.name }));
+          this.draw();
+          return;
+        }
         await this.api(`/v1/aspects/${A}/drop?node=${encodeURIComponent(folder)}&name=${encodeURIComponent(p.file.name)}`, {
           method: "POST", headers: { "Idempotency-Key": newKey() }, body: p.file as unknown as BodyInit,
         });
@@ -177,7 +189,7 @@ export class TemplateFilesElement extends I3cmElement {
         });
       }
       this.pending = null;
-      this.message = el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
+      saved.set(id, Date.now());
       this.busy = false;
       this.changed();
       await this.load();
@@ -189,13 +201,40 @@ export class TemplateFilesElement extends I3cmElement {
     }
   }
 
-  /** The node of the folder `assets` below the template: the child that is neither file nor object. */
+  /**
+   * The node of the folder `assets` below the template: the child that is neither file nor
+   * object. The folder's node id carries its translated label, so it is found by its shape; this
+   * holds while the template's node has exactly one folder (see the aspect `tpl:templates`).
+   */
   private async assetsFolder(): Promise<string> {
     if (!this.node) throw new Error(this.t("tpl-ui-no-node"));
     const kids = (await (await this.api(`/v1/aspects/${A}/children?node=${encodeURIComponent(this.node)}`)).json()) as Array<{ node?: string; file?: boolean; id?: string | null }>;
     const f = Array.isArray(kids) ? kids.find((k) => k && k.file === false && !k.id && typeof k.node === "string") : undefined;
     if (!f?.node) throw new ApiError(404, { error_id: "aspect.no_folder", description: this.t("tpl-ui-no-assets-folder") });
     return f.node;
+  }
+
+  /** Whether the folder already holds an entry of this name; the listing is read page by page. */
+  private async hasAsset(folder: string, name: string): Promise<boolean> {
+    let after = "";
+    for (let i = 0; i < 100; i++) {
+      const q = `/v1/aspects/${A}/children?node=${encodeURIComponent(folder)}&limit=500${after ? `&after=${encodeURIComponent(after)}` : ""}`;
+      const kids = (await (await this.api(q)).json()) as Array<{ node?: string; name?: string }>;
+      if (!Array.isArray(kids) || kids.length === 0) return false;
+      if (kids.some((k) => k?.name === name)) return true;
+      const last = kids[kids.length - 1]?.node;
+      if (typeof last !== "string" || !last || last === after) return false;
+      after = last;
+    }
+    return false;
+  }
+
+  /** The hint that the file does not fit the template's `engine`, from what is loaded or picked. */
+  private mismatch(): HTMLElement | null {
+    const name = this.pending?.kind === "template" ? this.pending.file.name : this.content?.filename;
+    const file = name ? engineOf(name) : undefined;
+    if (!this.engine || !file || file === this.engine) return null;
+    return el("p", { class: "tpl-hint tpl-engine-mismatch" }, this.t("tpl-ui-engine-mismatch", { engine: this.engine, file }));
   }
 
   private picker(kind: Kind, label: string, accept: string | null): HTMLElement {
@@ -230,7 +269,19 @@ export class TemplateFilesElement extends I3cmElement {
       this.picker("description", t("tpl-ui-pick-description"), ".md,text/markdown"),
       this.picker("asset", t("tpl-ui-pick-asset"), null),
       pending,
-      this.notice,
-      this.message));
+      this.mismatch(),
+      this.message ?? this.savedNote()));
+  }
+
+  /** "Saved." while the last save of this template is recent and nothing was picked since. */
+  private savedNote(): HTMLElement | null {
+    const id = this.context?.id;
+    const at = id ? saved.get(id) : undefined;
+    if (at === undefined || this.busy || this.pending) return null;
+    if (Date.now() - at > SAVED_FOR_MS) {
+      saved.delete(id!);
+      return null;
+    }
+    return el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
   }
 }

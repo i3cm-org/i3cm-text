@@ -1,4 +1,4 @@
-// T13: <tpl-template-files> in the node of a template (upload token and the operation content).
+// <tpl-template-files> in the node of a template (upload token and the operation content).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { byClass, byTag, click, fakeApi, fire, flush, mount, textOf, uid } from "./helpers.mjs";
@@ -10,7 +10,8 @@ const file = (name, content = "x") => ({ name, size: content.length, text: async
 const enc = encodeURIComponent;
 
 /** A template with a file (or without), its node files and the answers of the writes. */
-function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst" }, files = ["invoice.typ", "sample.json"], order, put } = {}) {
+function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst" }, files = ["invoice.typ", "sample.json"], order, put, assets = [] } = {}) {
+  const folder = `/v1/aspects/tpl%3Atemplates/children?node=${enc(`f:${ID}:assets`)}&limit=500`;
   return fakeApi((req) => {
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/node?node=${enc(NODE)}`) return { body: { node: { node: NODE }, files } };
     if (req.method === "GET" && req.path === `/v1/objects/${ID}`) return { body: { id: ID, _version: 7, content, parts: [{ type: "tpl:Template", attributes: { engine: "typst" } }] } };
@@ -20,6 +21,8 @@ function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst"
     if (req.method === "POST" && req.path === "/v1/tickets/release") return { body: { released: true } };
     if (req.method === "PUT" && req.path.startsWith("/v1/aspects/tpl%3Atemplates/file?")) return put ? put(req) : { body: {} };
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}`) return { body: [{ node: "c1", file: true, name: "invoice.typ" }, { node: `f:${ID}:assets`, file: false, name: "Files" }] };
+    if (req.method === "GET" && req.path === folder) return { body: assets };
+    if (req.method === "GET" && req.path.startsWith(`${folder}&after=`)) return { body: [] };
     if (req.method === "POST" && req.path.startsWith("/v1/aspects/tpl%3Atemplates/drop?")) return { body: {} };
     return undefined;
   });
@@ -29,7 +32,7 @@ const writes = (api) => api.calls.filter((c) => c.method !== "GET");
 const input = (e, kind) => byTag(e, "input").find((i) => i.getAttribute("data-kind") === kind);
 const pick = (e, kind, f) => fire(input(e, kind), "change", { files: [f] });
 
-test("T13: replacing the template file asks first; then token, upload, content order in this order", async () => {
+test("replacing the template file asks first; then token, upload, content order in this order", async () => {
   const api = server();
   const e = await mount("tpl-template-files", { api, context: ctx() });
   let changed = 0;
@@ -51,7 +54,7 @@ test("T13: replacing the template file asks first; then token, upload, content o
   assert.equal(changed, 1);
 });
 
-test("T13: the first file of a template without content goes at once", async () => {
+test("the first file of a template without content goes at once", async () => {
   const api = server({ content: null, files: [] });
   const e = await mount("tpl-template-files", { api, context: ctx() });
   assert.match(textOf(e), /has no file yet/);
@@ -60,7 +63,7 @@ test("T13: the first file of a template without content goes at once", async () 
   assert.equal(writes(api)[2].body.ops[0].mediaType, "text/x-typst");
 });
 
-test("T13: an unknown extension is not sent", async () => {
+test("an unknown extension is not sent", async () => {
   const api = server();
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "template", file("scan.pdf"));
@@ -68,7 +71,7 @@ test("T13: an unknown extension is not sent", async () => {
   assert.match(textOf(e), /scan\.pdf is not sent/);
 });
 
-test("T13: a failed order releases the ticket and shows the refusal", async () => {
+test("a failed order releases the ticket and shows the refusal", async () => {
   const api = server({ content: null, files: [], order: () => ({ status: 403, body: { error_id: "rights.denied", description: "you may not write this template" } }) });
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "template", file("main.typ"));
@@ -78,7 +81,7 @@ test("T13: a failed order releases the ticket and shows the refusal", async () =
   assert.match(textOf(e), /you may not write this template/);
 });
 
-test("T13: sample data: invalid JSON is not sent, valid JSON replaces sample.json after Yes", async () => {
+test("sample data: invalid JSON is not sent, valid JSON replaces sample.json after Yes", async () => {
   const api = server();
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "sample", file("data.json", "{nope"));
@@ -90,21 +93,57 @@ test("T13: sample data: invalid JSON is not sent, valid JSON replaces sample.jso
   assert.deepEqual(writes(api).map((c) => [c.method, c.path]), [["PUT", `/v1/aspects/tpl%3Atemplates/file?node=${enc(NODE)}&name=sample.json`]]);
 });
 
-test("T13: the description is written under its fixed name, at once where there is none", async () => {
+test("the description is written under its fixed name, at once where there is none", async () => {
   const api = server();
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "description", file("notes.md", "# Invoice"));
   assert.deepEqual(writes(api).map((c) => [c.method, c.path]), [["PUT", `/v1/aspects/tpl%3Atemplates/file?node=${enc(NODE)}&name=description.md`]]);
 });
 
-test("T13: an asset is dropped into the folder found in children", async () => {
+test("an asset is dropped into the folder found in children", async () => {
   const api = server();
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "asset", file("logo.png"));
   assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=logo.png`]);
 });
 
-test("T13: a refusal of the kernel is shown", async () => {
+test("an asset whose name is in the folder already is not sent", async () => {
+  const api = server({ assets: [{ node: "o:a1", id: uid(41), file: false, name: "seal.png" }, { node: "o:a2", id: uid(42), file: false, name: "logo.png" }] });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  await pick(e, "asset", file("logo.png"));
+  assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /already a file logo\.png in the folder; replace or delete it through the API/);
+  await pick(e, "asset", file("stamp.png"));
+  assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=stamp.png`]);
+});
+
+test("the engine hint comes from the loaded file; Saved. outlasts the frame's rebuild", async () => {
+  const api = server({ content: { filename: "letter.docx", mediaType: "x" }, files: [] });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  assert.match(textOf(e), /for the engine docx, the template says typst/, "without any pick");
+  await pick(e, "description", file("notes.md"));
+  // the frame answers the change with a new element for the node
+  const again = await mount("tpl-template-files", { api, context: ctx() });
+  assert.match(textOf(again), /Saved\./);
+  assert.match(textOf(again), /for the engine docx/);
+  await pick(again, "template", file("scan.pdf"));
+  assert.doesNotMatch(textOf(again), /Saved\./, "a new pick ends the message");
+  const fits = await mount("tpl-template-files", { api: server(), context: ctx() });
+  assert.equal(byClass(fits, "tpl-engine-mismatch").length, 0);
+});
+
+test("an upload address that is no API path is not called", async () => {
+  const base = server({ content: null, files: [] });
+  const api = fakeApi((req) => (req.path === "/v1/upload-tokens" ? { body: { token: "ut-1", url: "//elsewhere/upload" } } : undefined));
+  const both = async (p, init) => (p === "/v1/upload-tokens" || p.startsWith("//") ? api(p, init) : base(p, init));
+  const e = await mount("tpl-template-files", { api: both, context: ctx() });
+  await pick(e, "template", file("main.typ"));
+  assert.deepEqual(api.calls.map((c) => c.path), ["/v1/upload-tokens"]);
+  assert.equal(writes(base).length, 0);
+  assert.match(textOf(e), /must start with a single \//);
+});
+
+test("a refusal of the kernel is shown", async () => {
   const api = server({ put: () => ({ status: 404, body: { error_id: "rights.denied", description: "not allowed here", hint: "ask an author" } }) });
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "description", file("notes.md"));
@@ -113,7 +152,7 @@ test("T13: a refusal of the kernel is shown", async () => {
   assert.match(textOf(e), /ask an author/);
 });
 
-test("T13: without a node in the context the node is located", async () => {
+test("without a node in the context the node is located", async () => {
   const api = server();
   const base = fakeApi(async (req) => {
     if (req.path === "/v1/aspects/tpl%3Atemplates/locate") return { body: { [ID]: [{ node: "" }, { node: NODE, id: ID }] } };

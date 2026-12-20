@@ -1,11 +1,11 @@
-// T17: the signal classes in one place and <tpl-state>.
+// the signal classes in one place and <tpl-state>.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { byTag, mount, textOf, fakeApi } from "./helpers.mjs";
 
 const { signalOf } = await import("../../i3cm/ui/signals.ts");
 
-test("T17: signalOf names a class only where the state is not the calm normal case", () => {
+test("signalOf names a class only where the state is not the calm normal case", () => {
   assert.equal(signalOf("tpl:Rendering", "state", "failed"), "error");
   assert.equal(signalOf("tpl:Rendering", "state", "open"), null);
   assert.equal(signalOf("tpl:Template", "status", "draft"), "draft");
@@ -16,7 +16,7 @@ test("T17: signalOf names a class only where the state is not the calm normal ca
   assert.equal(signalOf(null, "state", "failed"), null);
 });
 
-test("T17: <tpl-state> writes <base-signal key> only with a class", async () => {
+test("<tpl-state> writes <base-signal key> only with a class", async () => {
   const api = fakeApi(() => undefined);
   const failed = await mount("tpl-state", { api, attrs: { attr: "state" }, context: { id: "x", aspect: "tpl:renderings", type: "tpl:Rendering", node: null, attrs: { state: "failed" } } });
   const sig = byTag(failed, "base-signal");

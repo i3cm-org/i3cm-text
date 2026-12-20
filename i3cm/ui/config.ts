@@ -1,17 +1,28 @@
 import { ApiError, I3cmElement, el } from "@i3cm/ui";
 import { errorView, postJson } from "./common.ts";
 
-/** The form of a data operation: `ns:name`. */
+/** The form of an operation: `ns:name`. */
 export const OPERATION = /^[A-Za-z][A-Za-z0-9_-]*:[A-Za-z][A-Za-z0-9_]*$/;
 
-/** The lines of the field: trimmed, empty ones and duplicates dropped; the lines not of the form `ns:name`. */
+/**
+ * Whether a line names a data operation the module will call: `ns:name` of another module, the
+ * name ending in `Data` (`sales:invoiceData`); the same rule the module applies to a data rule.
+ */
+export function isDataOperation(line: string): boolean {
+  if (!OPERATION.test(line)) return false;
+  const i = line.indexOf(":");
+  const ns = line.slice(0, i), name = line.slice(i + 1);
+  return ns !== "tpl" && name.endsWith("Data") && name.length > 4;
+}
+
+/** The lines of the field: trimmed, empty ones and duplicates dropped; the lines that are no data operation. */
 export function parseOperations(text: string): { operations: string[]; invalid: string[] } {
   const operations: string[] = [];
   const invalid: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
-    if (!OPERATION.test(line)) { if (!invalid.includes(line)) invalid.push(line); continue; }
+    if (!isDataOperation(line)) { if (!invalid.includes(line)) invalid.push(line); continue; }
     if (!operations.includes(line)) operations.push(line);
   }
   return { operations, invalid };
@@ -99,16 +110,18 @@ export class ConfigElement extends I3cmElement {
       }
       this.busy = false;
       this.changed();
-      await this.load(true);
-      this.message = el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
+      // a failed read after the save leaves its error standing
+      if (await this.load(true)) this.message = el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
     } catch (e) {
       this.busy = false;
       if (e instanceof ApiError && (e.error_id === "version.changed" || e.error_id === "config.exists")) {
-        await this.load(false);
-        const found = this.config?.operations ?? [];
-        this.message = el("div", { class: "tpl-conflict", role: "alert" },
-          el("p", {}, this.t("tpl-ui-config-conflict")),
-          el("pre", {}, found.length ? found.join("\n") : this.t("tpl-ui-config-none")));
+        // the state found is shown only when it could be read; else the read's error stays
+        if (await this.load(false)) {
+          const found = this.config?.operations;
+          this.message = el("div", { class: "tpl-conflict", role: "alert" },
+            el("p", {}, this.t("tpl-ui-config-conflict")),
+            el("pre", {}, !found ? this.t("tpl-ui-config-none") : found.length ? found.join("\n") : this.t("tpl-ui-config-found-empty")));
+        }
       } else {
         this.message = errorView(e);
       }

@@ -1,11 +1,11 @@
-// T15: <tpl-resolve> in the node of a document.
+// <tpl-resolve> in the node of a document.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { byClass, click, fakeApi, mount, textOf, uid } from "./helpers.mjs";
 
 const ctx = (state) => ({ id: uid(1), aspect: "tpl:renderings", type: "tpl:Rendering", node: { node: "n:1" }, attrs: { state } });
 
-test("T15: open offers only Discard, failed both", async () => {
+test("open offers only Discard, failed both", async () => {
   const api = fakeApi(() => undefined);
   const open = await mount("tpl-resolve", { api, context: ctx("open") });
   assert.equal(byClass(open, "tpl-retry").length, 0);
@@ -16,7 +16,7 @@ test("T15: open offers only Discard, failed both", async () => {
   assert.equal(api.calls.length, 0);
 });
 
-test("T15: a refusal in the answer is shown as a refusal, not as a success", async () => {
+test("a refusal in the answer is shown as a refusal, not as a success", async () => {
   const api = fakeApi((req) => req.path === "/v1/modules/tpl/ops/retry"
     ? { body: { retried: [], refused: [{ document: uid(1), errorId: "tpl.no_data" }] } } : undefined);
   const e = await mount("tpl-resolve", { api, context: ctx("failed") });
@@ -30,7 +30,7 @@ test("T15: a refusal in the answer is shown as a refusal, not as a success", asy
   assert.equal(changed, 0);
 });
 
-test("T15: discard asks first, then calls discard for the document", async () => {
+test("discard asks first, then calls discard for the document", async () => {
   const api = fakeApi((req) => req.path === "/v1/modules/tpl/ops/discard" ? { body: { discarded: [uid(1)], released: [], refused: [] } } : undefined);
   const e = await mount("tpl-resolve", { api, context: ctx("open") });
   let changed = 0;

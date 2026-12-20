@@ -1,4 +1,4 @@
-// T3, T4: <tpl-template-list>, the page "Maintain templates".
+// <tpl-template-list>, the page "Maintain templates".
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { byClass, byTag, click, fakeApi, fire, mount, textOf, uid, walk } from "./helpers.mjs";
@@ -15,7 +15,7 @@ function routes(objects, { locate } = {}) {
   };
 }
 
-test("T3: groups draft, active, retired; the signal at the group heading; no locate while loading", async () => {
+test("groups draft, active, retired; the signal at the group heading; no locate while loading", async () => {
   const api = fakeApi(routes([tpl(1, "Retired one", "retired"), tpl(2, "Invoice", "active"), tpl(3, "Dunning", "draft")]));
   const e = await mount("tpl-template-list", { api });
   const groups = byTag(e, "details");
@@ -32,7 +32,7 @@ test("T3: groups draft, active, retired; the signal at the group heading; no loc
   assert.match(textOf(e), /sales:Invoice/);
 });
 
-test("T3: a click on a row locates that one template and opens its node unchanged", async () => {
+test("a click on a row locates that one template and opens its node unchanged", async () => {
   const node = "o:" + uid(2);
   const api = fakeApi(routes([tpl(2, "Invoice", "active"), tpl(3, "Dunning", "draft")], {
     locate: (ids) => Object.fromEntries(ids.map((id) => [id, [{ node: "" }, { node: "g:invoice/active" }, { node, id }]])),
@@ -48,14 +48,14 @@ test("T3: a click on a row locates that one template and opens its node unchange
   assert.equal(params.get("n"), node);
 });
 
-test("T3: locate answers null: the object's own address", async () => {
+test("locate answers null: the object's own address", async () => {
   const api = fakeApi(routes([tpl(2, "Invoice", "active")], { locate: (ids) => Object.fromEntries(ids.map((id) => [id, null])) }));
   const e = await mount("tpl-template-list", { api });
   await click(byClass(e, "tpl-link")[0]);
   assert.equal(location.hash, `#a=_id&n=o:${uid(2)}`);
 });
 
-test("T3: the filter over the name", async () => {
+test("the filter over the name", async () => {
   const api = fakeApi(routes([tpl(1, "Invoice", "active"), tpl(2, "Dunning letter", "active"), tpl(3, "Invoice B2B", "draft")]));
   const e = await mount("tpl-template-list", { api });
   assert.equal(byClass(e, "tpl-link").length, 3);
@@ -66,7 +66,18 @@ test("T3: the filter over the name", async () => {
   assert.match(textOf(e), /No template matches/);
 });
 
-test("T4: empty, truncated and an error of the API", async () => {
+test("a group the reader opened or closed stays so while the filter is typed", async () => {
+  const api = fakeApi(routes([tpl(1, "Invoice old", "retired"), tpl(2, "Invoice", "active")]));
+  const e = await mount("tpl-template-list", { api });
+  const group = (s) => byTag(e, "details").find((g) => g.getAttribute("data-status") === s);
+  await fire(group("retired"), "toggle", { open: true });
+  await fire(group("active"), "toggle", { open: false });
+  await fire(byClass(e, "tpl-filter")[0], "input", { value: "inv" });
+  assert.equal(group("retired").hasAttribute("open"), true);
+  assert.equal(group("active").hasAttribute("open"), false);
+});
+
+test("empty, truncated and an error of the API", async () => {
   const empty = await mount("tpl-template-list", { api: fakeApi(routes([])) });
   assert.match(textOf(empty), /no templates yet/);
   // a server that names a next page on every page: five pages, then the list is cut
@@ -84,7 +95,7 @@ test("T4: empty, truncated and an error of the API", async () => {
   assert.match(textOf(err), /ask for tpl:author/);
 });
 
-test("T4: a name with mark-up is shown as text", async () => {
+test("a name with mark-up is shown as text", async () => {
   const evil = "<img src=x onerror=alert(1)>";
   const e = await mount("tpl-template-list", { api: fakeApi(routes([tpl(1, evil, "active")])) });
   assert.equal(textOf(byClass(e, "tpl-link")[0]), evil);

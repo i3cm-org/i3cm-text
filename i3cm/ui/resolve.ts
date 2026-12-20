@@ -51,9 +51,9 @@ export class ResolveElement extends I3cmElement {
       return;
     }
     const retry = state === "failed"
-      ? el("button", { type: "button", class: "tpl-retry", disabled: this.busy, onclick: () => void this.run("retry") }, this.t("tpl-ui-retry"))
+      ? el("button", { type: "button", class: "tpl-retry", "data-focus": `retry:${id}`, disabled: this.busy, onclick: () => void this.run("retry") }, this.t("tpl-ui-retry"))
       : null;
-    const discard = el("button", { type: "button", class: "tpl-discard", disabled: this.busy,
+    const discard = el("button", { type: "button", class: "tpl-discard", "data-focus": `discard:${id}`, disabled: this.busy,
       onclick: () => { if (!this.busy) { this.asking = true; this.draw(); } } }, this.t("tpl-ui-discard"));
     const ask = this.asking
       ? question(this.t, this.t("tpl-ui-discard-question", { count: 1 }), () => void this.run("discard"), () => { this.asking = false; this.draw(); })
