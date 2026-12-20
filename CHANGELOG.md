@@ -1,5 +1,37 @@
 # Changelog of the module `tpl`
 
+## 0.3.0-alpha.2 (unreleased)
+
+Pages for the browser frame; nothing else changes. Same kernel (0.12.7 or later) and modules
+(`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11); no new right, no new profile, no upgrade step.
+The package now carries browser code (`ui/tpl/`); pages count after the server's next start.
+
+- **Maintain templates** (`main`, level `work`, for whoever may write `tpl:Template` in the room
+  `tpl`): every template by status, with a filter over the name; a row opens the template's node.
+  There the component `<tpl-template-files>` sets or replaces the template file (upload token and
+  the order operation `content`, so also the first file and a change of format), replaces the
+  sample data and the description, and adds assets (not under a name the template's assets have
+  already) ([decision 0028](docs/decisions/0028-two-work-views-no-page-for-users.md)).
+- **Handle failed documents** (`renderings`, level `work`, listed for holders of `tpl:steward`):
+  the failed documents the caller reads, through `@tpl:failedRenderings`, grouped by template and
+  error id, without the title of a document; details in the row (error text, data as a
+  download); `retry` and `discard` for one, a group or all loaded documents, 50 per call, with
+  the refusals and their texts.
+- **Template settings** (`config`, level `moduleadmin`, for whoever may write `tpl:Config` in the
+  room `tpl`): `dataOperations`, one data operation of another module (`ns:…Data`) per line,
+  written against the version read.
+  **Transitional: it goes when the kernel's shared settings page shows a module's configuration
+  to whoever may write it**
+  ([decision 0029](docs/decisions/0029-transitional-settings-page.md)).
+- Node templates for the aspects `templates` (status with its signal and the files),
+  `renderings` (state, retry and discard) and `runs` (`runState` when asked).
+- Signal classes: a failed document `error`, a draft template `draft`, a retired one `neutral`.
+- `tpl:Rendering` gets a display name from its own attribute `requestedAt` ("Rendering of …"),
+  never from the document.
+- Texts of the pages in English and German; `tpl-module-title` names the module.
+- Node tests of the declaration (`test/module.test.mjs`) and of the components
+  (`test/ui/`) run in the CI against the kernel checkout's frame.
+
 ## 0.3.0-alpha.1 (2026-12-20)
 
 For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface

@@ -1,6 +1,6 @@
-import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.3.0-alpha.1", minKernel: "0.12.7" };
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.3.0-alpha.2", minKernel: "0.12.7" };
 
 /**
  * `tpl` holds templates in every status, their assets, `tpl:Config` and the marks of
@@ -159,3 +159,20 @@ export const filters: Record<string, FilterDef> = {
   failedRenderings: { type: "tpl:Rendering", where: "state = 'failed'" },
   activeTemplates: { type: "tpl:Template", where: "status = 'active'" },
 };
+
+/**
+ * Pages of the browser frame (templates in `i3cm/ui/tpl.html`, components in `i3cm/ui/`). No page
+ * for whoever only holds `tpl:user`.
+ */
+export const pages: PageDef[] = [
+  /** Templates in every status; for whoever writes them. */
+  { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
+    requires: { may: { art: "write", type: "tpl:Template", room: "tpl" } } },
+  /** Failed documents of the rooms the caller is steward of (the list shows only what it reads). */
+  { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings",
+    requires: { profiles: ["steward"] } },
+  /** Transitional: the module's configuration, until the kernel's shared settings page shows it to
+   *  whoever may write it. */
+  { name: "config", level: "moduleadmin", title: "Template settings", titleKey: "tpl-page-config",
+    requires: { may: { art: "write", type: "tpl:Config", room: "tpl" } } },
+];

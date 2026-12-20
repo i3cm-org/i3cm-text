@@ -482,6 +482,23 @@ by a path of the kernel that runs no hooks, is still handled: the drones' work f
 frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, `discard` and
 `request` with `document` refuse it, and `state` reports `frozen: true`.
 
+### The pages
+
+- **The page templates and the browser code are public.** They come with the package and are
+  served without a token; a page is visibility, not a right. Every call a page makes is checked
+  by the server with the caller's rights.
+- **The page "Handle failed documents" shows only what the caller reads,** through the named
+  filter, and only attributes of `tpl:Rendering`: never a display name or the title of a
+  document, which can name a person. The display name of `tpl:Rendering` is built from its own
+  attribute `requestedAt` only.
+- **The steward reads the data of a request,** which were read with the rights of whoever asked
+  for the document. That holds since the part type was introduced; the page only makes it more
+  convenient (the data can be downloaded from a row). Assign `tpl:steward` with that in mind.
+- **Actions on many documents are checked per document.** The page sends `retry` and `discard`
+  in pieces of 50; the server checks each document as it does for any other call.
+- **Output only as text:** the components build their elements with `el()` and text, never
+  with `innerHTML`; names of templates come from users. The tests check a name with mark-up.
+
 ### Residual risks of the rights
 
 - **A drone account reads the data of every waiting or failed document of the tenant.** Keep

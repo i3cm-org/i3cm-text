@@ -11,6 +11,27 @@ by every user whatever its status. Every file the template uses (logo, fonts, Ty
 pictures) is a `tpl:Asset`, linked to the template and named as the template uses it.
 Authors (`tpl:author`) create and change both.
 
+**In the browser,** the page "Maintain templates" lists every template by status (draft, active,
+retired) with a filter over the name. A row opens the template in the tree. There:
+
+- create a template and change its attributes (also `status` and `engine`) with the frame's
+  "New…" and the object form;
+- **set or replace the template file** in the template's node: the file goes up and becomes the
+  template's content, with its name and format, so a new template gets its first file this way
+  and a template can change from DOCX to Typst. The extension decides the format (`.typ`,
+  `.docx`, `.odt`, `.tex`); another file is not sent. If the file does not fit `engine`, the page
+  says so, also later at the template: change `engine` in the form as well;
+- **replace the sample data and the description** (`sample.json`, checked as JSON, and
+  `description.md`);
+- **add a file** (asset) under its file name; a name the template's assets have already is not
+  sent.
+
+A file that is there already is replaced only after a question. The page does not edit files in
+the browser, and assets are replaced, deleted and renamed through the API. Every call runs with your
+rights; a refusal of the kernel is shown as it is.
+
+Through the API:
+
 Create a DOCX template with a logo in one order, after uploading the two files (each upload
 answers a ticket `tk_…`):
 
@@ -100,7 +121,7 @@ How base templates are brought and kept in the next milestone is **open**; see
 
 | Task | How |
 |---|---|
-| See failed documents | the steward: filter `@tpl:failedRenderings`, or the tasks with the role `tpl:steward`; the document's `error.txt` (text `tpl:renderingError`) names the error and the next step. See [README.md](README.md#the-steward) |
+| See failed documents | the steward: the page "Handle failed documents", the filter `@tpl:failedRenderings`, or the tasks with the role `tpl:steward`; the document's `error.txt` (text `tpl:renderingError`) names the error and the next step. See [README.md](README.md#the-steward) |
 | Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes the template, then the steward calls `tpl:retry` for the failed documents |
 | Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; the drone or its tool container needs attention. Then `tpl:retry` |
 | `tpl.template_changed` | the template changed after the request; `tpl:retry` takes the template as it is now |
@@ -111,7 +132,7 @@ How base templates are brought and kept in the next milestone is **open**; see
 | Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_pending` |
 | A document with a file from elsewhere | the drone's report releases it: the module's parts come off, the document stays with its file. One that had failed already: the steward or whoever asked for it calls `tpl:discard` (`released`). Then it can be frozen |
 | Check a document | `tpl:Generated.dataHash` and `templateHash` say what it was made from; the module does not make a finished document again, because its data end with `store` |
-| A new data operation | add its name to `dataOperations` in `tpl:Config` |
+| A new data operation | add its name on the page "Template settings", or to `dataOperations` in `tpl:Config` |
 
 The data of a document are stored on it only until it is made; on a failed document they stay
 until the steward ends it. Earlier versions of the object may still hold them, as every version

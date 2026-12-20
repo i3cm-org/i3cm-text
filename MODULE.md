@@ -8,7 +8,7 @@ This file describes the module as the code in `i3cm/` and `ops/` implements it. 
 rendering itself is described in [README.md](README.md).
 
 > **Version 0.3 needs kernel 0.12.7 or later and the modules `base`, `dms` and `tasks`** (this
-> file describes 0.3.0-alpha.1). It has no job queue any more: the document is created when it
+> file describes 0.3.0-alpha.2). It has no job queue any more: the document is created when it
 > is requested and carries the part type `tpl:Rendering` until it is made. The answers name a
 > `document` instead of a `job`, the drone's contract is renamed, and drones need a new
 > configuration. After the upgrade, the stock of 0.2.x is brought over with the operation
@@ -28,6 +28,7 @@ Contents:
 - [Upgrading from 0.1.x](#upgrading-from-01x)
 - [`upgradeStock`](#upgradestock)
 - [Filters and aspects](#filters-and-aspects)
+- [Pages](#pages)
 - [The data of a document](#the-data-of-a-document)
 - [Operations for people](#operations-for-people)
 - [Base templates of other modules](#base-templates-of-other-modules)
@@ -72,14 +73,17 @@ not render. Every document goes through a drone.
 | `i3cm/module.ts` | Module name and version, required modules, rooms, placement rule, profiles, carrier, operations, hooks, filters |
 | `i3cm/types/templates.ts` | The types |
 | `i3cm/aspects/templates.ts` | The aspects `templates`, `runs` and `renderings` |
-| `i3cm/i18n/de.ftl`, `i3cm/i18n/en.ftl` | Names and labels |
+| `i3cm/i18n/de.ftl`, `i3cm/i18n/en.ftl` | Names, labels and the texts of the pages |
+| `i3cm/ui/` | The browser code: page and node templates (`tpl.html`) and the components of the pages, one class per file; `tpl.ts` defines the tags |
 | `ops/logic/` | Crate `tpl-logic`: the operations, written against a small `Host` trait |
 | `ops/component/` | Crate `tpl-ops`: the WebAssembly component that connects `tpl-logic` to the kernel |
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`, `i3cm:module@0.11.0`), a copy from the kernel |
+| `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.3.0-alpha.1`, for kernel 0.12.7 or later (`minKernel`). It
+The module is called `tpl`, version `0.3.0-alpha.2`, for kernel 0.12.7 or later (`minKernel`). It
 requires the modules `base`, `dms` and `tasks`. It has three rooms: `tpl`, `tpl/active` and
-`tpl/requests` (see [Rooms and rights](#rooms-and-rights)).
+`tpl/requests` (see [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame
+(see [Pages](#pages)).
 
 The three workers are in `worker/` (`templates`), `worker-office/` (`templates-office`)
 and `worker-latex/` (`templates-latex`). They are described in [README.md](README.md). They are
@@ -256,8 +260,9 @@ A data operation runs with the rights of whoever asks for a document, and the te
 author chooses it. So the tenant decides which operations are fit for that. See
 [`op`: an operation computes the data](#op-an-operation-computes-the-data).
 
-A new tenant has no `tpl:Config` until an administrator creates it. Without it no data
-operation is allowed. In a tenant that comes from 0.2, `upgradeStock` creates it from the
+A new tenant has no `tpl:Config` until an administrator creates it, on the page "Template
+settings" (see [Pages](#pages)) or through the object API. Without it no data operation is
+allowed. In a tenant that comes from 0.2, `upgradeStock` creates it from the
 `tpl:Settings` objects.
 
 ### `tpl:Generated`
@@ -593,10 +598,11 @@ characters. A failure that `fail` reports with `retry` below the third attempt i
 `tpl`. The id of the object is in `objectId` of the mark, not in the subject. A run with
 `retryFailed` deletes the marks and with them the tasks.
 
-The tasks show as ordinary rows in the task list of the module `tasks`. Pages of this module
-that open from such a row (the failed documents of a steward, the marks of an administrator)
-are not built yet; until then the steward works with the filter `@tpl:failedRenderings`, the
-aspect `renderings` and the operations.
+The tasks show as ordinary rows in the task list of the module `tasks`; a row does not open a
+page of this module yet. The steward works on the page "Handle failed documents" (see
+[Pages](#pages)), which lists the failed documents of the steward's rooms through the filter
+`@tpl:failedRenderings`. The marks of `upgradeStock` have no page; an administrator reads the
+task, fixes the cause and runs `upgradeStock` with `retryFailed`.
 
 ## Hooks
 
@@ -640,7 +646,7 @@ Steps for the operator (1, 2 and 6) and the tenant administrator (3 to 5):
 
 1. **Stop the tenant's drones.** Then none of them holds a lock on an open job.
 2. Upgrade the kernel to 0.12.7 or later, install `dms` 0.6.0-alpha.2 or later and `tasks`
-   0.7.0-alpha.11 or later (the versions the module is built against), then `tpl` 0.3.0-alpha.1.
+   0.7.0-alpha.11 or later (the versions the module is built against), then `tpl` 0.3.x.
 3. In each tenant, an account with `tpl:admin` (or a tenant administrator) calls
    `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an answer has no
    `more`**. See [`upgradeStock`](#upgradestock). If the last answer has `failed` above 0, look
@@ -862,6 +868,81 @@ Aspects:
 - `renderings`: the documents that wait or have failed, grouped by `state`, then `errorId`. A
   node shows `state`, `requestedAt`, `attempts`, `errorId` and the name of the template, and
   the texts as `data.json` and `error.txt`.
+
+## Pages
+
+The module brings three pages for the browser frame (kernel 0.12.1 or later) and templates for
+the nodes of its aspects. Who sees a page is a matter of visibility; every call a page makes is
+checked by the server with the caller's rights. Someone who holds only `tpl:user` sees no page
+of the module.
+
+| Page | Level | Title | Listed for |
+|---|---|---|---|
+| `main` | `work` | Maintain templates | whoever may write `tpl:Template` in the room `tpl` (`tpl:author`) |
+| `renderings` | `work` | Handle failed documents | holders of `tpl:steward` at any room, guardians and tenant administrators |
+| `config` | `moduleadmin` | Template settings | whoever may write `tpl:Config` in the room `tpl` (`tpl:admin`, tenant administrators) |
+
+**Maintain templates** lists every template the caller reads (`GET /v1/types/tpl:Template/objects`
+and a batch read), grouped by status (`draft`, `active`, `retired`, the last folded), with a
+filter over the name. A row opens the template's node in the aspect `templates`; the node is
+found with `POST /v1/aspects/tpl:templates/locate` when the row is clicked. Templates are
+created and their attributes (also `status`) changed in the frame's object forms. In the node of
+a template the component `<tpl-template-files>` works with its files:
+
+- **Template file:** set or replace it. The file goes up with an upload token
+  (`POST /v1/upload-tokens`, then the upload address) and is attached in one order with the
+  operation `content` against the version read, which also sets the file name and the media
+  type. So it gives a new template its first file and changes the format. The extension decides
+  the media type: `.typ`, `.docx`, `.odt`, `.tex`; another file is not sent. If the picked or the
+  stored file does not fit `engine`, the page says so (and sends the file anyway: change `engine`
+  in the form). A ticket an order did not use is released.
+- **Sample data and description:** replace `sample.json` (checked as JSON first) and
+  `description.md` with `PUT /v1/aspects/tpl:templates/file`.
+- **Assets:** add a file into the folder `assets` (`POST /v1/aspects/tpl:templates/drop`). A file
+  whose name the folder holds already is not sent, as `request` refuses a template with two
+  assets of one name; assets are replaced, deleted and renamed through the API.
+- A file that is there already is replaced only after a question.
+
+**Handle failed documents** lists the failed documents the caller reads, through the named
+filter (`GET /v1/types/tpl:Rendering/objects?where=@tpl:failedRenderings`, 200 per page, read on
+until an empty page) and a batch read with references (50 per call). It shows only attributes of
+`tpl:Rendering`: when it was requested, the attempts, the error id and the beginning of the id.
+It never shows the title of a document, which the steward usually does not read. The documents
+are grouped by template (with its status, and a hint when it is not active, because `retry`
+refuses then) and by error id; documents whose template the caller cannot read form a group of
+their own.
+
+- **Details** open in the row: the error text, a button that downloads the data
+  (`data.json`, read through the frame's authenticated `api`), the address of the document on
+  this page and the buttons for this document.
+- **Retry** and **Discard** act on the selection (one, a group, all loaded), 50 documents per
+  call, one call after the other, each with its own `Idempotency-Key`. `discard` asks first.
+  The result names what was retried, deleted and released (a document someone put a file into
+  stays) and each refusal with its text; for `tpl.no_data` the page says to discard the
+  document, whoever needs it asks for it again. If a call fails as a whole (for example
+  `lock.held`), the page stops, keeps the documents not yet handled selected and marks the
+  document the error names.
+- Opened for a node (`#p=tpl/renderings&a=tpl:renderings&n=<node>`), the page pins that
+  document on top and opens it.
+- The page offers no `request`: that reads the data again with the rights of the caller.
+
+**Template settings** (transitional: it goes when the kernel's shared settings page shows a
+module's configuration to whoever may write it) edits `dataOperations` of `tpl:Config`, one
+operation per line; it takes only names `ns:…Data` of another module, the operations a data rule
+may name. It reads `GET /v1/modules/tpl/config` and writes with an order: an `update` against the
+version read, or, where there is no configuration yet, a `create` of `tpl:Config` in the room
+`tpl`. When someone else wrote meanwhile (`version.changed`, `config.exists`), it shows their
+state and keeps the input.
+
+**Node templates.** The node of a template shows `kind`, `engine`, `output`, `forType`, its
+status and `<tpl-template-files>`; the node of a document in the aspect `renderings` shows its
+state, `requested`, `attempts`, `error`, `template` and `<tpl-resolve>` ("Retry" for a failed
+document, "Discard" for a waiting or failed one, after a question); the node of a run shows
+`<tpl-run-progress>`, which counts with `runState` when asked (at most ten calls in one go).
+
+**Signals.** A failed document carries the signal class `error`, a draft template `draft`, a
+retired one `neutral`; waiting documents and active templates carry none. The page shows them
+as `<base-signal>` with the text inside.
 
 ## The data of a document
 
@@ -2042,21 +2123,29 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 `World` is a model and does not replace a test against the kernel.
 
+The declaration of the pages and the browser components are tested with Node 22.6 or later
+(`test/`), the components against the minimal DOM and the `@i3cm/ui` of the kernel checkout; see
+[docs/developer/building-and-testing.md](docs/developer/building-and-testing.md).
+
 Version 0.2 was tested end to end against a running kernel with a drone in job mode (Typst,
-DOCX, DOCX to PDF with LibreOffice, LaTeX). For 0.3.0-alpha.1 that test against a running
+DOCX, DOCX to PDF with LibreOffice, LaTeX). For 0.3 that test against a running
 kernel is still to come; see [Known limitations](#known-limitations).
 
 ## Known limitations
 
-- **0.3.0-alpha.1 is a pre-release.** The new flow is covered by the native tests; it is not
-  yet tested end to end against a running kernel with drones. Not yet measured against the
-  kernel's time limit for an operation (10 s): one page of `startRun` with 50 documents, one
-  page of `runState` with 500, and an `upgradeStock` call that converts a job with 4 MiB of
-  data. Lower `limit` if a call comes near it. `upgradeStock` stops itself after 5 s. The unit
-  tests are not yet checked by a mutation run.
-- **No pages yet.** The module registers no pages: no view for authors, none for the failed
-  documents of a steward, none for the marks of `upgradeStock`. Tasks show as ordinary rows in
-  the task list of `tasks`; the module's configuration is kept through the object API.
+- **0.3.0-alpha.2 is a pre-release.** The new flow is covered by the native tests; it is not yet
+  tested end to end against a running kernel with drones. The pages are covered by component tests
+  against the frame's test DOM, not yet in a browser against a running kernel. Not yet measured
+  against the kernel's time limit for an operation (10 s): one page of `startRun` with 50
+  documents, one page of `runState` with 500, and an `upgradeStock` call that converts a job with
+  4 MiB of data. Lower `limit` if a call comes near it. `upgradeStock` stops itself after 5 s. The
+  unit tests are not yet checked by a mutation run.
+- **What the pages do not offer.** No page for the marks of `upgradeStock`. No page for users
+  and for whoever asked for a document: they follow their documents in the lists of `dms` and
+  through `tpl:state`. A template file is replaced, not edited in the browser; assets are
+  added, but deleted and renamed only through the API. The steward's page shows messages in the
+  page, not in the frame's message bar, and is listed for guardians and tenant administrators as
+  well (possibly empty), because the kernel cannot yet check a right without a fixed room.
 - **A waiting or failed document cannot be deleted by hand.** The kernel wants `delete` on
   every explicit type of an object; people hold none on `tpl:Rendering`. Use `discard`. The
   same holds for a made document with `tpl:Generated`, as before: only someone with `delete`

@@ -36,11 +36,18 @@ jobs:
         for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done
       clippy-args: --workspace --all-targets -- -D warnings
       # The unit tests of tpl-logic read the catalog typecat writes for this module (TPL_CATALOG).
+      # The tests of the declaration and of the browser components (test/) run with Node against
+      # the frame of the kernel checkout (I3CM_FRAME_UI); without it they fail.
       test-command: >-
         set -- ;
         while read -r f; do set -- "$@" --module "$f"; done < "$RUNNER_TEMP/module-args" ;
         node "$GITHUB_WORKSPACE/.i3cm-kernel/tools/typecat/typecat.mjs" "$GITHUB_WORKSPACE/.i3cm-kernel/types"
         "$@" --module "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/tpl-catalog.json" &&
+        node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<6)) { console.error("node >= 22.6 needed"); process.exit(1) }' &&
+        node --test "$GITHUB_WORKSPACE/test/module.test.mjs" &&
+        I3CM_FRAME_UI="$GITHUB_WORKSPACE/.i3cm-kernel/ui"
+        node --experimental-strip-types --import "$GITHUB_WORKSPACE/test/ui/frame-hook.mjs"
+        --test "$GITHUB_WORKSPACE"/test/ui/*.test.mjs &&
         export TPL_CATALOG="$RUNNER_TEMP/tpl-catalog.json" &&
         cargo test --locked -p tpl-logic &&
         for d in .. ../worker ../worker-office ../worker-latex; do

@@ -1,0 +1,67 @@
+<template data-page="tpl" data-name="main">
+  <style>
+    tpl-template-list, tpl-failed-list, tpl-config { display: block; padding: 12px; }
+    .tpl-group { margin: 8px 0; }
+    .tpl-group-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-weight: var(--fontWeightSemibold, 600); }
+    .tpl-rows { border-collapse: collapse; width: 100%; }
+    .tpl-rows th, .tpl-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .tpl-link { background: none; border: none; padding: 0; color: var(--colorBrandForeground1, #0f6cbd); text-decoration: underline; cursor: pointer; font: inherit; }
+    .tpl-status, .tpl-hint { color: var(--colorNeutralForeground2, #616161); }
+    .tpl-error, .tpl-refused { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .tpl-marked { outline: 2px solid var(--colorPaletteRedBorderActive, #c50f1f); }
+    .tpl-filter { margin-bottom: 8px; min-width: 16em; }
+  </style>
+  <tpl-template-list></tpl-template-list>
+</template>
+<template data-page="tpl" data-name="renderings">
+  <style>
+    tpl-failed-list { display: block; padding: 12px; }
+    .tpl-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+    .tpl-group { margin: 12px 0; }
+    .tpl-group-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-weight: var(--fontWeightSemibold, 600); }
+    .tpl-rows { border-collapse: collapse; width: 100%; }
+    .tpl-rows th, .tpl-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .tpl-link { background: none; border: none; padding: 0; color: var(--colorBrandForeground1, #0f6cbd); text-decoration: underline; cursor: pointer; font: inherit; }
+    .tpl-id { font-family: monospace; }
+    .tpl-error-text { white-space: pre-wrap; max-height: 16em; overflow: auto; }
+    .tpl-status, .tpl-hint { color: var(--colorNeutralForeground2, #616161); }
+    .tpl-error, .tpl-refused { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .tpl-marked { outline: 2px solid var(--colorPaletteRedBorderActive, #c50f1f); }
+  </style>
+  <tpl-failed-list></tpl-failed-list>
+</template>
+<template data-page="tpl" data-name="config">
+  <style>
+    tpl-config { display: block; padding: 12px; max-width: 48em; }
+    .tpl-field { display: flex; flex-direction: column; gap: 4px; }
+    .tpl-operations { font-family: monospace; }
+    .tpl-status, .tpl-hint { color: var(--colorNeutralForeground2, #616161); }
+    .tpl-error, .tpl-conflict { color: var(--colorPaletteRedForeground1, #b10e1c); }
+  </style>
+  <tpl-config></tpl-config>
+</template>
+<template data-aspect="templates" data-type="tpl:Template">
+  <div class="tpl-template">
+    <div><span data-label="kind"></span>: <span data-attr="kind"></span></div>
+    <div><span data-label="engine"></span>: <span data-attr="engine"></span></div>
+    <div><span data-label="output"></span>: <span data-attr="output"></span></div>
+    <div><span data-label="forType"></span>: <span data-attr="forType"></span></div>
+    <div><span data-label="status"></span>: <tpl-state attr="status"></tpl-state></div>
+    <tpl-template-files></tpl-template-files>
+  </div>
+</template>
+<template data-aspect="renderings" data-type="tpl:Rendering">
+  <div class="tpl-rendering">
+    <div><span data-label="state"></span>: <tpl-state attr="state"></tpl-state></div>
+    <div><span data-label="requested"></span>: <span data-attr="requested"></span></div>
+    <div><span data-label="attempts"></span>: <span data-attr="attempts"></span></div>
+    <div><span data-label="error"></span>: <span data-attr="error"></span></div>
+    <div><span data-label="template"></span>: <span data-attr="template"></span></div>
+    <tpl-resolve></tpl-resolve>
+  </div>
+</template>
+<template data-aspect="runs" data-type="tpl:Run">
+  <div class="tpl-run-node">
+    <tpl-run-progress></tpl-run-progress>
+  </div>
+</template>

@@ -1,0 +1,64 @@
+import { I3cmElement, el } from "@i3cm/ui";
+import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question } from "./common.ts";
+
+/**
+ * `<tpl-resolve>`: ends one failed or waiting document. "Retry" only for `failed`, "Discard"
+ * for `open` and `failed`, after a question. The document is the node's object, or the attribute
+ * `document` (with `state`) in a row of the steward's list. A refusal in the answer is shown as a
+ * refusal, not as a success.
+ */
+export class ResolveElement extends I3cmElement {
+  busy = false;
+  asking = false;
+  result: HTMLElement | null = null;
+
+  /** The document and its state. */
+  target(): { id: string | null; state: string } {
+    const id = this.getAttribute("document") ?? this.context?.id ?? null;
+    const state = this.getAttribute("state") ?? String(this.context?.attrs?.state ?? "");
+    return { id, state };
+  }
+
+  override update(): void {
+    if (!this.api) return;
+    this.draw();
+  }
+
+  /** Call `retry` or `discard` for the document and show the outcome. */
+  async run(op: "retry" | "discard"): Promise<void> {
+    const { id } = this.target();
+    if (!id || this.busy) return;
+    this.busy = true;
+    this.asking = false;
+    this.result = null;
+    this.draw();
+    try {
+      const out = addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
+      this.result = outcomeView(this.t, out);
+      if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: [id] });
+    } catch (e) {
+      this.result = errorView(e);
+    } finally {
+      this.busy = false;
+      this.draw();
+    }
+  }
+
+  draw(): void {
+    const { id, state } = this.target();
+    if (!id || (state !== "open" && state !== "failed")) {
+      this.replaceChildren(...(this.result ? [this.result] : []));
+      return;
+    }
+    const retry = state === "failed"
+      ? el("button", { type: "button", class: "tpl-retry", "data-focus": `retry:${id}`, disabled: this.busy, onclick: () => void this.run("retry") }, this.t("tpl-ui-retry"))
+      : null;
+    const discard = el("button", { type: "button", class: "tpl-discard", "data-focus": `discard:${id}`, disabled: this.busy,
+      onclick: () => { if (!this.busy) { this.asking = true; this.draw(); } } }, this.t("tpl-ui-discard"));
+    const ask = this.asking
+      ? question(this.t, this.t("tpl-ui-discard-question", { count: 1 }), () => void this.run("discard"), () => { this.asking = false; this.draw(); })
+      : null;
+    const busy = this.busy ? el("p", { class: "tpl-status", "aria-busy": "true" }, this.t("tpl-ui-sending")) : null;
+    this.replaceChildren(el("div", { class: "tpl-resolve" }, retry, discard, ask, busy, this.result));
+  }
+}

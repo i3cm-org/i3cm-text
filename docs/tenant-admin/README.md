@@ -2,8 +2,11 @@
 
 A tenant administrator activates the module `tpl`, decides who may use, write and administer
 templates, names who looks after failed documents, keeps the list of data operations templates
-may call, and creates the drone accounts that render documents. Everything goes through the kernel's API; the kernel's own tenant
-administrator guide explains profiles, assignments and drone accounts in general.
+may call, and creates the drone accounts that render documents. Everything goes through the
+kernel's API; three pages of the module in the browser frame help with templates ("Maintain
+templates"), failed documents ("Handle failed documents") and the configuration ("Template
+settings"). The kernel's own tenant administrator guide explains profiles, assignments and drone
+accounts in general.
 
 | Page | Content |
 |---|---|
@@ -149,11 +152,23 @@ template. The steward needs it to look at the template that failed.
 Do not assign `tpl:steward` at the root with `profileRooms: false`: its holder would read the
 data of every waiting or failed document and the task part of every object in the tenant.
 
+**The page "Handle failed documents"** is listed for every holder of `tpl:steward`, whatever
+the room it is assigned at (and for guardians and tenant administrators, for whom it may be
+empty). It shows only the failed documents of the rooms where the steward reads them, grouped
+by template and error id, without the title of a document: when it was requested, the attempts,
+the error id and the beginning of its id. A row opens its details: the error text, the data as a
+download and the buttons for this document. The steward selects one, a group or all loaded
+documents and calls "Retry" or "Discard"; the page sends them 50 at a time and lists what was
+done and what was refused, with a text for each refusal. A document refused with `tpl.no_data`
+failed at the request and holds no data: it cannot be retried. Discard it; whoever needs it asks
+for it again. If a call fails as a whole (say, a drone holds a lock), the page stops, keeps the
+rest selected and marks the document the error names: leave it out and try again.
+
 What a steward does:
 
 | Step | How |
 |---|---|
-| Find failed documents | the filter `@tpl:failedRenderings` (type `tpl:Rendering`), or the tasks with the role `tpl:steward` in the task list of the module `tasks`. The subject of a task is the template's name and the error id; it never names the document's title |
+| Find failed documents | the page "Handle failed documents", the filter `@tpl:failedRenderings` (type `tpl:Rendering`), or the tasks with the role `tpl:steward` in the task list of the module `tasks`. The subject of a task is the template's name and the error id; it never names the document's title |
 | Read the cause | the text `tpl:renderingError` of the document (in the aspect `renderings`: `error.txt`, next to `data.json`) |
 | Try again with the same data | `tpl:retry {"document"}` or `{"documents": […]}`, at most 50. The document goes back to `open` with the template as it is now; the usual occasion is a corrected template. Documents that failed at the request hold no data (`tpl.no_data`): they are asked for again |
 | Give up | `tpl:discard {"document"}` or `{"documents": […]}`: deletes the document. Whoever asked for a document may also discard it, open or failed |
@@ -171,9 +186,8 @@ new failure does not update such a task; find the document with the filter
 takes the task off the document: first unlink the task's own ends `assignees`, `editor`,
 `escalateTo` and `concerns` and take a `tasks:Deadline` off, then detach `tasks:Task`. A steward
 may assign the task to themselves or attach a deadline, as the profiles of `tasks` allow; the
-module clears that away with the task. In this version the tasks are ordinary rows in the task
-list of `tasks`; pages of the module that open a failed document from its task come with a later
-version.
+module clears that away with the task. The tasks are ordinary rows in the task list of `tasks`;
+a row does not open the page "Handle failed documents" yet.
 
 Three rules follow from how the kernel treats objects with several types:
 
@@ -197,7 +211,17 @@ Three rules follow from how the kernel treats objects with several types:
 A template's data rule can name an operation of another module that computes the data (for
 example `sales:invoiceData`). Such an operation runs with the rights of the person who asks for
 the document, and the template's author chooses it. The tenant therefore decides which operations
-are fit for that ([0012](../decisions/0012-data-operations-allow-list.md)):
+are fit for that ([0012](../decisions/0012-data-operations-allow-list.md)).
+
+**The page "Template settings"** (under administration, for whoever may write `tpl:Config` in the
+room `tpl`: `tpl:admin` and tenant administrators) shows the list, one operation per line, each a
+data operation of another module (`ns:…Data`, for example `sales:invoiceData`). Saving creates the
+configuration where there is none and otherwise changes it against the state read; if someone else
+changed it meanwhile, the page shows their state and keeps the input. The page is transitional: it
+goes when the kernel's shared settings page shows a module's configuration to whoever may write it
+([0029](../decisions/0029-transitional-settings-page.md)).
+
+The same through the API:
 
 ```json
 {"ops": [{"op": "create", "room": "<id of room tpl>",
@@ -205,8 +229,8 @@ are fit for that ([0012](../decisions/0012-data-operations-allow-list.md)):
 ```
 
 - `tpl:Config` is the module's configuration: one object per tenant, in the room `tpl`, kept by
-  `tpl:admin`. It is reached through the object API (create it once, then update it) and through
-  `GET /v1/modules/tpl/config`; the module has no page for it yet.
+  `tpl:admin`. It is reached through the page "Template settings", through the object API
+  (create it once, then update it) and through `GET /v1/modules/tpl/config`.
 - Without a configuration, no data operation is allowed (`tpl.operation_not_allowed`).
 - Names must have the form `ns:…Data` and belong to another module.
 - Changes apply from the next request.

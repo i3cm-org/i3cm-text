@@ -3,6 +3,9 @@ import { aspect } from "@i3cm/lib";
 const templateNode = {
   attributes: { name: "name", kind: "kind", engine: "engine", output: "output", status: "status", forType: "forType" },
   files: { "{_content.filename}": "_content", "sample.json": "_texts.sample", "description.md": "_texts.description" },
+  // `assets` must stay the only folder of a template node: the page `<tpl-template-files>`
+  // finds it as the one child that is neither a file nor an object, because the kernel names
+  // the folder's node after its translated label. A second folder breaks that choice.
   subNodes: { assets: { path: "assets", folder: true, dropType: "tpl:Asset" } },
   tabs: { renderings: { path: "renderings", columns: { state: "state", requested: "requestedAt", error: "errorId" } } },
 };
