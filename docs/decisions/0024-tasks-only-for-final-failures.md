@@ -26,9 +26,9 @@ may not read otherwise.
    deletes the document (or takes the task off, where someone put a file into it). Before taking
    it off, the module unlinks the ends a person may have set and the task holds (`assignees`,
    `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`) and takes off a deadline.
-   `tasks` refuses to link a task with a role into a series or under a whole (from 0.7.0-alpha.10);
-   a task linked so earlier is left as it is, since `tasks` refuses every change of it until an
-   administrator removes the link.
+   `tasks` refuses to link a task with a role into a series or under a whole, and its upgrade to
+   0.7.0-alpha.11 removes series links made earlier; a task still linked so is left as it is,
+   since `tasks` refuses every change of it.
 5. The data of a failed document stay, so that `retry` can make it again from the same data.
 6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off,
    every operation still works, and the failed document is still in the filter

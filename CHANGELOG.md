@@ -4,11 +4,11 @@
 
 For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface
 `i3cm:module@0.11.0`). Requires `base`, `dms` and `tasks`; built against `dms` 0.6.0-alpha.2 and
-`tasks` 0.7.0-alpha.10 (and fit for 0.7.0-alpha.11). A pre-release: the new flow is covered by the
-native tests and not yet tested end to end against a running kernel with drones. After the
-upgrade, stop the drones, call `tpl:upgradeStock` in each tenant until an answer has no `more`,
-assign `tpl:steward`, check the assignment of `tpl:renderer` and start the drones with their new
-configuration ([MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
+`tasks` 0.7.0-alpha.11. A pre-release: the new flow is covered by the native tests and not yet
+tested end to end against a running kernel with drones. After the upgrade, stop the drones, call
+`tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`, check the
+assignment of `tpl:renderer` and start the drones with their new configuration ([MODULE.md,
+Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
 
 **A part type on the document instead of a job queue**
 ([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
@@ -45,17 +45,18 @@ configuration ([MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
   only the module's parts and leaves the document (answer `state` `released`); `discard` does the
   same for one that had failed already (`released` in its answer). `runState` counts such
   documents under `released`.
-- The module's task is taken off with every end a person may set on it. A task linked into a
-  series or under a whole before `tasks` 0.7.0-alpha.10 is left as it is, neither taken off nor
-  updated (`tasks` refuses every change of it). A new final failure gives the module's task the
-  new subject and opens it. The module never writes
-  `done` or `cancelled` to a task, and writes `role` only when it attaches the task, with every
-  value it wants, since attaching again starts a task afresh.
+- The module's task is taken off with every end a person may set on it. A task still linked into a
+  series or under a whole (links from `tasks` before 0.7.0-alpha.10, which the upgrade to
+  0.7.0-alpha.11 removes) is left as it is, neither taken off nor updated. A new final failure
+  gives the module's task the new subject and opens it. The module never writes `done` or
+  `cancelled` to a task, and writes `role` only when it attaches the task, with every value it
+  wants, since attaching again starts a task afresh.
 - `discard` passes an error of the kernel in its check of the delete right on, instead of
   answering `tpl.foreign_type`.
-- A run holds its documents: new end `tpl:Run.documents`, kept at the run
-  ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect `runs` shows
-  no counters any more; `runState` counts.
+- A run holds its documents: new end `tpl:Run.renderedDocuments` (not `documents`: every object
+  has an end of that name as the target of `dms:Document.concerns`, and `runState` read that one),
+  kept at the run ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect
+  `runs` shows no counters any more; `runState` counts.
 - `tpl:Config` (a `base:ModuleConfig`, one object per tenant in the room `tpl`) replaces
   `tpl:Settings` for the allow-list of data operations
   ([decision 0026](docs/decisions/0026-configuration-type-replaces-settings.md)). Until

@@ -160,11 +160,11 @@ What a steward does:
 | Ask again with new data | `tpl:request {"document": …}`, by someone who may create documents in the room and write this document; it needs no steward |
 
 `retry`, `discard` and a new request take the task off; the module never sets a task to `done`,
-and `tasks` lets nobody close a task with a role. Only links made before `tasks` 0.7.0-alpha.10
-can keep the module from taking its task off: a task linked into a series or under a whole by
-then is left as it is, and every change of it is refused until the link is gone. Remove such
-links as the upgrade note of `tasks` says (an administrator unlinks them); after that the task
-can be taken off the document by an account with `tasks:worker` or a tenant administrator.
+and `tasks` lets nobody close a task with a role. Only a link made under `tasks` before
+0.7.0-alpha.10 (the task put into a series or under a whole) can keep the module from taking
+its task off; the upgrade to `tasks` 0.7.0-alpha.11 removes series links and reports a task it
+cannot handle. Unlink what it reports; after that an account with `tasks:worker`, or a tenant
+administrator, takes such a task off the document.
 A steward may assign the task to themselves or attach a deadline, as the profiles of `tasks`
 allow; the module clears that away with the task. In this version the tasks are ordinary rows in
 the task list of `tasks`; pages of the module that open a failed document from its task come

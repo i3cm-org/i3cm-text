@@ -41,10 +41,11 @@ Rules that hold for every operation except the hook:
   `tasks:Task` the module attached: unlink the ends a person may have set and that the task holds
   (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take off a
   `tasks:Deadline`, then detach. Links other tasks hold to it (`subtasks`, `occurrences`,
-  `currentOf`) can only stem from before `tasks` 0.7.0-alpha.10; they lie at objects the module
-  does not change, so the task is then left as it is, and not updated either (`tasks` refuses
-  every change of such a task), while the rest of the order goes on. The kernel checks an order
-  on its end state and refuses a link or a type left without its part.
+  `currentOf`) can only stem from `tasks` before 0.7.0-alpha.10 and outlive the upgrade to
+  0.7.0-alpha.11 only where it reported a failure; they lie at objects the module does not change,
+  so the task is then left as it is, and not updated either (`tasks` refuses every change of such
+  a task), while the rest of the order goes on. The kernel checks an order on its end state and
+  refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
 - Errors of the kernel pass through unchanged.
@@ -144,9 +145,10 @@ creates a second document: send an `Idempotency-Key`.
   failing data operation instead fails the whole call: the kernel aborts the order of a failed
   operation call.
 - The run lies in the caller's request room below `tpl/requests` and holds its documents at its
-  end `documents`, linked in the same order ([0027](../decisions/0027-a-run-holds-its-documents.md)).
-  The room work (find or create the room, assign `tpl:requester`) is done for the run only, last
-  ([MODULE.md, Request rooms](../../MODULE.md#request-rooms)).
+  end `renderedDocuments`, linked in the same order
+  ([0027](../decisions/0027-a-run-holds-its-documents.md)). The room work (find or create the
+  room, assign `tpl:requester`) is done for the run only, last ([MODULE.md, Request
+  rooms](../../MODULE.md#request-rooms)).
 - The query runs in the caller's identity, so a run covers only objects the caller may read.
 
 ## `state` and `runState`
@@ -175,13 +177,13 @@ creates a second document: send an `Idempotency-Key`.
 { "total": 3, "open": 0, "failed": 1, "done": 1, "gone": 1, "next": null }
 ```
 
-- `runState` is for whoever reads the run (`tpl.not_found` otherwise). The carrier counts over
-  the run's end `documents`, at most 500 per call. `next` is the position to pass as `after`, or
-  `null` at the end; the caller adds the pages up.
+- `runState` is for whoever reads the run (`tpl.not_found` otherwise). The carrier counts over the
+  run's end `renderedDocuments`, at most 500 per call. `next` is the position to pass as `after`,
+  or `null` at the end; the caller adds the pages up.
 - `total` is the run's attribute. `gone` is in the last answer only: documents the run counted
   that are linked no more (discarded or deleted). `released` counts documents someone put a file
   into: still linked, without `tpl:Rendering` and `tpl:Generated`.
-- The pages are positions in the run's end `documents`. A document deleted between two calls
+- The pages are positions in the run's end `renderedDocuments`. A document deleted between two calls
   moves the later ones up, so a page may count one twice or miss one; the counts are exact only
   while nothing of the run is deleted.
 
