@@ -966,6 +966,56 @@ fn t35(cat: &Catalog) {
     assert_eq!(r["state"], "failed");
     let o = w.obj(&d).unwrap();
     assert_eq!(o.parts[TASK]["subject"], "Letter B: tpl.data_too_large");
+    // a task left on by retry: store makes one more attempt, and leaves it while the link stays
+    let left = |d: &str| {
+        let occurrence = task("occurrence");
+        w.link(&occurrence, "tasks:Task.series", d);
+        ok(w.call(STEWARD, "retry", json!({ "document": d })));
+        assert!(carries(w, d, TASK));
+        occurrence
+    };
+    let d = failed(&s, "N", &s.doc);
+    left(&d);
+    ok(store(w, &d));
+    let o = w.obj(&d).unwrap();
+    assert!(o.carries(GENERATED) && o.carries(TASK) && !o.carries(RENDERING));
+    assert_eq!(o.parts[TASK]["status"], "open");
+    // without the link by then, store takes it off
+    let d = failed(&s, "N", &s.doc);
+    let occurrence = left(&d);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "unlink", "id": occurrence, "end": "series", "reference": "tasks:Task.series" }]),
+    ));
+    ok(store(w, &d));
+    let o = w.obj(&d).unwrap();
+    assert!(o.carries(GENERATED) && !o.carries(TASK));
+    // a file put in: fail releases the document and leaves a linked task of the module as it is
+    let d = failed(&s, "N", &s.doc);
+    left(&d);
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    assert_eq!(ok(fail(w, &d, "retry"))["state"], "released");
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.types, vec![DOCUMENT.to_string(), TASK.to_string()]);
+    assert_eq!(o.parts[TASK]["role"], "tpl:steward");
+    // and a task of someone else as well
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": TASK, "values": { "subject": "check", "status": "open", "role": "dms:archivist" } }]),
+    ));
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    assert_eq!(ok(fail(w, &d, "failed"))["state"], "released");
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.types, vec![DOCUMENT.to_string(), TASK.to_string()]);
+    assert_eq!(o.parts[TASK]["subject"], "check");
+    // an error of the kernel in the delete check of discard fails the call
+    let d = ask(&s, "N", &s.doc);
+    w.fail_may(&d, "delete", Some("module.timeout"));
+    let e = err(w.call(STEWARD, "discard", json!({ "document": d })));
+    assert_eq!(eid(&e), "module.timeout");
+    assert!(w.obj(&d).is_some());
+    w.fail_may(&d, "delete", None);
     // an id the kernel cannot read is refused like an unknown one
     let r = ok(w.call(STEWARD, "retry", json!({ "document": "not an id" })));
     assert_eq!(

@@ -141,6 +141,8 @@ pub struct World {
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
     get_fails: RefCell<BTreeMap<String, String>>,
+    /// `id art` -> error id of `may`
+    may_fails: RefCell<BTreeMap<String, String>>,
     /// Objects every write to which fails with the given error id (a lock someone holds).
     write_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
@@ -196,6 +198,7 @@ impl World {
             order_refs: RefCell::new(Default::default()),
             log: RefCell::new(vec![]),
             get_fails: RefCell::new(BTreeMap::new()),
+            may_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
             clock: Cell::new(0),
@@ -445,6 +448,16 @@ impl World {
         match error_id {
             Some(e) => f.insert(id.into(), e.into()),
             None => f.remove(id),
+        };
+    }
+
+    /// Every `may(id, art)` fails with the kernel error `error_id`; `None` ends it.
+    pub fn fail_may(&self, id: &str, art: &str, error_id: Option<&str>) {
+        let mut f = self.may_fails.borrow_mut();
+        let key = format!("{id} {art}");
+        match error_id {
+            Some(e) => f.insert(key, e.into()),
+            None => f.remove(&key),
         };
     }
 
@@ -1666,12 +1679,12 @@ impl World {
             .any(|t| cat.chain(t).iter().any(|c| c == type_))
     }
 
-    /// The end state of an order: preconditions, links of types taken off, the rule of tasks.
     /// The checks of the tasks module on what an operation wrote to `tasks:Task`: a written role
     /// must belong to a module whose type the object carries (`tasks.role_invalid`), and on an
     /// object of another module only that module's carrier writes it (`tasks.role_reserved`); a
-    /// task with a role is never closed (`tasks.status_reserved`). The guardian writes test data
-    /// past the last two.
+    /// task with a role is never closed (`tasks.status_reserved`). The tasks module excepts nobody;
+    /// the exception of the guardian from the last two exists only so that tests can set up data
+    /// (a task of another module, a task closed on an earlier version).
     fn task_rule(&self, who: &str, id: &str, written: &Value) -> Result<(), String> {
         let st = self.st.borrow();
         let Some(o) = st.objects.get(id) else {
@@ -1732,6 +1745,7 @@ impl World {
         Ok(())
     }
 
+    /// The end state of an order: preconditions, links of types taken off, the rule of tasks.
     fn end_state(
         &self,
         touched: &BTreeSet<String>,
@@ -2085,6 +2099,9 @@ impl Host for Handle<'_> {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.w.note(&self.who, "may", &format!("{id} {art}"));
+        if let Some(e) = self.w.may_fails.borrow().get(&format!("{id} {art}")) {
+            return Err(kerr(e, "injected"));
+        }
         // as the kernel: an id it cannot read as one is an error, not `false`
         if id.contains(char::is_whitespace) {
             return Err(kerr("request.bad_id", "not an object id"));
