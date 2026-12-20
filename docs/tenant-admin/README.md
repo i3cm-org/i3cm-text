@@ -234,6 +234,9 @@ The same through the API:
 - Without a configuration, no data operation is allowed (`tpl.operation_not_allowed`).
 - Names must have the form `ns:…Data` and belong to another module.
 - Changes apply from the next request.
+- Do not delete the configuration on a kernel before 0.12.9: such a kernel still counts the
+  deleted object, so creating it again fails with `config.exists`, for tenant administrators too.
+  To empty it, save an empty list instead.
 - `tpl:Config` replaces `tpl:Settings` of 0.2. `upgradeStock` moves the lists of the settings
   objects into the configuration and deletes them; until it has run, the module reads both, so no
   permission lapses in between. Do not create `tpl:Settings` any more.

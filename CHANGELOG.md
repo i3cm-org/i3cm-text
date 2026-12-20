@@ -1,10 +1,13 @@
 # Changelog of the module `tpl`
 
-## 0.3.0-alpha.2 (unreleased)
+## 0.3.0-alpha.2 (2026-12-20)
 
 Pages for the browser frame; nothing else changes. Same kernel (0.12.7 or later) and modules
 (`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11); no new right, no new profile, no upgrade step.
 The package now carries browser code (`ui/tpl/`); pages count after the server's next start.
+The calls of the pages were tried against a running kernel 0.12.8; the pages were not yet
+shown in a browser. On a kernel before 0.12.9, do not delete `tpl:Config`: creating it again
+fails with `config.exists` (save an empty list instead).
 
 - **Maintain templates** (`main`, level `work`, for whoever may write `tpl:Template` in the room
   `tpl`): every template by status, with a filter over the name; a row opens the template's node.

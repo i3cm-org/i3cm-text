@@ -2133,9 +2133,13 @@ kernel is still to come; see [Known limitations](#known-limitations).
 
 ## Known limitations
 
-- **0.3.0-alpha.2 is a pre-release.** The new flow is covered by the native tests; it is not yet
-  tested end to end against a running kernel with drones. The pages are covered by component tests
-  against the frame's test DOM, not yet in a browser against a running kernel. Not yet measured
+- **0.3.0-alpha.2 is a pre-release.** The new flow is covered by the native tests and was tried
+  against a running kernel with simulated drones (no real rendering). The pages are covered by
+  component tests against the frame's test DOM; their calls were tried against a running kernel,
+  but not yet in a browser.
+- **Do not delete `tpl:Config` on a kernel before 0.12.9.** Such a kernel still counts the deleted
+  object, so creating the configuration again fails with `config.exists`, also on the page
+  "Template settings" and for tenant administrators. Save an empty list instead. Not yet measured
   against the kernel's time limit for an operation (10 s): one page of `startRun` with 50
   documents, one page of `runState` with 500, and an `upgradeStock` call that converts a job with
   4 MiB of data. Lower `limit` if a call comes near it. `upgradeStock` stops itself after 5 s. The
