@@ -1,35 +1,22 @@
-//! `guardJobDelete`: the `before` hook on deleting a `tpl:Job`. A job goes only when it is
-//! `done` or `failed`; who may delete it is decided by the room it lies in.
+//! `guardFreeze`: the `before` hook on freezing an object that carries `tpl:Rendering`. A frozen
+//! document takes no content any more, so one still waiting for its rendering, or failed, could
+//! never be finished nor ended. The hook refuses the freeze while the part type is attached; once
+//! the document is made (`tpl:Generated`) or discarded, nothing holds it.
 
 use serde_json::{Value, json};
 
-use crate::view::attr;
-use crate::{Host, JOB, error, required};
+use crate::{error, required};
 
-pub fn guard_job_delete(caller: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn guard_freeze(params: &Value) -> Result<Value, String> {
     let id = required(
         params,
         "id",
-        "the hook is called by the kernel with the job's id",
+        "the hook is called by the kernel with the object's id",
     )?;
-    // only "cannot be read" becomes tpl.not_found; any other error of the kernel passes unchanged
-    let view = caller
-        .get(id)
-        .map_err(|e| match crate::error_id(&e).as_deref() {
-            Some("object.not_found" | "rights.denied") => error(
-                "tpl.not_found",
-                "no such job",
-                json!({ "id": id, "hint": "give the id of a job you may read" }),
-            ),
-            _ => e,
-        })?;
-    let state = attr(&view, JOB, "state").unwrap_or("");
-    if matches!(state, "done" | "failed") {
-        return Ok(json!({}));
-    }
+    // the kernel runs the hook only for an object that carries tpl:Rendering
     Err(error(
-        "tpl.job_open",
-        "the job is still open and cannot be deleted",
-        json!({ "id": id, "state": state, "hint": "wait until the job is done or failed; a job no drone finishes ends with tpl:fail" }),
+        "tpl.rendering_open",
+        "the document is still waiting for its rendering and cannot be frozen",
+        json!({ "id": id, "hint": "freeze it once it is made; tpl:state tells how far it is, tpl:discard ends one that is not wanted" }),
     ))
 }

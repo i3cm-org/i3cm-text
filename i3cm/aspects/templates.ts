@@ -4,7 +4,7 @@ const templateNode = {
   attributes: { name: "name", kind: "kind", engine: "engine", output: "output", status: "status", forType: "forType" },
   files: { "{_content.filename}": "_content", "sample.json": "_texts.sample", "description.md": "_texts.description" },
   subNodes: { assets: { path: "assets", folder: true, dropType: "tpl:Asset" } },
-  tabs: { jobs: { path: "jobs", columns: { state: "state", requested: "requestedAt", title: "title", error: "errorId" } } },
+  tabs: { renderings: { path: "renderings", columns: { state: "state", requested: "requestedAt", error: "errorId" } } },
 };
 
 const assetNode = {
@@ -12,33 +12,32 @@ const assetNode = {
   files: { "{name}": "_content" },
 };
 
-/** Templates by kind, then status; assets as a folder, the jobs as a tab. */
+/** Templates by kind, then status; assets as a folder, the documents waiting or failed as a tab
+ *  (filled for whoever reads `tpl:Rendering`). */
 export const templates = aspect("templates", {
   entry: { type: "tpl:Template", groupBy: ["kind", "status"] },
   nodes: { "tpl:Template": templateNode, "tpl:Asset": assetNode },
 });
 
-/** Runs with their progress, counted from their jobs. */
+/** Runs with their documents. The progress comes from the operation `runState`: the owner of a
+ *  run does not read the renderings of documents in other rooms. */
 export const runs = aspect("runs", {
   entry: { type: "tpl:Run" },
   nodes: {
     "tpl:Run": {
-      attributes: { filter: "filter", requested: "requestedAt", total: "total",
-        done: "jobs.where(state = 'done').count()", failed: "jobs.where(state = 'failed').count()",
-        open: "jobs.where(state = 'open').count()", template: "template.name" },
-      tabs: { jobs: { path: "jobs", columns: { title: "title", state: "state", error: "errorId" } } },
+      attributes: { filter: "filter", requested: "requestedAt", total: "total", template: "template.name" },
+      tabs: { documents: { path: "documents" } },
     },
   },
 });
 
-/** Jobs by state; the failed ones with their error. */
-export const jobs = aspect("jobs", {
-  entry: { type: "tpl:Job", groupBy: ["state"] },
+/** Documents waiting for their rendering or failed, by state, then error; with data and error. */
+export const renderings = aspect("renderings", {
+  entry: { type: "tpl:Rendering", groupBy: ["state", "errorId"] },
   nodes: {
-    "tpl:Job": {
-      attributes: { title: "title", state: "state", requested: "requestedAt", attempts: "attempts", error: "errorId", template: "template.name" },
-      files: { "data.json": "_texts.data", "error.txt": "_texts.error" },
-      tabs: { subjects: { path: "subjects" } },
+    "tpl:Rendering": {
+      attributes: { state: "state", requested: "requestedAt", attempts: "attempts", error: "errorId", template: "template.name" },
+      files: { "data.json": "_texts.renderingData", "error.txt": "_texts.renderingError" },
     },
   },
 });

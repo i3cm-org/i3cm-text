@@ -1,43 +1,51 @@
-//! `upgradeStock {next?, limit?, retryFailed?}`: brings the stock of versions before 0.2.0 over, one
-//! budgeted part per call, as the module's carrier `system`.
+//! `upgradeStock {next?, limit?, retryFailed?}`: brings the stock of earlier versions over to 0.3,
+//! one budgeted part per call, as the module's carrier `system`.
 //!
-//! Up to 0.1.9 jobs and runs lay in the room `tpl`, and conditions on the profile `tpl:user` let
-//! each account read its own. From 0.2.0 on they lie in the request room of their requester under
-//! `tpl/requests`. The steps, in this order:
+//! The steps, in this order:
 //!
-//! 1. `clearFailures` (only in a run with `retryFailed`): deletes the failure marks.
-//! 2. `jobs`: every `tpl:Job` lying in the room `tpl` moves into the request room of the account in
-//!    `requestedBy` (place there, remove from `tpl`); the room is found or created.
-//! 3. `runs`: the same for every `tpl:Run`.
-//! 4. `report`: counts the failure marks; only reads, in a call of its own.
+//! 1. `clearFailures` (only in a run with `retryFailed`): deletes the failure marks; their tasks
+//!    end with them.
+//! 2. `config`: the `tpl:Settings` of earlier versions become the one `tpl:Config` (the union of
+//!    their `dataOperations`) and are deleted.
+//! 3. `runs`: runs that still lie in the room `tpl` (left from 0.1) move into the request room of
+//!    their account.
+//! 4. `jobs`: every `tpl:Job` of 0.2 is taken apart where it lies. An open job becomes a document
+//!    waiting for its rendering, with the job's data, hashes, attempts and error; a done job links
+//!    its document to its run; failed and incomplete jobs are deleted. Each job in an order of its
+//!    own that also deletes it, so no job is ever converted twice.
+//! 5. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
+//! 6. `report`: counts the failure marks; only reads, in a call of its own.
 //!
-//! Steps 2 and 3 find their work by listing what still lies in the room `tpl` (`room-children`):
-//! an object leaves that list when it moves, so a run from the beginning over a stock brought over
-//! writes nothing. An object without a readable account stays in `tpl` and is counted as an
-//! orphan. Placing and removing are free on frozen objects, so a frozen job moves like any other
-//! and is counted in `frozen`. Nobody gets an assignment here: an account gets `tpl:requester` at
-//! its request room with its next `request` or `startRun`.
+//! A run from the beginning over a stock brought over writes nothing.
 //!
 //! A failing write aborts the whole order of the call (the kernel has no savepoints), so the call
 //! answers `tpl.upgrade_object_failed` with a `next` that starts where the call began and names
 //! the object in `skip`. The call with that `next` passes the object over and writes a mark
-//! (`tpl:UpgradeFailure` in the room `tpl`); every later call passes a marked object over, until
-//! a run with `retryFailed` deletes the marks and tries again. Errors that say nothing about the
-//! one object (`order.retry`, `module.…`, `rights.denied`, `placement.denied`, `room.…`,
-//! `grant.…`) are passed on unchanged and never lead to a mark; the caller repeats the call once
-//! the cause is gone. A run whose objects fail [`SYSTEMIC_AFTER`] times with the same error id
-//! (other than `lock.held`, which concerns one object) stops with `tpl.upgrade_systemic`.
+//! (`tpl:UpgradeFailure` with a `tasks:Task` for the role `tpl:admin`, in the room `tpl`); every
+//! later call passes a marked object over, until a run with `retryFailed` deletes the marks and
+//! tries again. Errors that say nothing about the one object (`order.retry`, `module.…`,
+//! `rights.denied`, `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and
+//! never lead to a mark; the caller repeats the call once the cause is gone. A run whose objects
+//! fail [`SYSTEMIC_AFTER`] times with the same error id (other than `lock.held`, which concerns one
+//! object) stops with `tpl.upgrade_systemic`.
 //!
 //! Each call handles at most `limit` objects (default [`DEFAULT_LIMIT`]), finds request rooms for
-//! at most [`ROOMS_PER_CALL`] accounts and starts no further object after [`DEADLINE_MS`].
+//! at most [`ROOMS_PER_CALL`] accounts, starts no further object after [`DEADLINE_MS`] and no
+//! further open job once [`DATA_BYTES_PER_CALL`] of data were copied.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::parts::task_values;
+use crate::request::{data_operations, fallback_title};
 use crate::rooms::{ModuleRooms, module_rooms, request_room};
-use crate::view::{part, refs};
-use crate::{Host, JOB, RUN, SETTINGS, UPGRADE_FAILURE, bad_param, error};
+use crate::view::{attr, attr_i64, carries, has_text, part, refs, version};
+use crate::{
+    CONFIG, DOCUMENT, Host, JOB, LINK_CONCERNS, LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE,
+    LINK_RUN_DOCUMENTS, RENDERING, ROLE_ADMIN, RUN, SETTINGS, TASK, TEMPLATE, TEXT_DATA,
+    TEXT_ERROR, TEXT_JOB_DATA, TEXT_JOB_ERROR, UPGRADE_FAILURE, WORKER, bad_param, error,
+};
 
 /// Jobs and runs handled in one call (moved, orphans, passed over) at most; `limit` lowers it.
 pub const OBJECTS_PER_CALL: usize = 100;
@@ -54,7 +62,11 @@ pub const SYSTEMIC_AFTER: u64 = 3;
 pub const PAGES_PER_CALL: usize = 20;
 /// Failure marks read in one call of the step `report`.
 pub const MARKS_PER_REPORT_CALL: usize = 1000;
-/// Objects listed in `failedIds` and `unmarkedIds`.
+/// Data of open jobs copied in one call, after which no further open job is started.
+pub const DATA_BYTES_PER_CALL: usize = 8 << 20;
+/// Settings objects of earlier versions read in the step `config`.
+const SETTINGS_READ: usize = 10;
+/// Objects listed in `failedIds`, `unmarkedIds` and `rehomedIds`.
 pub const MAX_FAILED_IDS: usize = 50;
 /// Failure marks per query.
 const MARKS_PER_PAGE: u32 = 200;
@@ -63,39 +75,36 @@ const MARKS_PER_PAGE: u32 = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     ClearFailures,
-    Jobs,
+    Config,
     Runs,
+    Jobs,
+    Marks,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 4] = [Step::ClearFailures, Step::Jobs, Step::Runs, Step::Report];
+    pub const ALL: [Step; 6] = [
+        Step::ClearFailures,
+        Step::Config,
+        Step::Runs,
+        Step::Jobs,
+        Step::Marks,
+        Step::Report,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Step::ClearFailures => "clearFailures",
-            Step::Jobs => "jobs",
+            Step::Config => "config",
             Step::Runs => "runs",
+            Step::Jobs => "jobs",
+            Step::Marks => "marks",
             Step::Report => "report",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Step> {
         Step::ALL.into_iter().find(|s| s.name() == name)
-    }
-
-    fn next(self) -> Option<Step> {
-        let i = Step::ALL.iter().position(|s| *s == self)?;
-        Step::ALL.get(i + 1).copied()
-    }
-
-    /// The type a moving step looks for in the room `tpl`.
-    fn type_(self) -> Option<&'static str> {
-        match self {
-            Step::Jobs => Some(JOB),
-            Step::Runs => Some(RUN),
-            _ => None,
-        }
     }
 }
 
@@ -118,7 +127,7 @@ pub struct Tally {
 }
 
 /// Where a call goes on: the step, the position in it (the cursor of `room-children` in the
-/// moving steps, the last mark read in `clearFailures` and `report`), the objects to pass over and,
+/// step `runs`, the last object read in the other steps), the objects to pass over and,
 /// in `report`, what the calls before counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
@@ -278,28 +287,26 @@ impl Cursor {
     }
 }
 
-/// What one moving step did in a call.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Moved {
-    /// Moved into a request room.
-    pub moved: u64,
-    /// Without a readable account: left in `tpl`.
-    pub orphans: u64,
-    /// Of those moved, the frozen ones.
-    pub frozen: u64,
-}
-
-impl Moved {
-    fn to_json(&self) -> Value {
-        json!({ "moved": self.moved, "orphans": self.orphans, "frozen": self.frozen })
-    }
-}
-
 /// The counters of one call.
 #[derive(Debug, Default)]
 pub struct Report {
-    pub jobs: Moved,
-    pub runs: Moved,
+    /// Settings objects merged into `tpl:Config`, and deleted.
+    pub config_merged: u64,
+    pub config_removed: u64,
+    /// Runs moved into a request room; without a readable account, left in `tpl`.
+    pub runs_moved: u64,
+    pub runs_orphans: u64,
+    /// Open jobs that became documents waiting for their rendering.
+    pub jobs_converted: u64,
+    /// Done jobs taken apart (their document stays).
+    pub jobs_finished: u64,
+    pub jobs_dropped_failed: u64,
+    pub jobs_dropped_incomplete: u64,
+    /// Converted jobs whose target room was gone: their document lies in the room `tpl`.
+    pub jobs_rehomed: u64,
+    pub rehomed_ids: Vec<String>,
+    /// Marks of 0.2 that got their task.
+    pub marks_tasked: u64,
     /// Objects passed over in this call (named in `skip`, or marked by an earlier call).
     pub failed: u64,
     pub failed_ids: Vec<String>,
@@ -317,17 +324,14 @@ impl Report {
         }
     }
 
-    fn step(&mut self, step: Step) -> &mut Moved {
-        match step {
-            Step::Runs => &mut self.runs,
-            _ => &mut self.jobs,
-        }
-    }
-
     pub fn to_json(&self) -> Value {
         let mut v = json!({
-            "jobs": self.jobs.to_json(),
-            "runs": self.runs.to_json(),
+            "config": { "merged": self.config_merged, "removed": self.config_removed },
+            "runs": { "moved": self.runs_moved, "orphans": self.runs_orphans },
+            "jobs": { "converted": self.jobs_converted, "finished": self.jobs_finished,
+                "dropped": { "failed": self.jobs_dropped_failed, "incomplete": self.jobs_dropped_incomplete },
+                "rehomed": self.jobs_rehomed },
+            "marks": { "tasked": self.marks_tasked },
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
@@ -336,6 +340,9 @@ impl Report {
         }
         if !self.unmarked_ids.is_empty() {
             v["unmarkedIds"] = json!(self.unmarked_ids);
+        }
+        if !self.rehomed_ids.is_empty() {
+            v["rehomedIds"] = json!(self.rehomed_ids);
         }
         v
     }
@@ -353,6 +360,8 @@ struct Run {
     limit: usize,
     /// The host's clock when the call began, in milliseconds.
     began: u64,
+    /// Bytes of data texts copied in this call.
+    data_bytes: usize,
 }
 
 pub fn upgrade_stock(
@@ -361,8 +370,8 @@ pub fn upgrade_stock(
     params: &Value,
 ) -> Result<Value, String> {
     let rooms = module_rooms(system)?;
-    // a module administrator: whoever may keep the module's settings in the room `tpl`
-    if !caller.may(&rooms.tpl, &format!("create@{SETTINGS}"))? {
+    // a module administrator: whoever may keep the module's configuration in the room `tpl`
+    if !caller.may(&rooms.tpl, &format!("create@{CONFIG}"))? {
         return Err(error(
             "rights.denied",
             "bringing the stock over needs the profile tpl:admin in the room tpl",
@@ -388,14 +397,14 @@ pub fn upgrade_stock(
                 return Err(bad_param(
                     "limit",
                     "not a whole number from 1 to 100",
-                    "give the number of jobs and runs one call may handle (default 50), or leave it out",
+                    "give the number of objects one call may handle (default 50), or leave it out",
                 ));
             }
         },
     };
     let cursor = match params.get("next") {
         None | Some(Value::Null) if retry_failed => Cursor::start(Step::ClearFailures),
-        None | Some(Value::Null) => Cursor::start(Step::Jobs),
+        None | Some(Value::Null) => Cursor::start(Step::Config),
         Some(_) if retry_failed => {
             return Err(bad_param(
                 "retryFailed",
@@ -507,6 +516,7 @@ fn systemic(e: &str) -> bool {
         || id.starts_with("module.")
         || id.starts_with("room.")
         || id.starts_with("grant.")
+        || id.starts_with("config.")
 }
 
 /// The kernel's error, cut down to what the caller may see: its id and the start of its
@@ -559,7 +569,7 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     }
     error(
         "tpl.upgrade_object_failed",
-        "moving one object failed; nothing of this call was written",
+        "bringing one object over failed; nothing of this call was written",
         json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(),
             "hint": "call upgradeStock again with this next: it passes the object over, marks it as failed and goes on; a run with retryFailed tries it again" }),
     )
@@ -613,8 +623,20 @@ fn pass_failed(
     if !skip.cause.is_empty() {
         values.insert("cause".into(), json!(skip.cause));
     }
+    let subject = format!(
+        "upgradeStock: {} \u{2013} {}",
+        step.name(),
+        if skip.cause.is_empty() {
+            "unknown"
+        } else {
+            skip.cause.as_str()
+        }
+    );
     system
-        .order(&json!([{ "op": "create", "room": tpl, "types": { UPGRADE_FAILURE: values } }]))
+        .order(
+            &json!([{ "op": "create", "ref": format!("mark-{id}"), "room": tpl, "types": {
+            UPGRADE_FAILURE: values, TASK: task_values(&subject, ROLE_ADMIN) } }]),
+        )
         .map_err(|e| mark_failed(start, step, id, e))?;
     run.marked.insert(id.to_string());
     run.report.failures_marked += 1;
@@ -631,7 +653,7 @@ fn section(
     let mut cursor = cursor;
     let mut used = 0usize;
     let mut pages = 0usize;
-    // objects of the moving steps handled in this call
+    // objects of the steps `runs` and `jobs` handled in this call
     let mut handled = 0usize;
     loop {
         match cursor.step {
@@ -665,14 +687,17 @@ fn section(
                 match page.get("next").and_then(Value::as_str) {
                     Some(n) if marks.is_empty() => cursor.after = Some(n.to_string()),
                     Some(_) => {}
-                    None => cursor = cursor.advance(Step::Jobs),
+                    None => cursor = cursor.advance(Step::Config),
                 }
             }
-            Step::Jobs | Step::Runs => {
+            Step::Config => {
+                config(system, rooms, run)?;
+                cursor = cursor.advance(Step::Runs);
+            }
+            Step::Runs => {
                 if used >= run.limit || pages >= PAGES_PER_CALL {
                     return Ok(Some(cursor));
                 }
-                let type_ = cursor.step.type_().unwrap_or(JOB);
                 // at most as many objects as the budget has left: every one of them can be handled
                 let limit = (run.limit - used) as u32;
                 let page = system.room_children(
@@ -695,7 +720,7 @@ fn section(
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter(|o| types_of(o).iter().any(|t| t == type_))
+                    .filter(|o| types_of(o).iter().any(|t| t == RUN))
                     .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
                     .filter(|id| !cursor.seen.contains(id))
                     .collect();
@@ -704,23 +729,22 @@ fn section(
                     .filter(|i| !run.cleared.contains(i))
                     .collect();
                 for id in &ids {
-                    let step = cursor.step;
                     // out of time: stop before the next object, this page is read again
                     if handled > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS {
                         return Ok(Some(cursor));
                     }
                     let is_marked = marked.contains(id) || run.marked.contains(id);
                     if let Some(k) = cursor.take_skip(id) {
-                        pass_failed(system, &rooms.tpl, run, &start, step, &k, is_marked)?;
+                        pass_failed(system, &rooms.tpl, run, &start, Step::Runs, &k, is_marked)?;
                     } else if is_marked {
                         run.report.fail(id);
                     } else {
-                        match handle(system, rooms, run, step, id) {
+                        match handle_run(system, rooms, run, id) {
                             Ok(true) => {}
                             // the call has found as many request rooms as it may
                             Ok(false) => return Ok(Some(cursor)),
                             Err(e) if systemic(&e) => return Err(e),
-                            Err(e) => return Err(object_failed(&start, step, id, e)),
+                            Err(e) => return Err(object_failed(&start, Step::Runs, id, e)),
                         }
                     }
                     cursor.seen.push(id.clone());
@@ -736,16 +760,98 @@ fn section(
                         cursor.after = Some(n.to_string());
                         cursor.seen.clear();
                     }
-                    None => match cursor.step.next() {
-                        // the report reads in a call of its own, after a call that handled objects
-                        Some(Step::Report) if used > 0 => {
-                            return Ok(Some(cursor.advance(Step::Report)));
+                    None => cursor = cursor.advance(Step::Jobs),
+                }
+            }
+            Step::Jobs => {
+                if used >= run.limit || pages >= PAGES_PER_CALL {
+                    return Ok(Some(cursor));
+                }
+                let mut q = json!({ "where": "", "limit": run.limit - used });
+                if let Some(a) = &cursor.after {
+                    q["after"] = json!(a);
+                }
+                let page = system.query(JOB, &q)?;
+                pages += 1;
+                let ids: Vec<String> = items(&page)
+                    .iter()
+                    .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
+                    .collect();
+                let marked: BTreeSet<String> = marked_among(system, &ids)?
+                    .into_iter()
+                    .filter(|i| !run.cleared.contains(i))
+                    .collect();
+                for id in &ids {
+                    if handled > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS {
+                        return Ok(Some(cursor));
+                    }
+                    let is_marked = marked.contains(id) || run.marked.contains(id);
+                    if let Some(k) = cursor.take_skip(id) {
+                        pass_failed(system, &rooms.tpl, run, &start, Step::Jobs, &k, is_marked)?;
+                    } else if is_marked {
+                        run.report.fail(id);
+                    } else {
+                        match handle_job(system, rooms, run, id, handled > 0) {
+                            Ok(true) => {}
+                            // the call has copied as much data as it may
+                            Ok(false) => return Ok(Some(cursor)),
+                            Err(e) if systemic(&e) => return Err(e),
+                            Err(e) => return Err(object_failed(&start, Step::Jobs, id, e)),
                         }
-                        Some(s) => {
-                            cursor = cursor.advance(s);
-                        }
-                        None => return Ok(None),
-                    },
+                    }
+                    cursor.after = Some(id.clone());
+                    used += 1;
+                    handled += 1;
+                }
+                match page
+                    .get("next")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(n) if ids.is_empty() => cursor.after = Some(n.to_string()),
+                    Some(_) => {}
+                    None => cursor = cursor.advance(Step::Marks),
+                }
+            }
+            Step::Marks => {
+                if used >= run.limit {
+                    return Ok(Some(cursor));
+                }
+                let mut q = json!({ "limit": (run.limit - used).min(MARKS_PER_PAGE as usize) });
+                if let Some(a) = &cursor.after {
+                    q["after"] = json!(a);
+                }
+                let page = system.query(UPGRADE_FAILURE, &q)?;
+                let marks = items(&page);
+                let mut ops = vec![];
+                for m in &marks {
+                    let Some(id) = m.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    cursor.after = Some(id.to_string());
+                    let view = system.get(id)?;
+                    if carries(&view, TASK) {
+                        continue;
+                    }
+                    let subject = format!(
+                        "upgradeStock: {} \u{2013} {}",
+                        attr(&view, UPGRADE_FAILURE, "step").unwrap_or(""),
+                        attr(&view, UPGRADE_FAILURE, "cause").unwrap_or("unknown")
+                    );
+                    ops.push(json!({ "op": "attach", "id": id, "type": TASK,
+                        "values": task_values(&subject, ROLE_ADMIN) }));
+                }
+                if !ops.is_empty() {
+                    run.report.marks_tasked += ops.len() as u64;
+                    system.order(&Value::Array(ops))?;
+                }
+                used += marks.len();
+                match page.get("next").and_then(Value::as_str) {
+                    Some(n) if marks.is_empty() => cursor.after = Some(n.to_string()),
+                    Some(_) => {}
+                    // the report reads in a call of its own, after a call that handled objects
+                    None if used > 0 => return Ok(Some(cursor.advance(Step::Report))),
+                    None => cursor = cursor.advance(Step::Report),
                 }
             }
         }
@@ -765,14 +871,67 @@ fn types_of(entry: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One job or run: into the request room of its requester.
+/// The step `config`: the settings of earlier versions into the one `tpl:Config`, in one order.
+/// A configuration another call created at the same time fails the order with `config.exists`;
+/// the caller repeats and the step then finds it.
+fn config(system: &dyn Host, rooms: &ModuleRooms, run: &mut Run) -> Result<(), String> {
+    let settings: Vec<String> =
+        items(&system.query(SETTINGS, &json!({ "where": "", "limit": SETTINGS_READ }))?)
+            .iter()
+            .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
+            .collect();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let existing = items(&system.query(CONFIG, &json!({ "where": "", "limit": 1 }))?)
+        .first()
+        .and_then(|i| i.get("id").and_then(Value::as_str).map(String::from));
+    // the union in a stable order: the configuration's own first, then those of the settings
+    let mut ops_list: Vec<String> = vec![];
+    let mut add = |list: Vec<String>| {
+        for o in list {
+            if !ops_list.contains(&o) {
+                ops_list.push(o);
+            }
+        }
+    };
+    if let Some(c) = &existing {
+        add(part(&system.get(c)?, CONFIG)
+            .and_then(|p| p.get("dataOperations"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default());
+    }
+    add(data_operations(system, SETTINGS)?);
+    let mut ops = vec![match &existing {
+        Some(c) => {
+            json!({ "op": "update", "id": c, "types": { CONFIG: { "dataOperations": ops_list } } })
+        }
+        None => {
+            json!({ "op": "create", "ref": "cfg", "room": rooms.tpl, "types": { CONFIG: { "dataOperations": ops_list } } })
+        }
+    }];
+    for s in &settings {
+        ops.push(json!({ "op": "delete", "id": s }));
+    }
+    system.order(&Value::Array(ops))?;
+    run.report.config_merged += settings.len() as u64;
+    run.report.config_removed += settings.len() as u64;
+    Ok(())
+}
+
+/// One run of 0.1: into the request room of its requester.
 /// `Ok(false)`: not handled, because the call found request rooms for as many accounts as it
 /// may.
-fn handle(
+fn handle_run(
     system: &dyn Host,
     rooms: &ModuleRooms,
     run: &mut Run,
-    step: Step,
     id: &str,
 ) -> Result<bool, String> {
     let view = match system.get(id) {
@@ -782,7 +941,7 @@ fn handle(
         Err(e) => return Err(e),
     };
     let Some(account) = refs(&view, "requestedBy").into_iter().next() else {
-        run.report.step(step).orphans += 1;
+        run.report.runs_orphans += 1;
         return Ok(true);
     };
     let room = match run.rooms.get(&account) {
@@ -801,10 +960,140 @@ fn handle(
     }
     ops.push(json!({ "op": "remove", "id": id, "room": rooms.tpl }));
     system.order(&Value::Array(ops))?;
-    let counts = run.report.step(step);
-    counts.moved += 1;
-    if view.get("frozen").and_then(Value::as_bool) == Some(true) {
-        counts.frozen += 1;
+    run.report.runs_moved += 1;
+    Ok(true)
+}
+
+/// One job of 0.2, taken apart where it lies; read first, then one order that also deletes it.
+/// `Ok(false)`: an open job not started, because the call copied as much data as it may.
+fn handle_job(
+    system: &dyn Host,
+    rooms: &ModuleRooms,
+    run: &mut Run,
+    id: &str,
+    started: bool,
+) -> Result<bool, String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let readable = |id: &String| system.get(id).is_ok();
+    let the_run = refs(&view, "run").into_iter().find(|r| readable(r));
+    let delete = json!({ "op": "delete", "id": id });
+    let guard = |ops: Vec<Value>| json!({ "ops": ops, "expectVersions": { id: version(&view) } });
+    match attr(&view, JOB, "state").unwrap_or("") {
+        "done" => {
+            let mut ops = vec![];
+            if let (Some(doc), Some(r)) = (
+                refs(&view, "result").into_iter().find(|d| readable(d)),
+                &the_run,
+            ) {
+                // the end that holds the link lies at the run: a frozen document does not stop it
+                let linked = system
+                    .get(r)
+                    .map(|v| refs(&v, "documents").contains(&doc))
+                    .unwrap_or(false);
+                if !linked {
+                    ops.push(json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": doc }));
+                }
+            }
+            ops.push(delete);
+            system.order(&guard(ops))?;
+            run.report.jobs_finished += 1;
+        }
+        "open" => {
+            let template = refs(&view, "template")
+                .into_iter()
+                .next()
+                .and_then(|t| system.get(&t).ok());
+            let data = has_text(&view, TEXT_JOB_DATA)
+                .then(|| system.text(id, TEXT_JOB_DATA).ok())
+                .flatten()
+                .filter(|d| serde_json::from_str::<Value>(d).is_ok_and(|v| v.is_object()));
+            let (Some(template), Some(data)) = (template, data) else {
+                system.order(&guard(vec![delete]))?;
+                run.report.jobs_dropped_incomplete += 1;
+                return Ok(true);
+            };
+            if started && run.data_bytes >= DATA_BYTES_PER_CALL {
+                return Ok(false);
+            }
+            let template_id = template
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            // the target room as the job named it; a room gone since then gives the room `tpl`
+            let (room, rehomed) = match attr(&view, JOB, "targetRoom") {
+                Some(r) if system.get(r).is_ok() => (r.to_string(), false),
+                _ => (rooms.tpl.clone(), true),
+            };
+            let requested_at = attr(&view, JOB, "requestedAt").unwrap_or("");
+            let date = attr(&view, JOB, "documentDate")
+                .map(String::from)
+                .unwrap_or_else(|| requested_at.get(..10).unwrap_or("").to_string());
+            let title =
+                fallback_title(&[attr(&view, JOB, "title"), attr(&template, TEMPLATE, "name")]);
+            let mut values = json!({
+                "state": "open",
+                "worker": attr(&view, JOB, "worker").unwrap_or(WORKER),
+                "requestedAt": requested_at,
+                "templateHash": attr(&view, JOB, "templateHash").unwrap_or(""),
+                "attempts": attr_i64(&view, JOB, "attempts").unwrap_or(0),
+            });
+            if let Some(h) = attr(&view, JOB, "dataHash") {
+                values["dataHash"] = json!(h);
+            }
+            if let Some(e) = attr(&view, JOB, "errorId") {
+                values["errorId"] = json!(e);
+            }
+            let local = format!("doc-{id}");
+            let mut ops = vec![
+                json!({ "op": "create", "ref": local, "room": room, "types": {
+                    DOCUMENT: { "title": title, "documentDate": date }, RENDERING: values } }),
+                json!({ "op": "link", "reference": LINK_RENDERING_TEMPLATE, "from": local, "to": template_id }),
+                json!({ "op": "text", "id": local, "textType": TEXT_DATA, "content": data }),
+            ];
+            if has_text(&view, TEXT_JOB_ERROR)
+                && let Ok(e) = system.text(id, TEXT_JOB_ERROR)
+            {
+                ops.push(
+                    json!({ "op": "text", "id": local, "textType": TEXT_ERROR, "content": e }),
+                );
+            }
+            if let Some(account) = refs(&view, "requestedBy").into_iter().find(|a| readable(a)) {
+                ops.push(json!({ "op": "link", "reference": LINK_RENDERING_REQUESTER, "from": local, "to": account }));
+            }
+            if let Some(r) = &the_run {
+                ops.push(
+                    json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": local }),
+                );
+            }
+            for s in refs(&view, "subjects").into_iter().filter(|s| readable(s)) {
+                ops.push(
+                    json!({ "op": "link", "reference": LINK_CONCERNS, "from": local, "to": s }),
+                );
+            }
+            ops.push(delete);
+            system.order(&guard(ops))?;
+            run.data_bytes += data.len();
+            run.report.jobs_converted += 1;
+            if rehomed {
+                run.report.jobs_rehomed += 1;
+                if run.report.rehomed_ids.len() < MAX_FAILED_IDS {
+                    run.report.rehomed_ids.push(id.to_string());
+                }
+            }
+        }
+        "failed" => {
+            system.order(&guard(vec![delete]))?;
+            run.report.jobs_dropped_failed += 1;
+        }
+        _ => {
+            system.order(&guard(vec![delete]))?;
+            run.report.jobs_dropped_incomplete += 1;
+        }
     }
     Ok(true)
 }

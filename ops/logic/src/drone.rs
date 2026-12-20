@@ -1,65 +1,167 @@
-//! The three operations of the drone's job contract:
+//! The three operations of the drone's contract, on a document waiting for its rendering:
 //!
-//! * `jobInput {id} -> {worker, task, inputs}`: what the worker needs for an open job; the
-//!   same answer for the same job;
-//! * `store {id, status: "done", upload, mediaType, filename?, texts?, metrics?, toolVersion?}
-//!   -> {job, document}`: files the worker's result as a document concerning the job's objects,
-//!   in the job's target room, with `tpl:Generated`; a job already done answers the same again
-//!   and writes nothing;
-//! * `fail {id, status: "failed" | "retry", errorId, description, hint?} -> {job, state, attempts}`:
-//!   records an error; `retry` keeps the job open until its third attempt.
+//! * `renderInput {id} -> {worker, task, inputs}`: what the worker needs; the same answer for the
+//!   same document;
+//! * `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?} ->
+//!   {document, metrics?}`: sets the worker's file as the document's content, takes
+//!   `tpl:Rendering` off and attaches `tpl:Generated`;
+//! * `fail {id, status: "failed" | "retry", errorId, description, hint?} -> {document, state,
+//!   attempts}`: records an error; `retry` keeps the document open until its third attempt, a
+//!   final failure attaches the task of the role `tpl:steward`.
 //!
-//! The drone reads jobs, templates and assets (profile `tpl:renderer`); everything it writes goes
-//! through these operations, in the module's carrier.
+//! `id` is the document. The drone reads only the part `tpl:Rendering` (profile `tpl:renderer`)
+//! and proves its role by the right to create `tpl:Attempt` there; the module's carrier reads the
+//! rest and writes. After `store` the drone reads nothing of the document any more, so a repeated
+//! `store` without the same `Idempotency-Key` answers `tpl.not_found`: the drone drops it.
 
 use serde_json::{Value, json};
 
-use crate::view::{attr, attr_i64, part, refs, truncated, version};
+use crate::parts::{detach_rendering, failure_subject, task_values};
+use crate::request::{content_present, document_frozen};
+use crate::view::{attr, attr_i64, carries, frozen, has_content, part, refs, truncated, version};
 use crate::{
-    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, JOB, LINK_CONCERNS, LINK_GENERATED_TEMPLATE,
-    LINK_JOB_RESULT, TEMPLATE, TEXT_DATA, TEXT_ERROR, WORKER, bad_param, created, error,
-    module_room, opt_str, required,
+    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, LINK_GENERATED_TEMPLATE, RENDERING, ROLE_STEWARD,
+    TASK, TEMPLATE, TEXT_DATA, TEXT_ERROR, WORKER, bad_param, error, opt_str, required,
 };
-
-/// The order's operations, valid only if the job is still at the version read: a second report
-/// of the same job running at the same time is aborted and repeated by the kernel, and then sees
-/// the job closed.
-fn guarded(ops: Vec<Value>, id: &str, job: &Value) -> Value {
-    json!({ "ops": ops, "expectVersions": { id: version(job) } })
-}
 
 /// Attempts after which a `retry` counts as failed.
 pub const MAX_ATTEMPTS: i64 = 3;
 
-fn job_view(host: &dyn Host, id: &str) -> Result<Value, String> {
-    let view = host.get(id).map_err(|_| {
-        error(
-            "tpl.not_found",
-            "no such job",
-            json!({ "id": id, "hint": "give the id of a job in @tpl:openJobs" }),
-        )
-    })?;
-    if part(&view, JOB).is_none() {
+fn not_found(id: &str) -> String {
+    error(
+        "tpl.not_found",
+        "no such document waiting for a rendering",
+        json!({ "id": id, "hint": "the document was made, discarded or deleted; drop it" }),
+    )
+}
+
+/// The checks every drone operation starts with: the caller reads the document (its part
+/// `tpl:Rendering`), the document still carries it, and the caller may create `tpl:Attempt` on it.
+/// Answers the carrier's view of the document.
+fn drone_view(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Value, String> {
+    caller.get(id).map_err(|_| not_found(id))?;
+    let view = system.get(id).map_err(|_| not_found(id))?;
+    if part(&view, RENDERING).is_none() {
+        return Err(not_found(id));
+    }
+    if !caller.may(id, &format!("create@{ATTEMPT}"))? {
         return Err(error(
-            "tpl.not_found",
-            "the object is not a job",
-            json!({ "id": id, "hint": "give the id of a job" }),
+            "tpl.not_a_renderer",
+            "only a rendering drone may take a document's rendering",
+            json!({ "id": id, "hint": "run this as a drone with the profile tpl:renderer; a tpl:Attempt attached to the document blocks it (tpl:discard ends it)" }),
         ));
     }
     Ok(view)
 }
 
-/// Only the drone may report: it holds the right to create `tpl:Attempt` on the job, which no
-/// requester has.
-fn drone_only(caller: &dyn Host, id: &str) -> Result<(), String> {
-    if caller.may(id, &format!("create@{ATTEMPT}"))? {
-        return Ok(());
+fn closed(id: &str) -> String {
+    error(
+        "tpl.rendering_closed",
+        "the rendering of the document has failed already",
+        json!({ "id": id, "hint": "nothing to do; drop it" }),
+    )
+}
+
+/// A document is made from the template as it was when it was requested. A template saved since
+/// then gives `tpl.template_changed`: the drone reports it with `fail`.
+fn same_template(host: &dyn Host, doc: &Value, template: &Value) -> Result<String, String> {
+    let wanted = attr(doc, RENDERING, "templateHash").unwrap_or("");
+    let now = crate::data::template_hash(host, template)?;
+    if now == wanted {
+        return Ok(now);
     }
     Err(error(
-        "tpl.not_a_renderer",
-        "only a rendering drone may report results of a job",
-        json!({ "id": id, "hint": "run this as a drone with the profile tpl:renderer" }),
+        "tpl.template_changed",
+        "the template was changed after the document was requested",
+        json!({ "hint": "report it with tpl:fail; the document is asked for again with tpl:retry or tpl:request" }),
     ))
+}
+
+fn broken(what: &str) -> String {
+    error(
+        "tpl.broken_rendering",
+        what,
+        json!({ "hint": "report it with tpl:fail; the document is asked for again with tpl:request" }),
+    )
+}
+
+fn the_template(doc: &Value) -> Result<String, String> {
+    refs(doc, "template")
+        .into_iter()
+        .next()
+        .ok_or_else(|| broken("the rendering names no template"))
+}
+
+pub fn render_input(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = required(params, "id", "give the id of the document")?;
+    let doc = drone_view(caller, system, id)?;
+    if attr(&doc, RENDERING, "state") != Some("open") {
+        return Err(closed(id));
+    }
+    if has_content(&doc) {
+        return Err(content_present(id));
+    }
+    let template_id = the_template(&doc)?;
+    let template = system
+        .get(&template_id)
+        .map_err(|_| broken("the template cannot be read"))?;
+    same_template(system, &doc, &template)?;
+    if truncated(&template, "assets") {
+        return Err(error(
+            "tpl.too_many_assets",
+            "the template has more than 100 assets",
+            json!({ "hint": "remove assets the template does not use" }),
+        ));
+    }
+    let text = system
+        .text(id, TEXT_DATA)
+        .map_err(|_| broken("the rendering holds no data"))?;
+    let data: Value =
+        serde_json::from_str(&text).map_err(|_| broken("the rendering's data are not JSON"))?;
+    let today =
+        attr(&doc, DOCUMENT, "documentDate").ok_or_else(|| broken("the document has no date"))?;
+    let mut task = json!({
+        "engine": attr(&template, TEMPLATE, "engine").unwrap_or("typst"),
+        "output": attr(&template, TEMPLATE, "output").unwrap_or("pdf"),
+        "data": data,
+        "locale": attr(&template, TEMPLATE, "locale").unwrap_or("de-DE"),
+        "today": today,
+        "name": attr(&doc, DOCUMENT, "title").unwrap_or("document"),
+    });
+    if let Some(s) = attr(&template, TEMPLATE, "pdfStandard").filter(|s| !s.trim().is_empty()) {
+        task["pdfStandard"] = json!(s);
+    }
+    if let Some(e) = attr(&template, TEMPLATE, "eInvoice")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        task["eInvoice"] = json!(e);
+    }
+    // each input with the sha256 of its content, so that the drone can check what it fetched
+    let sha = |v: &Value| v.pointer("/content/sha256").cloned().unwrap_or(Value::Null);
+    let mut inputs =
+        vec![json!({ "name": "template", "object": template_id, "sha256": sha(&template) })];
+    let mut assets: Vec<(String, String, Value)> = vec![];
+    for aid in refs(&template, "assets") {
+        let a = system.get(&aid)?;
+        if let Some(name) = attr(&a, ASSET, "name") {
+            assets.push((name.to_string(), aid, sha(&a)));
+        }
+    }
+    // stable order: by name
+    assets.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    for (name, aid, sum) in assets {
+        if name == "template" {
+            return Err(error(
+                "tpl.bad_asset",
+                "an asset may not be called template",
+                json!({ "hint": "rename the asset" }),
+            ));
+        }
+        inputs.push(json!({ "name": name, "object": aid, "sha256": sum }));
+    }
+    let worker = attr(&doc, RENDERING, "worker").unwrap_or(WORKER);
+    Ok(json!({ "worker": worker, "task": task, "inputs": inputs }))
 }
 
 /// A plain file name: no path separators, no control characters, no leading dots, at most 120
@@ -93,107 +195,6 @@ pub(crate) fn clean_filename(name: &str, ext: &str) -> String {
     }
 }
 
-/// A job is made from the template as it was when it was requested. A template saved since then
-/// gives `tpl.template_changed`: the drone reports it with `fail`, and the job is asked for again.
-fn same_template(host: &dyn Host, job: &Value, template: &Value) -> Result<String, String> {
-    let wanted = attr(job, JOB, "templateHash").unwrap_or("");
-    let now = crate::data::template_hash(host, template)?;
-    if now == wanted {
-        return Ok(now);
-    }
-    Err(error(
-        "tpl.template_changed",
-        "the template was changed after the document was requested",
-        json!({ "hint": "report the job as failed; request the document again" }),
-    ))
-}
-
-fn closed(id: &str, state: &str) -> String {
-    error(
-        "tpl.job_closed",
-        "the job is no longer open",
-        json!({ "id": id, "state": state, "hint": "the job was already reported; nothing to do" }),
-    )
-}
-
-fn single(view: &Value, end: &str, what: &str) -> Result<String, String> {
-    refs(view, end).into_iter().next().ok_or_else(|| {
-        error(
-            "tpl.broken_job",
-            "the job lacks a reference",
-            json!({ "end": what, "hint": "request the document again" }),
-        )
-    })
-}
-
-pub fn job_input(caller: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = required(params, "id", "give the id of the job")?;
-    let job = job_view(caller, id)?;
-    let state = attr(&job, JOB, "state").unwrap_or("");
-    if state != "open" {
-        return Err(closed(id, state));
-    }
-    let template_id = single(&job, "template", "template")?;
-    let template = caller.get(&template_id)?;
-    same_template(caller, &job, &template)?;
-    if truncated(&template, "assets") {
-        return Err(error(
-            "tpl.too_many_assets",
-            "the template has more than 100 assets",
-            json!({ "hint": "remove assets the template does not use" }),
-        ));
-    }
-    let data: Value = serde_json::from_str(&caller.text(id, TEXT_DATA)?).map_err(|_| {
-        error(
-            "tpl.broken_job",
-            "the job's data are not JSON",
-            json!({ "hint": "request the document again" }),
-        )
-    })?;
-    let mut task = json!({
-        "engine": attr(&template, TEMPLATE, "engine").unwrap_or("typst"),
-        "output": attr(&template, TEMPLATE, "output").unwrap_or("pdf"),
-        "data": data,
-        "locale": attr(&template, TEMPLATE, "locale").unwrap_or("de-DE"),
-        "today": attr(&job, JOB, "documentDate").ok_or_else(|| error("tpl.broken_job", "the job has no document date", json!({ "hint": "request the document again" })))?,
-        "name": attr(&job, JOB, "title").unwrap_or("document"),
-    });
-    if let Some(s) = attr(&template, TEMPLATE, "pdfStandard").filter(|s| !s.trim().is_empty()) {
-        task["pdfStandard"] = json!(s);
-    }
-    if let Some(e) = attr(&template, TEMPLATE, "eInvoice")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        task["eInvoice"] = json!(e);
-    }
-    // each input with the sha256 of its content, so that the drone can check what it fetched
-    let sha = |v: &Value| v.pointer("/content/sha256").cloned().unwrap_or(Value::Null);
-    let mut inputs =
-        vec![json!({ "name": "template", "object": template_id, "sha256": sha(&template) })];
-    let mut assets: Vec<(String, String, Value)> = vec![];
-    for aid in refs(&template, "assets") {
-        let a = caller.get(&aid)?;
-        if let Some(name) = attr(&a, ASSET, "name") {
-            assets.push((name.to_string(), aid, sha(&a)));
-        }
-    }
-    // stable order: by name
-    assets.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    for (name, aid, sum) in assets {
-        if name == "template" {
-            return Err(error(
-                "tpl.bad_asset",
-                "an asset may not be called template",
-                json!({ "hint": "rename the asset" }),
-            ));
-        }
-        inputs.push(json!({ "name": name, "object": aid, "sha256": sum }));
-    }
-    let worker = attr(&job, JOB, "worker").unwrap_or(WORKER);
-    Ok(json!({ "worker": worker, "task": task, "inputs": inputs }))
-}
-
 fn extension(media_type: &str) -> &'static str {
     match media_type {
         "application/pdf" => "pdf",
@@ -204,7 +205,7 @@ fn extension(media_type: &str) -> &'static str {
 }
 
 pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = required(params, "id", "give the id of the job")?;
+    let id = required(params, "id", "give the id of the document")?;
     if required(params, "status", "give status done")? != "done" {
         return Err(bad_param(
             "status",
@@ -212,23 +213,20 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
             "report failures with tpl:fail",
         ));
     }
-    // the drone must see the job (its lock is checked by the kernel); the carrier writes
-    job_view(caller, id)?;
-    drone_only(caller, id)?;
-    let job = job_view(system, id)?;
-    let state = attr(&job, JOB, "state").unwrap_or("");
-    if state == "done" {
-        // reported before: the same answer, nothing written
-        let document = refs(&job, "result").into_iter().next();
-        return Ok(json!({ "job": id, "document": document }));
+    let doc = drone_view(caller, system, id)?;
+    if attr(&doc, RENDERING, "state") != Some("open") {
+        return Err(closed(id));
     }
-    if state != "open" {
-        return Err(closed(id, state));
+    if has_content(&doc) {
+        return Err(content_present(id));
     }
-    let handle = required(
+    if frozen(&doc) {
+        return Err(document_frozen(id));
+    }
+    let ticket = required(
         params,
         "upload",
-        "upload the worker's file first and give its handle",
+        "upload the worker's file first and give its pickup ticket",
     )?;
     let media_type = required(
         params,
@@ -236,9 +234,11 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         "give the media type, e.g. application/pdf",
     )?;
     // the file must be what the template promises, from the template as it was requested
-    let template_id = single(&job, "template", "template")?;
-    let template = system.get(&template_id)?;
-    let template_hash = same_template(system, &job, &template)?;
+    let template_id = the_template(&doc)?;
+    let template = system
+        .get(&template_id)
+        .map_err(|_| broken("the template cannot be read"))?;
+    let template_hash = same_template(system, &doc, &template)?;
     let expected = match attr(&template, TEMPLATE, "output").unwrap_or("pdf") {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "odt" => "application/vnd.oasis.opendocument.text",
@@ -251,60 +251,36 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
             "send the worker's file with its media type",
         ));
     }
-    let title = attr(&job, JOB, "title").unwrap_or("Document").to_string();
+    let title = attr(&doc, DOCUMENT, "title").unwrap_or("Document");
     let filename = clean_filename(
-        opt_str(params, "filename")?.unwrap_or(&title),
+        opt_str(params, "filename")?.unwrap_or(title),
         extension(media_type),
     );
     let tool_version = opt_str(params, "toolVersion")?
-        .unwrap_or(attr(&job, JOB, "worker").unwrap_or(WORKER))
+        .unwrap_or(attr(&doc, RENDERING, "worker").unwrap_or(WORKER))
         .to_string();
-    // Module code reads at most 16 MiB; a larger result is a failure of the job, not something
-    // that passes by trying again.
-    let bytes = caller.upload(handle).map_err(|e| {
-        if e.contains("content_too_large") {
-            error(
-                "tpl.result_too_large",
-                "the worker's file is larger than 16 MiB",
-                json!({ "hint": "make the document smaller (images)" }),
-            )
-        } else {
-            e
-        }
-    })?;
-    let own = system.put_upload(&bytes)?;
-    // jobInput and store both hold the template to the state of the request.
     let engine = format!(
         "{} ({tool_version})",
         attr(&template, TEMPLATE, "engine").unwrap_or("typst")
     );
-    let room = match attr(&job, JOB, "targetRoom") {
-        Some(r) => r.to_string(),
-        None => module_room(system)?,
-    };
-    let mut doc = json!({ "title": title });
-    if let Some(d) = attr(&job, JOB, "documentDate") {
-        doc["documentDate"] = json!(d);
-    }
+    // The drone's pickup ticket goes into the order unchanged: module code never reads the file,
+    // so its size is bounded only by the kernel's upload.
     let mut ops = vec![
-        json!({ "op": "create", "ref": "doc", "room": room, "types": { DOCUMENT: doc } }),
-        json!({ "op": "content", "id": "doc", "mediaType": media_type, "filename": filename, "ticket": own }),
-        json!({ "op": "attach", "id": "doc", "type": GENERATED, "values": {
-            "templateHash": template_hash,
-            "dataHash": attr(&job, JOB, "dataHash").unwrap_or(""),
-            "engine": engine } }),
-        json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": "doc", "to": template_id }),
-        json!({ "op": "update", "id": id, "types": { JOB: { "state": "done", "toolVersion": tool_version, "errorId": null } } }),
-        json!({ "op": "link", "reference": LINK_JOB_RESULT, "from": id, "to": "doc" }),
-        // the data served their purpose; only their hash stays with the job and the document
-        json!({ "op": "text", "id": id, "textType": TEXT_DATA, "content": null }),
+        json!({ "op": "content", "id": id, "mediaType": media_type, "filename": filename, "ticket": ticket }),
     ];
-    for subject in refs(&job, "subjects") {
-        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": "doc", "to": subject }));
-    }
-    let result = system.order(&guarded(ops, id, &job))?;
-    let document = created(&result, "doc")?;
-    let mut answer = json!({ "job": id, "document": document });
+    ops.extend(detach_rendering(&doc, id));
+    // only after `tpl:Rendering` is off: both types have an end `template`
+    ops.push(
+        json!({ "op": "attach", "id": id, "type": GENERATED, "values": {
+        "templateHash": template_hash,
+        "dataHash": attr(&doc, RENDERING, "dataHash").unwrap_or(""),
+        "engine": engine } }),
+    );
+    ops.push(
+        json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": id, "to": template_id }),
+    );
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&doc) } }))?;
+    let mut answer = json!({ "document": id });
     if let Some(m) = params.get("metrics").filter(|m| m.is_object()) {
         answer["metrics"] = m.clone();
     }
@@ -312,7 +288,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
 }
 
 pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = required(params, "id", "give the id of the job")?;
+    let id = required(params, "id", "give the id of the document")?;
     let status = required(params, "status", "give failed or retry")?;
     if status != "failed" && status != "retry" {
         return Err(bad_param(
@@ -324,27 +300,32 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     let error_id = required(params, "errorId", "give the worker's error id")?;
     let description = required(params, "description", "give the worker's description")?;
     let hint = opt_str(params, "hint")?;
-    job_view(caller, id)?;
-    drone_only(caller, id)?;
-    let job = job_view(system, id)?;
-    let state = attr(&job, JOB, "state").unwrap_or("");
-    if state != "open" {
-        return Err(closed(id, state));
+    let doc = drone_view(caller, system, id)?;
+    if attr(&doc, RENDERING, "state") != Some("open") {
+        return Err(closed(id));
     }
-    let attempts = attr_i64(&job, JOB, "attempts").unwrap_or(0) + 1;
+    if frozen(&doc) {
+        return Err(document_frozen(id));
+    }
+    let attempts = attr_i64(&doc, RENDERING, "attempts").unwrap_or(0) + 1;
     let final_ = status == "failed" || attempts >= MAX_ATTEMPTS;
     let new_state = if final_ { "failed" } else { "open" };
-    let mut text = format!("{error_id}: {description}");
-    if let Some(h) = hint {
-        text.push_str(&format!("\n{h}"));
-    }
     let mut ops = vec![
-        json!({ "op": "update", "id": id, "types": { JOB: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
-        json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": text }),
+        json!({ "op": "update", "id": id, "types": { RENDERING: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
+        json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": crate::parts::error_text(error_id, description, hint) }),
     ];
-    if final_ {
-        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_DATA, "content": null }));
+    // A final failure is a task for the role `tpl:steward`, unless the document carries a task
+    // already (someone else's: it stays as it is). The data stay, so that `retry` can repeat.
+    if final_ && !carries(&doc, TASK) {
+        let name = refs(&doc, "template")
+            .into_iter()
+            .next()
+            .and_then(|t| system.get(&t).ok())
+            .and_then(|t| attr(&t, TEMPLATE, "name").map(String::from))
+            .unwrap_or_default();
+        ops.push(json!({ "op": "attach", "id": id, "type": TASK,
+            "values": task_values(&failure_subject(&name, error_id), ROLE_STEWARD) }));
     }
-    system.order(&guarded(ops, id, &job))?;
-    Ok(json!({ "job": id, "state": new_state, "attempts": attempts }))
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&doc) } }))?;
+    Ok(json!({ "document": id, "state": new_state, "attempts": attempts }))
 }
