@@ -105,12 +105,14 @@ library. Two kinds:
 - `test/module.test.mjs` reads `i3cm/module.ts`, `i3cm/ui/tpl.html`, the aspects and the `.ftl`
   files as text: the declared pages, one template per page, the keys of the node templates, the
   texts. With a kernel checkout in `.i3cm-kernel` (as in the CI) it also runs `typecat check` and
-  expects no `page.*` and no `ui.*` issue.
+  expects no `page.*` and no `ui.*` issue; without one it skips that check locally and fails in a
+  CI run (`CI` or `GITHUB_ACTIONS` set).
 - `test/ui/*.test.mjs` test the components against the minimal DOM of the frame
   (`ui/lib/testing.js` of the kernel checkout) and a fake `api`. `test/ui/frame-hook.mjs`
   registers `test/ui/frame-resolve.mjs`, which resolves `@i3cm/ui` to the frame's `ui/` named by
-  `I3CM_FRAME_UI`; `test/ui/helpers.mjs` adds what that DOM lacks (events with a target, the
-  text of a subtree). Without `I3CM_FRAME_UI` the tests fail rather than being skipped.
+  `I3CM_FRAME_UI`; `test/ui/helpers.mjs` adds what that DOM lacks (events with a target, the text
+  of a subtree, focus), and its fake `api` checks every path as the frame's `api` does. Without
+  `I3CM_FRAME_UI` the tests fail rather than being skipped.
 
 ```sh
 node --test test/module.test.mjs

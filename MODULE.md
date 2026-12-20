@@ -893,13 +893,14 @@ a template the component `<tpl-template-files>` works with its files:
   (`POST /v1/upload-tokens`, then the upload address) and is attached in one order with the
   operation `content` against the version read, which also sets the file name and the media
   type. So it gives a new template its first file and changes the format. The extension decides
-  the media type: `.typ`, `.docx`, `.odt`, `.tex`; another file is not sent. If it does not fit
-  `engine`, the page says so and sends it anyway (change `engine` in the form). A ticket an
-  order did not use is released.
+  the media type: `.typ`, `.docx`, `.odt`, `.tex`; another file is not sent. If the picked or the
+  stored file does not fit `engine`, the page says so (and sends the file anyway: change `engine`
+  in the form). A ticket an order did not use is released.
 - **Sample data and description:** replace `sample.json` (checked as JSON first) and
   `description.md` with `PUT /v1/aspects/tpl:templates/file`.
-- **Assets:** add a file into the folder `assets` (`POST /v1/aspects/tpl:templates/drop`). Assets
-  are deleted and renamed through the API.
+- **Assets:** add a file into the folder `assets` (`POST /v1/aspects/tpl:templates/drop`). A file
+  whose name the folder holds already is not sent, as `request` refuses a template with two
+  assets of one name; assets are replaced, deleted and renamed through the API.
 - A file that is there already is replaced only after a question.
 
 **Handle failed documents** lists the failed documents the caller reads, through the named
@@ -927,10 +928,11 @@ their own.
 
 **Template settings** (transitional: it goes when the kernel's shared settings page shows a
 module's configuration to whoever may write it) edits `dataOperations` of `tpl:Config`, one
-operation `ns:name` per line. It reads `GET /v1/modules/tpl/config` and writes with an order: an
-`update` against the version read, or, where there is no configuration yet, a `create` of
-`tpl:Config` in the room `tpl`. When someone else wrote meanwhile (`version.changed`,
-`config.exists`), it shows their state and keeps the input.
+operation per line; it takes only names `ns:…Data` of another module, the operations a data rule
+may name. It reads `GET /v1/modules/tpl/config` and writes with an order: an `update` against the
+version read, or, where there is no configuration yet, a `create` of `tpl:Config` in the room
+`tpl`. When someone else wrote meanwhile (`version.changed`, `config.exists`), it shows their
+state and keeps the input.
 
 **Node templates.** The node of a template shows `kind`, `engine`, `output`, `forType`, its
 status and `<tpl-template-files>`; the node of a document in the aspect `renderings` shows its

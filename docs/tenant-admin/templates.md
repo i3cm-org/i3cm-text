@@ -20,13 +20,14 @@ retired) with a filter over the name. A row opens the template in the tree. Ther
   template's content, with its name and format, so a new template gets its first file this way
   and a template can change from DOCX to Typst. The extension decides the format (`.typ`,
   `.docx`, `.odt`, `.tex`); another file is not sent. If the file does not fit `engine`, the page
-  says so: change `engine` in the form as well;
+  says so, also later at the template: change `engine` in the form as well;
 - **replace the sample data and the description** (`sample.json`, checked as JSON, and
   `description.md`);
-- **add a file** (asset) under its file name.
+- **add a file** (asset) under its file name; a name the template's assets have already is not
+  sent.
 
 A file that is there already is replaced only after a question. The page does not edit files in
-the browser, and assets are deleted and renamed through the API. Every call runs with your
+the browser, and assets are replaced, deleted and renamed through the API. Every call runs with your
 rights; a refusal of the kernel is shown as it is.
 
 Through the API:

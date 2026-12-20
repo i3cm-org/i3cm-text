@@ -10,15 +10,16 @@ The package now carries browser code (`ui/tpl/`); pages count after the server's
   `tpl`): every template by status, with a filter over the name; a row opens the template's node.
   There the component `<tpl-template-files>` sets or replaces the template file (upload token and
   the order operation `content`, so also the first file and a change of format), replaces the
-  sample data and the description, and adds assets
-  ([decision 0028](docs/decisions/0028-two-work-views-no-page-for-users.md)).
+  sample data and the description, and adds assets (not under a name the template's assets have
+  already) ([decision 0028](docs/decisions/0028-two-work-views-no-page-for-users.md)).
 - **Handle failed documents** (`renderings`, level `work`, listed for holders of `tpl:steward`):
   the failed documents the caller reads, through `@tpl:failedRenderings`, grouped by template and
   error id, without the title of a document; details in the row (error text, data as a
   download); `retry` and `discard` for one, a group or all loaded documents, 50 per call, with
   the refusals and their texts.
 - **Template settings** (`config`, level `moduleadmin`, for whoever may write `tpl:Config` in the
-  room `tpl`): `dataOperations`, one operation per line, written against the version read.
+  room `tpl`): `dataOperations`, one data operation of another module (`ns:…Data`) per line,
+  written against the version read.
   **Transitional: it goes when the kernel's shared settings page shows a module's configuration
   to whoever may write it**
   ([decision 0029](docs/decisions/0029-transitional-settings-page.md)).

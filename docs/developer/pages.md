@@ -57,12 +57,12 @@ their own files, with the extension `.ts`. Output goes through `el()` and text, 
 
 ## What changes with later kernels
 
-With kernel 0.12.10:
+As the kernel's frame offers more:
 
-- the page `renderings` becomes visible through a right without a fixed room (`may` with
-  `room: "*"`) instead of the profile;
-- messages go to the frame's message bar (`notify`) instead of the page;
-- `<tpl-config>` writes with the shared `save`;
+- when the kernel checks a right at any room, the page `renderings` becomes visible through that
+  right instead of the profile;
+- when `@i3cm/ui` offers a message bar and a versioned save, messages go to the bar instead of
+  the page, and `<tpl-config>` writes with that save;
 - page symbols, signals declared at the attributes (`<tpl-state>` and `signals.ts` go) and the
   task row that opens the steward's page follow as the kernel offers them.
 

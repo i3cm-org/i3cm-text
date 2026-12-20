@@ -214,11 +214,12 @@ the document, and the template's author chooses it. The tenant therefore decides
 are fit for that ([0012](../decisions/0012-data-operations-allow-list.md)).
 
 **The page "Template settings"** (under administration, for whoever may write `tpl:Config` in the
-room `tpl`: `tpl:admin` and tenant administrators) shows the list, one operation `ns:name` per
-line. Saving creates the configuration where there is none and otherwise changes it against the
-state read; if someone else changed it meanwhile, the page shows their state and keeps the input.
-The page is transitional: it goes when the kernel's shared settings page shows a module's
-configuration to whoever may write it ([0029](../decisions/0029-transitional-settings-page.md)).
+room `tpl`: `tpl:admin` and tenant administrators) shows the list, one operation per line, each a
+data operation of another module (`ns:…Data`, for example `sales:invoiceData`). Saving creates the
+configuration where there is none and otherwise changes it against the state read; if someone else
+changed it meanwhile, the page shows their state and keeps the input. The page is transitional: it
+goes when the kernel's shared settings page shows a module's configuration to whoever may write it
+([0029](../decisions/0029-transitional-settings-page.md)).
 
 The same through the API:
 
