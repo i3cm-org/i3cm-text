@@ -462,9 +462,10 @@ fn start_run_opens_one_job_per_readable_object() {
     let ops = s.ops();
     assert_eq!(ops[0]["types"]["tpl:Run"]["filter"], "@sales:overdue");
     assert!(
-        ops.iter().any(|o| o["reference"] == "tpl:Run.documents"
-            && o["from"] == "run"
-            && o["to"] == "doc0")
+        ops.iter()
+            .any(|o| o["reference"] == "tpl:Run.renderedDocuments"
+                && o["from"] == "run"
+                && o["to"] == "doc0")
     );
     assert_eq!(ops.last().unwrap()["types"]["tpl:Run"]["total"], 1);
     assert_eq!(

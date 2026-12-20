@@ -30,7 +30,7 @@ jobs:
       # package of tpl names them.
       module-deps: |
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.2/dms-0.6.0-alpha.2.tar.gz 40bdabcd92a79eea13a55d42e3ee44767712369528d584ffbe7af7da14aac6c7
-        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.10/tasks-0.7.0-alpha.10.tar.gz d60963b819a01eb20e0b2e1574df93b7d8a3495de2ebfe3445d678f14dbaf4e6
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
       module-wasm: tpl_ops.wasm
       lint-command: >-
         for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done

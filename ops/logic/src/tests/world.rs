@@ -2088,6 +2088,23 @@ impl Host for Handle<'_> {
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         self.w.note(&self.who, "ends", &format!("{id} {end}"));
+        // An end name an object has twice, as an end its type holds and as the target end of a
+        // reference that may point at it (`AnyObject` included), is ambiguous: such a catalog is
+        // refused (`reference.duplicate_end`); before that, the kernel answered the wrong end.
+        if let Some(o) = self.w.st.borrow().objects.get(id) {
+            let cat = self.w.cat.borrow();
+            let held = o.types.iter().any(|t| cat.declares(t, end));
+            let target = cat
+                .targets
+                .iter()
+                .any(|(_, t, e)| e == end && (t == "*" || self.w.carries_chain(o, t)));
+            if held && target {
+                return Err(kerr(
+                    "reference.duplicate_end",
+                    "the object has two ends of this name",
+                ));
+            }
+        }
         let v = self.w.view(&self.who, id)?;
         let ids: Vec<Value> = v["references"][end]
             .as_array()

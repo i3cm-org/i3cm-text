@@ -992,7 +992,7 @@ fn handle_job(
                 // the end that holds the link lies at the run: a frozen document does not stop it
                 let linked = system
                     .get(r)
-                    .map(|v| refs(&v, "documents").contains(&doc))
+                    .map(|v| refs(&v, crate::END_RUN_DOCUMENTS).contains(&doc))
                     .unwrap_or(false);
                 if !linked {
                     ops.push(json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": doc }));
