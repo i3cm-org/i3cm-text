@@ -2089,8 +2089,9 @@ kernel is still to come; see [Known limitations](#known-limitations).
     (`tasks.role_reserved`). The steward can do nothing: its profile gives no `write` on
     `tasks:Task`, and `retry` and `discard` answer `tpl.not_found` without `tpl:Rendering`.
   - *How to remove it, in two steps:* first end the links the other tasks hold to it (unlink
-    `series` or `current` at those tasks, or delete them), then take `tasks:Task` off the
-    document. Both need `write` and `delete` on `tasks:Task`: an account with `tasks:worker`,
+    `series` or `current` at those tasks, or delete them), then unlink what the task itself
+    holds (`assignees`, `editor`, `escalateTo`, `concerns`), take a `tasks:Deadline` off it and
+    take `tasks:Task` off the document. Both need `write` and `delete` on `tasks:Task`: an account with `tasks:worker`,
     or a tenant administrator.
 - **The marker types also let their holder lock a document** (see
   [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)). The kernel offers no right

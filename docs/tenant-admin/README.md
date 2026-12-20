@@ -166,7 +166,8 @@ document is made or released. Such a task shows the role `tpl:steward` and the s
 `<template name>: <errorId>` on a document that no longer waits or has failed. The steward
 cannot end it. An account with `tasks:worker`, or a tenant administrator, removes it in two
 steps: first end the links of the other tasks (unlink `series` or `current` at them, or delete
-them), then take `tasks:Task` off the document.
+them), then unlink what the task itself holds (`assignees`, `editor`, `escalateTo`, `concerns`),
+take a `tasks:Deadline` off it and take `tasks:Task` off the document.
 A steward may assign the task to themselves or attach a deadline, as the profiles of `tasks`
 allow; the module clears that away with the task. In this version the tasks are ordinary rows in
 the task list of `tasks`; pages of the module that open a failed document from its task come

@@ -244,8 +244,8 @@ carrier reads the rest: the drone does not read the part `dms:Document`.
 - `fail {id, status: "failed" | "retry", errorId, description, hint?}` answers
   `{document, state, attempts}`. On a document that holds a file from elsewhere it records
   nothing: one order takes off `tpl:Rendering` (see the sequence above) and the module's own
-  task, and the answer has `state` `released`. Otherwise it adds one to `attempts` on every call, stores `errorId` and
-  writes the text `tpl:renderingError`. `retry` keeps the document open until 3 attempts are
+  task, and the answer has `state` `released`. Otherwise it adds one to `attempts` on every
+  call, stores `errorId` and writes the text `tpl:renderingError`. `retry` keeps the document open until 3 attempts are
   reached. A final failure sets `state` `failed` and attaches a `tasks:Task`
   (`subject` `<template name>: <errorId>`, `role` `tpl:steward`), unless the document carries a
   task already. The data text stays.
