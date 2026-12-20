@@ -41,10 +41,11 @@ Rules that hold for every operation except the hook:
   `tasks:Task` the module attached: unlink the ends a person may have set and that the task holds
   (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take off a
   `tasks:Deadline`, then detach. Links other tasks hold to it (`subtasks`, `occurrences`,
-  `currentOf`) can only stem from `tasks` before 0.7.0-alpha.10 and outlive the upgrade to
-  0.7.0-alpha.11 only where it reported a failure; they lie at objects the module does not change,
-  so the task is then left as it is, and not updated either (`tasks` refuses every change of such
-  a task), while the rest of the order goes on. The kernel checks an order on its end state and
+  `currentOf`) can only stem from `tasks` before 0.7.0-alpha.10. The upgrade to 0.7.0-alpha.11
+  removes the series links (except where it reports a failure or skips a frozen task); a link
+  under a whole is unlinked by hand. Such links lie at objects the module does not change, so the
+  task is then left as it is, and not updated either (`tasks` refuses every change of such a
+  task), while the rest of the order goes on. The kernel checks an order on its end state and
   refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.

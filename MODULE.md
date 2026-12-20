@@ -227,7 +227,7 @@ References:
 |---|---|---|
 | `template` | one `tpl:Template` | `runs` |
 | `requestedBy` | one `base` carrier | `requestedTemplateRuns` |
-| `documents` | `dms:Document`, several | `templateRun` |
+| `renderedDocuments` | `dms:Document`, several | `templateRun` |
 
 The run holds its documents: the link is kept at the run, not at the document. `startRun`
 links each document in the order in which it writes the run anyway. `store` and `fail` never
@@ -576,9 +576,11 @@ characters. A failure that `fail` reports with `retry` below the third attempt i
   module clears that away when it takes the task off: it unlinks the ends `assignees`, `editor`,
   `parent`, `series`, `current`, `escalateTo` and `concerns` of the task, takes a `tasks:Deadline`
   off, then the task.
-- `tasks` refuses to link a task with a role into a series or under a whole, and its upgrade to
-  0.7.0-alpha.11 removes series links made earlier. A task still linked so is left as it is
-  (see [Known limitations](#known-limitations)).
+- `tasks` refuses to link a task with a role into a series or under a whole. Its upgrade to
+  0.7.0-alpha.11 removes the series links made earlier; a link under a whole (`parent`/`subtasks`)
+  is unlinked by hand. A task still linked so is left as it is: a new failure does not update
+  such a task, so find the document with the filter `@tpl:failedRenderings` (see
+  [Known limitations](#known-limitations)).
 - A later final failure of the same document opens the module's task again with the new
   subject, also when a new `request` for the document fails at a limit.
 - If the document carries a task of someone else already, the module attaches none and later
@@ -2074,12 +2076,14 @@ kernel is still to come; see [Known limitations](#known-limitations).
   its parts and leaves the document with its file. A document that has failed already is
   released by `discard`; until then it shows as failed.
 - **A task of the module still linked into a series or under a whole** cannot be changed or
-  taken off by the module. Such links stem only from `tasks` before 0.7.0-alpha.10; the upgrade
-  to `tasks` 0.7.0-alpha.11 removes the series links and reports a task it cannot handle, for an
-  administrator. Until then the task is left as it is (`store` makes one more attempt), also on
-  a made or released document, with the role `tpl:steward` and its old subject; on `tasks`
-  0.7.0-alpha.10, `retry` and `request` with `document` on such a document fail with
-  `tasks.role_not_allowed`. Once the link is gone, an account with `tasks:worker`, or a tenant
+  taken off by the module. Such links stem only from `tasks` before 0.7.0-alpha.10. The upgrade
+  to `tasks` 0.7.0-alpha.11 removes the series links and reports a task it cannot handle; a link
+  under a whole (`parent`/`subtasks`) is unlinked by hand. While such a link exists, `tasks`
+  refuses every update of the document that triggers its check of the task, changes by other
+  modules included. The module itself leaves the task as it is (`store` makes one more attempt),
+  also on a made or released document, with the role `tpl:steward` and its old subject; a new
+  failure does not update the task, so find the document with the filter
+  `@tpl:failedRenderings`. Once the link is gone, an account with `tasks:worker`, or a tenant
   administrator, takes the task off.
 - **The marker types also let their holder lock a document** (see
   [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)). The kernel offers no right

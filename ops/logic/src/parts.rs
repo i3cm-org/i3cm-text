@@ -46,6 +46,11 @@ const TASK_FORBIDDEN_ENDS: [&str; 6] = [
 ];
 
 /// Whether the task carries a link the tasks module refuses for a task with a role.
+///
+/// Conservative on purpose: it counts the task's own ends (`parent`, `series`, `current`) as well,
+/// although an order that unlinks them along with the update would pass. A task linked so can
+/// only stem from the tasks module before it refused such links, so the module leaves it as it
+/// is rather than repair it in passing.
 fn linked_as_forbidden(view: &Value) -> bool {
     TASK_FORBIDDEN_ENDS
         .iter()
@@ -104,9 +109,10 @@ pub(crate) fn detach_task(view: &Value, id: &str) -> Vec<Value> {
     ops
 }
 
-/// Ends the module's task: takes it off. Where other tasks link to it (in practice a series: the
-/// tasks module refuses sub-tasks of a task with a role), taking it off would leave their links
-/// without their type, and the tasks module closes no task with a role: the task is left as it is.
+/// Ends the module's task: takes it off. Where other tasks link to it (`subtasks`, `occurrences`,
+/// `currentOf`), taking it off would leave their links without their type, and the tasks module
+/// closes no task with a role: the task is left as it is. Such links can only be left over from
+/// the tasks module before it refused them for a task with a role.
 pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
     if TASK_INVERSE_ENDS.iter().any(|e| !refs(view, e).is_empty()) {
         return vec![];

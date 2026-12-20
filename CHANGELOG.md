@@ -46,8 +46,9 @@ Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
   same for one that had failed already (`released` in its answer). `runState` counts such
   documents under `released`.
 - The module's task is taken off with every end a person may set on it. A task still linked into a
-  series or under a whole (links from `tasks` before 0.7.0-alpha.10, which the upgrade to
-  0.7.0-alpha.11 removes) is left as it is, neither taken off nor updated. A new final failure
+  series or under a whole (links from `tasks` before 0.7.0-alpha.10; the upgrade to
+  0.7.0-alpha.11 removes the series links, a link under a whole is unlinked by hand) is left as
+  it is, neither taken off nor updated. A new final failure
   gives the module's task the new subject and opens it. The module never writes `done` or
   `cancelled` to a task, and writes `role` only when it attaches the task, with every value it
   wants, since attaching again starts a task afresh.
