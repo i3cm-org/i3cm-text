@@ -25,3 +25,7 @@ Every document, also a single letter, waits for a drone; an instance without the
 worker keeps those jobs open. There is no synchronous rendering and no preview through the
 module today. Whether previews or documents may be rendered instantly is an open question of the
 next milestone ([next-milestone.md](../next-milestone.md)).
+
+Since 0.3: the operations create the document without content instead of opening a job; a drone
+still renders every document. See
+[0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).

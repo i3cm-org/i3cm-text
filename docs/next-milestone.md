@@ -6,10 +6,12 @@
 > here is final. Where a point is undecided it is listed under [Open questions](#open-questions);
 > do not build on it.
 
-> **Version 0.2.0 of `tpl`** (kernel 0.12.4 or later) already builds three parts of this page:
-> rights through rooms instead of conditions, the hook that refuses deleting an open job, and
-> results handed over as the kernel's tickets (see the top of [MODULE.md](../MODULE.md)). It
-> still carries the namespace `tpl`. The rest of this page is still planned.
+> **Versions 0.2 and 0.3 of `tpl`** already build parts of this page: rights through rooms
+> instead of conditions (0.2.0), and in 0.3.0 (kernel 0.12.7 or later) results handed over as the
+> kernel's pickup tickets without the module reading them, and documents created at the request
+> instead of a job queue (see the top of [MODULE.md](../MODULE.md) and
+> [decision 0023](decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). The
+> module still carries the namespace `tpl`. The rest of this page is still planned.
 
 ## Why
 
@@ -38,10 +40,9 @@ Points marked **decided** are decisions of the product owner (records
   and assigns.
 - *proposed* — **A park room for base templates.** Templates that modules bring along live in a park room,
   apart from the templates of the tenant; documents are always rendered from ordinary templates.
-- *proposed* — **Pickup tickets in `store` without reading the bytes.** Since 0.2.0 drones hand results
-  over as the kernel's pickup tickets, but the module still reads the bytes (16 MiB at most) to
-  attach them. The proposal is to attach the drone's ticket directly, so that the module's own
-  limit goes away in favour of the kernel's limits.
+- *built in `tpl` 0.3.0* — **Pickup tickets in `store` without reading the bytes.** `store` passes the
+  drone's pickup ticket into its order unchanged. The module has no size limit of its own for a
+  result; the kernel's upload limit bounds it.
 - *decided* — **The final PDF from DOCX or ODT always through LibreOffice.** The PDF of a Word or LibreOffice
   template must look like the document in the office program. The built-in converter is meant to
   serve previews only, marked as approximate; the attribute `pdfRoute` is meant to go.
@@ -62,8 +63,8 @@ Points marked **decided** are decisions of the product owner (records
 - *proposed* — **Documents are never overwritten.** Making a document again creates a new document that refers
   to the old one.
 - *proposed* — **Hooks.** Checks that in 0.1.9 are conditions or not done at all are meant to move into hooks of
-  the module. Version 0.2.0 has the hook for deleting an open job; checking a template
-  when it becomes active is still planned.
+  the module. Version 0.3.0 has a hook that refuses to freeze a document still waiting for its
+  rendering; checking a template when it becomes active is still planned.
 
 What stays: the threat model, the engines' sandboxes and the requirement of an isolating runner
 for LaTeX in production. A rule about who may write which engine is a rule about roles, not a
@@ -76,7 +77,8 @@ These points are undecided. The specification makes proposals for some of them; 
 1. **Migration from `tpl` to `text`.** Kernel 0.12 has no way to rename a module or a namespace,
    and an activated module stays in a tenant. Whether instances with `tpl` active get a takeover in
    the kernel, a transitional package with an adoption step, or are set up anew is open. Operators
-   of such instances stay on `tpl` 0.2.x, which runs on kernel 0.12.4 and later, and do not plan
+   of such instances stay on `tpl` (0.2.x on kernel 0.12.4 and later, 0.3.x on kernel 0.12.7 and
+   later) and do not plan
    the move to `text` before this is published.
 2. **Request rooms per identity or per run.** Whether the rooms for requests and runs are one per
    requesting identity or one per run is open, including how they are found again and kept from
@@ -97,7 +99,7 @@ These points are undecided. The specification makes proposals for some of them; 
 8. **Who installs base templates of other modules, and where they live.** Whether each module keeps
    its base templates in its own park room or in the park room of `text`, who installs them, and
    who may read them there, is open.
-9. **The stored document behind a PDF.** Whether a DOCX or ODT job files the filled office file
+9. **The stored document behind a PDF.** Whether a document from a DOCX or ODT template keeps the filled office file
    as well as the PDF made from exactly those bytes, and how a PDF is made again after the office
    file was edited, is open.
 10. **Letterhead.** Whether document templates use a letterhead object of the base is open.

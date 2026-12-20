@@ -68,3 +68,8 @@ did as far as rights without conditions allow.
   with `order.retry`, which is safe to repeat.
 - The unit tests run against a model of the kernel (`World`) with the catalog the kernel's
   `typecat` writes; the model does not replace a test against the kernel.
+
+Since 0.3: request rooms hold only runs. Documents waiting for their rendering lie in their
+target rooms, the drone reads `tpl:Rendering` in every room, and the hook `guardJobDelete` and the
+right of `tpl:requester` to delete jobs are gone. See
+[0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).

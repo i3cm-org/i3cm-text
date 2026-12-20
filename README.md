@@ -49,14 +49,34 @@ result to PDF with LibreOffice, which runs as a tool outside the component. The 
 typesets it with pdfLaTeX, which also runs as a tool outside the component.
 
 The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
-objects, opens a job for each document and files the result as a `dms:Document`. The
+objects. When a document is asked for, it creates the `dms:Document` at once, without
+content, and sets the rendered file as its content when a drone delivers it. The
 module does not render itself: a drone running one of the workers is required. See
 [MODULE.md](MODULE.md).
 
-Version 0.2.0 of the module grants rights through rooms instead of conditions: active templates
-lie in the room `tpl/active` as well, and each account's jobs and runs lie in its own request
-room below `tpl/requests`. It needs kernel 0.12.4 or later; after an upgrade from 0.1.x the
-operation `upgradeStock` brings earlier jobs and runs over (see
+Version 0.3 of the module (0.3.0-alpha.1) has no job queue any more
+([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
+A document that waits for its rendering is the document itself, with the part type
+`tpl:Rendering`; a drone finds it through a named filter, and `tpl:store` turns it into a
+finished document with `tpl:Generated`. A document that fails for good gets a task for the
+role `tpl:steward`, who ends it with `tpl:retry` or `tpl:discard`. The module needs kernel
+0.12.7 or later and the modules `base`, `dms` and `tasks`.
+
+What breaks against 0.2.x:
+
+- the answers name a `document` instead of a `job` (`request`, `startRun`, `store`, `fail`);
+- the drone's operation `jobInput` is now `renderInput`, and the ids a drone passes are
+  document ids;
+- the work filters are `@tpl:openRenderings`, `@tpl:openOfficeRenderings` and
+  `@tpl:openLatexRenderings`, on the type `tpl:Rendering`; drones need a new configuration;
+- the error ids `tpl.job_closed`, `tpl.job_open`, `tpl.broken_job`, `tpl.result_too_large`
+  and `tpl.no_upload` are gone;
+- `store` no longer reads the file, so the module's limit of 16 MiB for a result is gone.
+
+The three worker components are unchanged. After the upgrade the operation `upgradeStock`
+brings the jobs and settings of 0.2.x over (see
+[MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x) and
+[CHANGELOG.md](CHANGELOG.md)). Rights are granted through rooms, as since 0.2 (see
 [MODULE.md, Rooms and rights](MODULE.md#rooms-and-rights) and
 [decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)).
 
@@ -1125,9 +1145,9 @@ Valid combinations are `typst` → `pdf`, `docx` → `docx` and `odt` → `odt`.
 is valid only in a build with the feature `docx-pdf`. Any other combination is
 `worker.bad_task`; `odt` → `pdf` belongs to the worker `templates-office`.
 
-The default build has no `docx-pdf`. The module `tpl` sends `docx` → `pdf` jobs to this
+The default build has no `docx-pdf`. The module `tpl` sends `docx` → `pdf` documents to this
 worker when the template's `pdfRoute` is `worker`, and it accepts such a template at the
-request. A drone with the default build then fails each of these jobs with
+request. A drone with the default build then fails each of these documents with
 `worker.bad_task`. Use `pdfRoute` `worker` only with a worker built with `docx-pdf`.
 
 For `docx` → `pdf`, `pdfStandard` may only be `"a-2b"` or absent; any other value is

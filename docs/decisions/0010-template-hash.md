@@ -30,3 +30,8 @@ when a job is linked to it, so the version would change with every request.
 Renaming, retiring or editing texts, title pattern or data rule does not fail open jobs. A real
 change does, and the document must be asked for again. The hash is also recorded on
 `tpl:Generated`, so a document shows which template state made it.
+
+Since 0.3: the hash is recorded in `tpl:Rendering` on the document instead of on a job, and
+`renderInput` (the former `jobInput`) and `store` recompute it. `retry` takes the template as it
+is then and records its new hash. See
+[0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).

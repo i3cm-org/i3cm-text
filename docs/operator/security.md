@@ -16,7 +16,7 @@ page lists those duties. The reasons, every protection and the residual risks ar
 5. **Grant nothing to the component:** no preopened directories, no environment variables, no
    network.
 6. **Set `today` and `locale` on the host side**; never take limits from tenant input. (The module
-   does this: the document date comes from the job.)
+   does this: the document date comes from the document.)
 7. **Treat every result as tenant content.** Serve PDFs and office files as downloads with the
    right media type; never render them in a privileged context.
 
@@ -57,6 +57,8 @@ A LaTeX template is a program, and TeX does not limit reading.
 - A document is filed in the room of the first object; data from other rooms land there. Template
   authors scope their data rules accordingly
   ([0009](../decisions/0009-document-in-room-of-source.md)).
+- A drone account (`tpl:renderer`) reads the data of every document waiting for its rendering or
+  failed in the tenant, wherever the document lies. Give the profile to drone accounts only.
 - Drone tokens belong in the drone's environment, never in templates, images or tool containers.
 
 ## Reporting

@@ -1,10 +1,93 @@
 # Changelog of the module `tpl`
 
-## Unreleased
+## 0.3.0-alpha.1 (unreleased)
 
-- Docs: the upgrade from 0.1.x names the operator's step on kernel 0.12.5 or later: accept
-  `tpl:user`, which the kernel's `upgrade-012` lists as `dropped`, and install 0.2.3 before
-  `--apply`. Version references now say 0.2.3 or 0.2.x.
+For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface
+`i3cm:module@0.11.0`). Requires `base`, `dms` and `tasks`; built against `dms` 0.6.0-alpha.2 and
+`tasks` 0.7.0-alpha.2. A pre-release: the new flow is covered by the native tests and not yet
+tested end to end against a running kernel with drones. After the upgrade, stop the drones,
+call `tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`,
+check the assignment of `tpl:renderer` and start the drones with their new configuration
+([MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
+
+**A part type on the document instead of a job queue**
+([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
+
+- `request` and `startRun` create the `dms:Document` at once, without content, in one `create`
+  that carries `dms:Document` and the new part type `tpl:Rendering` (state `open` or `failed`,
+  worker, hashes, attempts; texts `tpl:renderingData` and `tpl:renderingError`, both left out of
+  `grep` and full-text search). `store` sets the content, takes the part off and attaches
+  `tpl:Generated`. No code creates a `tpl:Job` any more.
+- A limit of the processing no longer refuses a request: data over 4 MiB
+  (`tpl.data_too_large`) and a followed reference end with more than 100 objects
+  (`tpl.too_many_objects`) give a document in the state `failed`. Refused are only rights,
+  target, form and a template that cannot be used.
+- A final failure attaches a `tasks:Task` for the new role `tpl:steward`; a failure reported
+  with `retry` below the third attempt attaches none
+  ([decision 0024](docs/decisions/0024-tasks-only-for-final-failures.md)). The subject is the
+  template's name and the error id, never the document's title. The data of a failed document
+  stay, so that it can be repeated.
+- New operations: `state {document}` and `runState {run, after?}` tell how far a document or a
+  run is; `retry` and `discard` (`{document? | documents?}`, at most 50) end failed documents,
+  `discard` waiting ones too. `request` takes `document` to ask again for a failed document.
+- New profile `tpl:steward`. Its rights on `tpl:Rendering`, `tasks:Task` and `tpl:Resolve` name
+  no room: the tenant assigns it at each room where documents are made, and once at `root` with
+  the profile's rooms so that the steward reads the templates
+  ([MODULE.md, Assigning `tpl:steward`](MODULE.md#assigning-tplsteward)).
+- Marker types: `tpl:Attempt` now requires `tpl:Rendering`; new `tpl:Resolve` marks who may
+  `retry` and `discard`
+  ([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)).
+- New hook `guardFreeze` (`before` on `freeze` for `tpl:Rendering`): a document cannot be frozen
+  while it waits for its rendering or has failed (`tpl.rendering_open`, 409).
+- A run holds its documents: new end `tpl:Run.documents`, kept at the run
+  ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect `runs` shows
+  no counters any more; `runState` counts.
+- `tpl:Config` (a `base:ModuleConfig`, one object per tenant in the room `tpl`) replaces
+  `tpl:Settings` for the allow-list of data operations
+  ([decision 0026](docs/decisions/0026-configuration-type-replaces-settings.md)). Until
+  `upgradeStock` has moved them, the settings of 0.2 still count.
+- `tpl:Rendering` and `tpl:Generated` move with their document (`@movesWithHost`).
+- `upgradeStock` now brings the stock of 0.2 over. Steps: `clearFailures` (with `retryFailed`),
+  `config`, `runs`, `jobs`, `marks`, `report`. Open jobs become documents waiting for their
+  rendering; done jobs are deleted and their document linked to its run; failed and incomplete
+  jobs are deleted (`jobs.dropped`); a job whose target room is gone gives a document in the
+  room `tpl` (`jobs.rehomed`). Failure marks carry a `tasks:Task` for the role `tpl:admin`.
+  Whoever may create `tpl:Config` in the room `tpl` may call it. New bound: 8 MiB of data texts
+  copied per call.
+- The aspect `jobs` is now `renderings`; the tab `jobs` of a template is `renderings`.
+- The three worker components are unchanged.
+
+**Breaking changes**
+
+- **`job` → `document`.** `request` answers `{document, title, dataHash, state}`; `startRun`
+  answers `{run, documents, failed, skipped, next}`; `store` answers `{document, metrics?}`;
+  `fail` answers `{document, state, attempts}`. `title` is never `null`.
+- **`jobInput` → `renderInput`.** The answer has the same form. `id` in `renderInput`, `store`
+  and `fail` is the id of the document.
+- **Filters.** `@tpl:openJobs`, `@tpl:openOfficeJobs`, `@tpl:openLatexJobs` and
+  `@tpl:failedJobs` are gone. Drones lock by `@tpl:openRenderings`,
+  `@tpl:openOfficeRenderings` or `@tpl:openLatexRenderings` on the type `tpl:Rendering`;
+  `@tpl:failedRenderings` lists failed documents. A drone with the configuration of 0.2 finds
+  no work.
+- **Error ids gone:** `tpl.job_closed` (now `tpl.rendering_closed`), `tpl.broken_job` (now
+  `tpl.broken_rendering`), `tpl.job_open`, `tpl.result_too_large`, `tpl.no_upload`. New:
+  `tpl.rendering_open`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`,
+  `tpl.no_data`.
+- **No 16 MiB limit for a result.** `store` passes the drone's ticket into the order unchanged
+  and never reads the file; the only bound is the kernel's limit for an upload.
+- **A repeated `store`** without the `Idempotency-Key` of the first answers `tpl.not_found`,
+  no longer the document filed before. Drones send the header with `store` and `fail`.
+- **`tpl:renderer`** reads `tpl:Rendering` and creates `tpl:Attempt` in `root` instead of
+  reading `tpl:Job` in `tpl`. Check the assignment of the drone's account.
+- **`tpl:requester`** no longer deletes jobs; the hook `guardJobDelete` is gone. `request` for
+  a single document does no room work and assigns nothing; only `startRun` uses request rooms.
+- **`tpl:admin`** keeps `tpl:Config` instead of `tpl:Settings`.
+- `tpl:Job` and `tpl:Settings` stay declared until 0.4, for `upgradeStock` only.
+
+Docs, carried over from before this version: the upgrade from 0.1.x names the operator's step
+on kernel 0.12.5 or later (accept `tpl:user`, which the kernel's `upgrade-012` lists as
+`dropped`, and install 0.2.3 before `--apply`); it is described in the `MODULE.md` of the tag
+`v0.2.3`.
 
 ## 0.2.3 (2026-12-09)
 
