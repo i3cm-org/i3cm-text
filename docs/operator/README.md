@@ -31,9 +31,11 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
    Version 0.3.x needs kernel 0.12.7 or later and the modules `dms` 0.6.0-alpha.2 or later and
-   `tasks` 0.7.0-alpha.11 or later (the versions 0.3.0-alpha.1 is built against).
+   `tasks` 0.7.0-alpha.11 or later (the versions 0.3.0-alpha.2 is built against).
    The three worker packages are unchanged against 0.2.x.
-2. **Install the module** with the kernel's `module install`.
+2. **Install the module** with the kernel's `module install`. From 0.3.0-alpha.2 the package
+   carries browser code (`ui/tpl/`) and page templates; the server serves them to the frame, and
+   it reads the template files once after a start, so pages count after the next start.
 3. **Install the workers** with the kernel's `worker install` and restart the server; workers load
    at start. `GET /v1/workers` lists them; `templates` is previewable, the other two declare tools
    and are not.

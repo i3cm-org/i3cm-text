@@ -45,3 +45,5 @@ New records start from [the template](0000-template.md).
 | [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted |
 | [0026](0026-configuration-type-replaces-settings.md) | Configuration type replaces settings | accepted |
 | [0027](0027-a-run-holds-its-documents.md) | A run holds its documents | accepted |
+| [0028](0028-two-work-views-no-page-for-users.md) | Two work views, no page for users | accepted |
+| [0029](0029-transitional-settings-page.md) | A transitional settings page for the module's configuration | accepted, transitional |

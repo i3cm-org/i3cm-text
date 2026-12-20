@@ -9,7 +9,8 @@ The repository holds four Cargo projects with their own lock files and a module 
 | `worker-office/` | worker `templates-office` | `wasm32-wasip2` |
 | `worker-latex/` | worker `templates-latex` | `wasm32-wasip2` |
 | `ops/` | workspace: `tpl-logic` (logic, native tests), `tpl-ops` (component) | `wasm32-wasip2` for `tpl-ops` |
-| `i3cm/` | types, profiles, filters, aspects, display texts (TypeScript) | compiled by the kernel's `typecat` |
+| `i3cm/` | types, profiles, filters, aspects, pages, display texts (TypeScript); browser code in `i3cm/ui/` | compiled by the kernel's `typecat` |
+| `test/` | Node tests of the declaration and of the browser components | Node 22.6 or later |
 | `tools/worker-bench/` | runs a worker under wasmtime with a memory cap and measures | native |
 | `tools/einvoice-check/` | validates Factur-X XML against XSD and Schematron (Python) | — |
 
@@ -96,6 +97,32 @@ node <kernel checkout>/tools/typecat/pack.mjs <kernel checkout>/types . \
   --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz
 ```
 
+## Pages and browser components
+
+`test/` holds the Node tests of the module's browser side; `tests/` holds the Rust tests of the
+library. Two kinds:
+
+- `test/module.test.mjs` reads `i3cm/module.ts`, `i3cm/ui/tpl.html`, the aspects and the `.ftl`
+  files as text: the declared pages, one template per page, the keys of the node templates, the
+  texts. With a kernel checkout in `.i3cm-kernel` (as in the CI) it also runs `typecat check` and
+  expects no `page.*` and no `ui.*` issue.
+- `test/ui/*.test.mjs` test the components against the minimal DOM of the frame
+  (`ui/lib/testing.js` of the kernel checkout) and a fake `api`. `test/ui/frame-hook.mjs`
+  registers `test/ui/frame-resolve.mjs`, which resolves `@i3cm/ui` to the frame's `ui/` named by
+  `I3CM_FRAME_UI`; `test/ui/helpers.mjs` adds what that DOM lacks (events with a target, the
+  text of a subtree). Without `I3CM_FRAME_UI` the tests fail rather than being skipped.
+
+```sh
+node --test test/module.test.mjs
+I3CM_FRAME_UI=<kernel checkout>/ui \
+  node --experimental-strip-types --import ./test/ui/frame-hook.mjs --test test/ui/*.test.mjs
+```
+
+Node 22.6 or later is needed (`--experimental-strip-types`). The components themselves are
+checked by `typecat check` (`ui.compile_error`: strict TypeScript against the DOM and the
+declarations of `@i3cm/ui`; `ui.import`, `ui.tag_name`). How the pages are built:
+[pages.md](pages.md).
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
@@ -105,8 +132,10 @@ workflow pinned to a commit, against the kernel tag `v0.12.7`, on GitHub-hosted 
 2. `typecat check` of the module against the kernel's types and the packages of `dms`
    0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11 (`module-deps`, each checked by its SHA-256);
 3. `cargo clippy -D warnings` and the build of the component for `wasm32-wasip2`;
-4. `typecat` writes the catalog, then `cargo test --locked` for `tpl-logic` (with
-   `TPL_CATALOG`), and clippy and tests for the library and the three workers.
+4. `typecat` writes the catalog, then the Node tests (`test/module.test.mjs`, then
+   `test/ui/*.test.mjs` with `I3CM_FRAME_UI` set to the kernel checkout's `ui/`), then
+   `cargo test --locked` for `tpl-logic` (with `TPL_CATALOG`), and clippy and tests for the
+   library and the three workers.
 
 On a tag `v<x.y.z>` (the version of the `ops` crates must be the same) the workflow packs the
 module, unsigned; the job `release` then signs the package with the organisation's key, attaches

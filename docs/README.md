@@ -23,6 +23,7 @@ subjects and are linked where they matter:
 | Write a drone or run a worker | [developer/interfaces.md](developer/interfaces.md#the-contract-for-drones) |
 | Look up an error id | [developer/interfaces.md](developer/interfaces.md#error-ids) |
 | Build and test the code | [developer/building-and-testing.md](developer/building-and-testing.md) |
+| Change the pages and browser components | [developer/pages.md](developer/pages.md) |
 | Install the module and the workers, run drones | [operator/README.md](operator/README.md), [operator/workers-and-drones.md](operator/workers-and-drones.md) |
 | Know what the deployment must provide for security | [operator/security.md](operator/security.md) |
 | Set the module up in a tenant | [tenant-admin/README.md](tenant-admin/README.md), [tenant-admin/templates.md](tenant-admin/templates.md) |
@@ -43,6 +44,7 @@ docs/
                                   drones, data model, Idempotency-Key, error ids
     template-language.md          Typst, DOCX/ODT tags, LaTeX tags, formatting
     building-and-testing.md       build, pack, test, CI
+    pages.md                      the pages and browser components
   operator/
     README.md                     install and upgrade
     workers-and-drones.md         the three workers, drones, tools, limits,
@@ -56,7 +58,7 @@ docs/
 
 ## State of this documentation
 
-The documentation describes what is built: the module `tpl` 0.3.0-alpha.1, built against the
+The documentation describes what is built: the module `tpl` 0.3.0-alpha.2, built against the
 kernel tag `v0.12.7` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) (module interface
 `i3cm:module@0.11.0`) and the modules `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. The next
 milestone, the mandatory module `text` for kernel 0.12, is specified but not built; it is
