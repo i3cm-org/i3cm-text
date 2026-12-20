@@ -40,10 +40,10 @@ Rules that hold for every operation except the hook:
   names, take off a `tpl:Attempt` or `tpl:Resolve` attached by mistake, then detach. For a
   `tasks:Task` the module attached: unlink the ends a person may have set and that the task holds
   (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take off a
-  `tasks:Deadline`, then detach. Should other tasks link to it (`subtasks`, `occurrences`,
-  `currentOf` are not empty; `tasks` refuses sub-tasks of a task with a role, so in practice a
-  series), those links lie at objects the module does not change, and `tasks` closes no task with
-  a role: the task is left as it is and the rest of the order goes on. The kernel checks an order
+  `tasks:Deadline`, then detach. Links other tasks hold to it (`subtasks`, `occurrences`,
+  `currentOf`) can only stem from before `tasks` 0.7.0-alpha.10; they lie at objects the module
+  does not change, so the task is then left as it is, and not updated either (`tasks` refuses
+  every change of such a task), while the rest of the order goes on. The kernel checks an order
   on its end state and refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
