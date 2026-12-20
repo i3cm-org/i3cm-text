@@ -249,7 +249,7 @@ pub fn run_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result
             )
         })?,
     };
-    let page = system.ends(run, "documents", offset, RUN_STATE_PAGE)?;
+    let page = system.ends(run, crate::END_RUN_DOCUMENTS, offset, RUN_STATE_PAGE)?;
     let ids: Vec<String> = page
         .as_array()
         .into_iter()

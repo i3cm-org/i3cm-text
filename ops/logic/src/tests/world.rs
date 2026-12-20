@@ -55,6 +55,9 @@ use crate::Host;
 pub const ROOT: &str = "root";
 pub const PARK: &str = "park";
 pub const SYSTEM: &str = "tpl:system";
+
+/// The ends of `tasks:Task` held at the task that make it part of a series or a whole.
+const TASK_SERIES_ENDS: [&str; 3] = ["series", "current", "parent"];
 pub const NOW: &str = "2026-12-07T10:00:00Z";
 const ROOM: &str = "base:Room";
 const ASSIGNMENT: &str = "base:Assignment";
@@ -1063,6 +1066,8 @@ impl World {
         // values of `tasks:Task` the last operation wrote: checked right after it, as the hooks of
         // the tasks module do
         let mut task_writes: Vec<(String, Value)> = vec![];
+        // tasks the order wrote or linked into a series: checked on the end state
+        let mut task_checked: BTreeSet<String> = BTreeSet::new();
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
             locals.get(&s).cloned().unwrap_or(s)
@@ -1070,6 +1075,7 @@ impl World {
         for op in &ops {
             for (id, v) in task_writes.drain(..) {
                 self.task_rule(who, &id, &v)?;
+                task_checked.insert(id);
             }
             let kind = op["op"].as_str().unwrap_or("");
             match kind {
@@ -1204,6 +1210,10 @@ impl World {
                     let (type_, end) = reference.rsplit_once('.').unwrap_or((reference, ""));
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
+                    if type_ == crate::TASK && TASK_SERIES_ENDS.contains(&end) {
+                        task_checked.insert(from.clone());
+                        task_checked.insert(to.clone());
+                    }
                     let key = if type_ == ASSIGNMENT {
                         if end != "holder" {
                             return Err(kerr("reference.unknown", "no such reference"));
@@ -1660,7 +1670,9 @@ impl World {
         }
         for (id, v) in task_writes.drain(..) {
             self.task_rule(who, &id, &v)?;
+            task_checked.insert(id);
         }
+        self.series_rule(who, &task_checked)?;
         self.end_state(&touched, &detached)?;
         self.placement_rule(&status_written)?;
         let mut out = Map::new();
@@ -1741,6 +1753,46 @@ impl World {
                 "tasks.status_reserved",
                 "a task with a role is not closed",
             ));
+        }
+        Ok(())
+    }
+
+    /// The commit check of the tasks module: a task with a role is no part of a whole or of a
+    /// series (`tasks.role_not_allowed`), checked for every task the order wrote or linked so, on
+    /// the end state; a task the order took off is not checked. As in `task_rule`, the guardian's
+    /// exception is only for setting up test data.
+    fn series_rule(&self, who: &str, ids: &BTreeSet<String>) -> Result<(), String> {
+        let st = self.st.borrow();
+        if st.guardians.contains(who) {
+            return Ok(());
+        }
+        for id in ids {
+            let Some(o) = st.objects.get(id) else {
+                continue;
+            };
+            let role = o
+                .parts
+                .get(crate::TASK)
+                .and_then(|t| t.get("role"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if role.is_empty() {
+                continue;
+            }
+            let own = TASK_SERIES_ENDS.iter().any(|e| !o.ends(e).is_empty());
+            let held = st.objects.values().any(|x| {
+                TASK_SERIES_ENDS.iter().any(|e| {
+                    x.refs
+                        .get(&format!("{}.{e}", crate::TASK))
+                        .is_some_and(|v| v.contains(id))
+                })
+            });
+            if own || held {
+                return Err(kerr(
+                    "tasks.role_not_allowed",
+                    "a task with a role is no part of a whole or of a series",
+                ));
+            }
         }
         Ok(())
     }
@@ -2036,6 +2088,23 @@ impl Host for Handle<'_> {
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         self.w.note(&self.who, "ends", &format!("{id} {end}"));
+        // An end name an object has twice, as an end its type holds and as the target end of a
+        // reference that may point at it (`AnyObject` included), is ambiguous: such a catalog is
+        // refused (`reference.duplicate_end`); before that, the kernel answered the wrong end.
+        if let Some(o) = self.w.st.borrow().objects.get(id) {
+            let cat = self.w.cat.borrow();
+            let held = o.types.iter().any(|t| cat.declares(t, end));
+            let target = cat
+                .targets
+                .iter()
+                .any(|(_, t, e)| e == end && (t == "*" || self.w.carries_chain(o, t)));
+            if held && target {
+                return Err(kerr(
+                    "reference.duplicate_end",
+                    "the object has two ends of this name",
+                ));
+            }
+        }
         let v = self.w.view(&self.who, id)?;
         let ids: Vec<Value> = v["references"][end]
             .as_array()

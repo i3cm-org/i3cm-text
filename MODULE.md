@@ -227,7 +227,7 @@ References:
 |---|---|---|
 | `template` | one `tpl:Template` | `runs` |
 | `requestedBy` | one `base` carrier | `requestedTemplateRuns` |
-| `documents` | `dms:Document`, several | `templateRun` |
+| `renderedDocuments` | `dms:Document`, several | `templateRun` |
 
 The run holds its documents: the link is kept at the run, not at the document. `startRun`
 links each document in the order in which it writes the run anyway. `store` and `fail` never
@@ -468,7 +468,7 @@ The rows of `tpl:keeper`:
 | K4 | place `tpl:Template` in `tpl/active` | the placement rule `activeTemplate` (it takes its own placement back without `remove`) |
 | K5 | create, delete `base:Room` in `tpl/requests` | creates request rooms, deletes an empty one of its own |
 | K6 | grant `base:Assignment` in `tpl/requests` | assigns `tpl:requester` at a request room |
-| K7 | write, create `tpl:Run` in `tpl` | runs, with the end `documents` |
+| K7 | write, create `tpl:Run` in `tpl` | runs, with the end `renderedDocuments` |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a final failure and takes it off. `write` unlinks the ends a person set on the task first; a deadline is taken off before the task |
 | K9 | delete `dms:Document` in `root` | `discard`; the code deletes only documents that carry `tpl:Rendering` and have no content |
 | K10 | create, delete `tpl:UpgradeFailure` in `tpl` | `upgradeStock` marks objects it could not bring over and deletes the marks with `retryFailed` |
@@ -572,17 +572,15 @@ characters. A failure that `fail` reports with `retry` below the third attempt i
   off, `discard` deletes it with the document (or takes it off, for a document someone put a
   file into).
 - People may work on the task in the meantime, as the profiles of `tasks` allow: assign
-  themselves, set an editor or an escalation, link it to other objects, put it into a series,
-  attach a deadline. The module clears that away when it takes
-  the task off: it unlinks the ends `assignees`, `editor`, `parent`, `series`, `current`,
-  `escalateTo` and `concerns` of the task, takes a `tasks:Deadline` off, then the task.
-- Should other tasks hold links to it (the occurrences of a series it heads; `tasks` refuses
-  sub-tasks of a task with a role), those links lie at objects the module does not change.
-  Taking the task off would leave them without their type, and `tasks` lets nobody close a
-  task with a role, so the module then leaves the task as it is and goes on with the rest.
-  `store` makes one more attempt to take it off; if the links are still there, the task stays
-  on the made document as well. See
-  [Known limitations](#known-limitations) for how such a task is removed.
+  themselves, set an editor or an escalation, link it to other objects, attach a deadline. The
+  module clears that away when it takes the task off: it unlinks the ends `assignees`, `editor`,
+  `parent`, `series`, `current`, `escalateTo` and `concerns` of the task, takes a `tasks:Deadline`
+  off, then the task.
+- `tasks` refuses to link a task with a role into a series or under a whole. Its upgrade to
+  0.7.0-alpha.11 removes the series links made earlier; a link under a whole (`parent`/`subtasks`)
+  is unlinked by hand. A task still linked so is left as it is: a new failure does not update
+  such a task, so find the document with the filter `@tpl:failedRenderings` (see
+  [Known limitations](#known-limitations)).
 - A later final failure of the same document opens the module's task again with the new
   subject, also when a new `request` for the document fails at a limit.
 - If the document carries a task of someone else already, the module attaches none and later
@@ -642,7 +640,7 @@ Steps for the operator (1, 2 and 6) and the tenant administrator (3 to 5):
 
 1. **Stop the tenant's drones.** Then none of them holds a lock on an open job.
 2. Upgrade the kernel to 0.12.7 or later, install `dms` 0.6.0-alpha.2 or later and `tasks`
-   0.7.0-alpha.8 or later (the versions the module is built against), then `tpl` 0.3.0-alpha.1.
+   0.7.0-alpha.11 or later (the versions the module is built against), then `tpl` 0.3.0-alpha.1.
 3. In each tenant, an account with `tpl:admin` (or a tenant administrator) calls
    `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an answer has no
    `more`**. See [`upgradeStock`](#upgradestock). If the last answer has `failed` above 0, look
@@ -673,7 +671,7 @@ What happens to the data:
 | Templates, assets, documents with `tpl:Generated` | stay as they are, frozen ones too |
 | Open jobs | become documents waiting for their rendering, in their target room; in the room `tpl` if that room is gone |
 | Done and failed jobs | are deleted; the document of a done job stays |
-| Runs | stay; they get the end `documents` to their documents |
+| Runs | stay; they get the end `renderedDocuments` to their documents |
 | `tpl:Settings` | their content goes into `tpl:Config`, then they are deleted |
 | Marks of 0.2 (`tpl:UpgradeFailure`) | get a `tasks:Task` |
 | Assignments of every profile | stay; `tpl:steward` is new and to be assigned, `tpl:renderer` to be checked |
@@ -760,7 +758,7 @@ a call that breaks off leaves nothing behind.
 
 | Job | What happens | Counted as |
 |---|---|---|
-| `done`, its document exists | if the job has a run, the run is linked to the document (`tpl:Run.documents`); the job is deleted. The link is kept at the run, so a frozen document does not stop it | `finished` |
+| `done`, its document exists | if the job has a run, the run is linked to the document (`tpl:Run.renderedDocuments`); the job is deleted. The link is kept at the run, so a frozen document does not stop it | `finished` |
 | `done`, its document is gone | the job is deleted | `finished` |
 | `open`, with template and data | a document waiting for its rendering is created: in the job's target room; with the job's title, else the template's name, else `Document`; with the job's `documentDate`, else the day of `requestedAt`; `tpl:Rendering` with the job's `worker`, `requestedAt`, `templateHash`, `dataHash`, `attempts` and `errorId`; the data text and, if there is one, the error text copied; linked to the template, to the account that asked if it can still be read, to the job's run, and to each object of the job that can still be read. The job is deleted | `converted` |
 | `open`, incomplete: the template is gone, or the data are missing or not a JSON object | the job is deleted | `dropped.incomplete` |
@@ -1324,7 +1322,7 @@ kernel's `version.changed`; repeat the page.
 
 A new run is created in the caller's request room (see [Request rooms](#request-rooms)) with
 the condition in `filter` (a filter name is stored with a leading `@`). Each call links the
-documents it created to the run (`documents`) and adds their number to `total`. Skipped
+documents it created to the run (`renderedDocuments`) and adds their number to `total`. Skipped
 objects are not counted.
 
 A call without `run` whose page yields no document creates no run and does no room work. It
@@ -2012,14 +2010,14 @@ Check out the base repository at the tag `v0.12.7`, the kernel the module is bui
 same checkout provides the packer and the directory `types`.
 
 The module requires `dms` and `tasks`, so the packer and `typecat` need the published packages
-of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.8) to resolve `dms:Document` and
+of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11) to resolve `dms:Document` and
 `tasks:Task`. Pass them with `--module`:
 
 ```sh
 node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.8.tar.gz
+  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz
 ```
 
 The CI does this on a tag `v<x.y.z>`, and its release job signs the package and publishes it.
@@ -2036,7 +2034,7 @@ the file named by `TPL_CATALOG`; without it every test that builds a `World` fai
 
 ```sh
 node <base repository>/tools/typecat/typecat.mjs <base repository>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.8.tar.gz \
+  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz \
   --module . --out /tmp/tpl-catalog.json
 cd ops
 TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
@@ -2077,22 +2075,16 @@ kernel is still to come; see [Known limitations](#known-limitations).
   (the person filing could not fix the reason); when the drone reports, the module takes off
   its parts and leaves the document with its file. A document that has failed already is
   released by `discard`; until then it shows as failed.
-- **The module's task where other tasks link to it** (a person made it head of a series;
-  `tasks` refuses most such links for a task with a role) cannot be taken off without
-  breaking their links, and `tasks` lets nobody close a task with a role. The module leaves it
-  as it is. `store` makes exactly one more attempt; after that, and on a released document,
-  no code of the module touches it again.
-  - *How to recognise it:* a task with the role `tpl:steward` and the subject
-    `<template name>: <errorId>` on a document that is made (`tpl:Generated`) or carries no type
-    of the module; it looks like an open failure.
-  - *What is refused:* nobody may close it (`tasks.status_reserved`) or change or clear its role
-    (`tasks.role_reserved`). The steward can do nothing: its profile gives no `write` on
-    `tasks:Task`, and `retry` and `discard` answer `tpl.not_found` without `tpl:Rendering`.
-  - *How to remove it, in two steps:* first end the links the other tasks hold to it (unlink
-    `series` or `current` at those tasks, or delete them), then unlink what the task itself
-    holds (`assignees`, `editor`, `escalateTo`, `concerns`), take a `tasks:Deadline` off it and
-    take `tasks:Task` off the document. Both need `write` and `delete` on `tasks:Task`: an account with `tasks:worker`,
-    or a tenant administrator.
+- **A task of the module still linked into a series or under a whole** cannot be changed or
+  taken off by the module. Such links stem only from `tasks` before 0.7.0-alpha.10. The upgrade
+  to `tasks` 0.7.0-alpha.11 removes the series links and reports a task it cannot handle; a link
+  under a whole (`parent`/`subtasks`) is unlinked by hand. While such a link exists, `tasks`
+  refuses every update of the document that triggers its check of the task, changes by other
+  modules included. The module itself leaves the task as it is (`store` makes one more attempt),
+  also on a made or released document, with the role `tpl:steward` and its old subject; a new
+  failure does not update the task, so find the document with the filter
+  `@tpl:failedRenderings`. Once the link is gone, an account with `tasks:worker`, or a tenant
+  administrator, takes the task off.
 - **The marker types also let their holder lock a document** (see
   [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)). The kernel offers no right
   to lock without a type to create.

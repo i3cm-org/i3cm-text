@@ -31,7 +31,7 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
    Version 0.3.x needs kernel 0.12.7 or later and the modules `dms` 0.6.0-alpha.2 or later and
-   `tasks` 0.7.0-alpha.8 or later (the versions 0.3.0-alpha.1 is built against).
+   `tasks` 0.7.0-alpha.11 or later (the versions 0.3.0-alpha.1 is built against).
    The three worker packages are unchanged against 0.2.x.
 2. **Install the module** with the kernel's `module install`.
 3. **Install the workers** with the kernel's `worker install` and restart the server; workers load
@@ -76,8 +76,12 @@ need no new version. The order:
 
 1. **Stop the tenant's drones.** No drone then holds a lock on an open job while the stock is
    brought over.
-2. **Install** kernel 0.12.7 or later, `dms` 0.6.0-alpha.2 or later and `tasks` 0.7.0-alpha.8 or
-   later, then `tpl` 0.3.x. `tasks` must be active in every tenant that uses `tpl`.
+2. **Install** kernel 0.12.7 or later, `dms` 0.6.0-alpha.2 or later and `tasks` 0.7.0-alpha.11 or
+   later, then `tpl` 0.3.x. `tasks` must be active in every tenant that uses `tpl`. Pass the
+   tasks named in `failed` and `frozenSkipped` of the sync answer of `tasks` on to the tenant
+   administrator: they are tasks still linked into a series, and where `tpl` attached one, it
+   cannot take it off until the link is gone (see the [operator guide of `tasks`][tasks-upgrade],
+   "Upgrading to 0.7.0-alpha.10").
 3. **In each tenant,** an account with `tpl:admin`, assigned as usual with the profile's
    rooms (or a tenant administrator), calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each
    answer, **until an answer has no `more`**. If the last answer has `failed` above 0, clear the
@@ -151,3 +155,5 @@ still moves runs left in the room `tpl` into request rooms. See
 - **Measured:** a Typst invoice renders in about 20 ms in WebAssembly; a one-page DOCX through
   LibreOffice took about 1.8 s end to end through a drone. The first compilation of a worker takes
   seconds; the kernel caches the compiled code.
+
+[tasks-upgrade]: https://github.com/i3cm-org/i3cm-tasks/blob/main/docs/operator/README.md#upgrading-to-070-alpha10-tasks-with-a-role-linked-into-a-series

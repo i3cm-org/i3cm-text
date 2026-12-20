@@ -79,7 +79,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
     // K6 assigns `requester` at a request room
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl/requests" },
-    // K7 runs, with the end `documents`
+    // K7 runs, with the end `renderedDocuments`
     { sign: "+", art: ["write", "create"], types: ["tpl:Run"], room: "tpl" },
     // K8 attaches the task of a final failure and takes it off: the ends a person set on it are
     // unlinked first (write), a deadline taken off before the task

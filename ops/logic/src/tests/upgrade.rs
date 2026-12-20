@@ -223,7 +223,7 @@ pub(super) fn u02(cat: &Catalog) {
     assert_eq!(answers.last().unwrap()["failed"], 0);
     assert!(marks(w).is_empty());
     assert_eq!(jobs_left(w), 0);
-    assert_eq!(w.obj(&run).unwrap().ends("documents"), made);
+    assert_eq!(w.obj(&run).unwrap().ends("renderedDocuments"), made);
     for (d, v) in made.iter().zip(versions) {
         assert_eq!(w.obj(d).unwrap().version, v, "the document is unchanged");
     }

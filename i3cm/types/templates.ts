@@ -130,7 +130,8 @@ export class Resolve {
 
 /**
  * A batch over a filter: one document per object (serial letters, dunning runs). The run holds
- * its documents (`documents`, linked when they are requested); how far it is tells the operation
+ * its documents (`renderedDocuments`, linked when they are requested; not `documents`, the end
+ * every object has as the target of `dms:Document.concerns`); how far it is tells the operation
  * `runState`. The run keeps no counters besides `total`, so that documents finishing at the same
  * time never race for it. `jobs` holds the jobs of 0.2 until `upgradeStock` has taken them apart.
  */
@@ -143,7 +144,7 @@ export class Run {
   total!: Int;
   /** where the next page starts (`next` of the last call); a page is taken only once */
   cursor?: string;
-  documents!: Ref<Document, "templateRun", "0..n">[];
+  renderedDocuments!: Ref<Document, "templateRun", "0..n">[];
 }
 
 /**

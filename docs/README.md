@@ -58,7 +58,7 @@ docs/
 
 The documentation describes what is built: the module `tpl` 0.3.0-alpha.1, built against the
 kernel tag `v0.12.7` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) (module interface
-`i3cm:module@0.11.0`) and the modules `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.8. The next
+`i3cm:module@0.11.0`) and the modules `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. The next
 milestone, the mandatory module `text` for kernel 0.12, is specified but not built; it is
 described only in [next-milestone.md](next-milestone.md) and always marked as planned.
 

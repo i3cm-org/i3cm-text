@@ -26,7 +26,7 @@ export const runs = aspect("runs", {
   nodes: {
     "tpl:Run": {
       attributes: { filter: "filter", requested: "requestedAt", total: "total", template: "template.name" },
-      tabs: { documents: { path: "documents" } },
+      tabs: { documents: { path: "renderedDocuments" } },
     },
   },
 });

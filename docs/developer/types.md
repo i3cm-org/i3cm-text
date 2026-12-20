@@ -29,7 +29,7 @@ erDiagram
   Document ||--o| Generated : "carries once made"
   Rendering }o--|| Template : "template / renderings"
   Generated }o--o| Template : "template / generated"
-  Run |o--o{ Document : "documents / templateRun"
+  Run |o--o{ Document : "renderedDocuments / templateRun"
   Document }o--o{ AnyObject : "concerns (dms)"
 ```
 
@@ -132,10 +132,10 @@ order of the module that takes `tpl:Rendering` off, and by `retry` and `request`
 A batch: one document per object of a filter, for serial letters and dunning runs. Attributes
 `filter` (the condition), `requestedAt`, `total` (documents created) and `cursor` (where the next
 page starts, `!complete` after the last page). References `template`, `requestedBy` and
-`documents` (to `dms:Document`, other end `templateRun`), linked by `startRun` in the order that
-creates the documents. The run keeps no counters besides `total`, and `store` and `fail` never
-write to it. Its owner does not read the renderings of documents in other rooms, so the progress
-comes from the operation `runState`
+`renderedDocuments` (to `dms:Document`, other end `templateRun`), linked by `startRun` in the
+order that creates the documents. The run keeps no counters besides `total`, and `store` and
+`fail` never write to it. Its owner does not read the renderings of documents in other rooms, so
+the progress comes from the operation `runState`
 ([0027](../decisions/0027-a-run-holds-its-documents.md)).
 
 ## `tpl:Config`

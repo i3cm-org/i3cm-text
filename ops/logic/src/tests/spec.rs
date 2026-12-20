@@ -687,7 +687,19 @@ fn t25(cat: &Catalog) {
     let run_id = r["run"].as_str().unwrap().to_string();
     let o = w.obj(&run_id).unwrap();
     assert_eq!(o.parts[RUN]["total"], 2);
-    assert_eq!(o.ends("documents"), docs);
+    assert_eq!(o.ends("renderedDocuments"), docs);
+    // straight after startRun: one waiting, one failed at the request
+    let r0 = ok(w.call("N", "runState", json!({ "run": run_id })));
+    assert_eq!(
+        (
+            r0["total"].clone(),
+            r0["open"].clone(),
+            r0["failed"].clone(),
+            r0["done"].clone(),
+            r0["gone"].clone()
+        ),
+        (json!(2), json!(1), json!(1), json!(0), json!(0))
+    );
     let made = docs
         .iter()
         .find(|d| **d != r["failed"][0]["document"])
@@ -708,7 +720,7 @@ fn t25(cat: &Catalog) {
     let d3 = ask(&s, "N", &s.doc);
     ok(w.order_as(
         GUARD,
-        json!([{ "op": "link", "reference": "tpl:Run.documents", "from": run2, "to": d3 }]),
+        json!([{ "op": "link", "reference": "tpl:Run.renderedDocuments", "from": run2, "to": d3 }]),
     ));
     w.set_attr(&run2, RUN, "total", json!(3));
     ok(w.call("N", "discard", json!({ "document": d3 })));
@@ -716,7 +728,7 @@ fn t25(cat: &Catalog) {
     let d4 = ask(&s, "N", &s.doc);
     ok(w.order_as(
         GUARD,
-        json!([{ "op": "link", "reference": "tpl:Run.documents", "from": run2, "to": d4 }]),
+        json!([{ "op": "link", "reference": "tpl:Run.renderedDocuments", "from": run2, "to": d4 }]),
     ));
     w.set_content(&d4, json!({ "mediaType": "text/plain" }));
     assert_eq!(ok(fail(w, &d4, "retry"))["state"], "released");
@@ -936,12 +948,43 @@ fn t35(cat: &Catalog) {
         json!([{ "op": "update", "id": d, "types": { TASK: { "role": "tpl:steward" } } }]),
     ));
     assert_eq!(eid(&e), "tasks.role_reserved");
-    ok(w.order_as(
+    // linked into a series before the tasks module refused it: every change of it is refused,
+    // so the module leaves it as it is when the document fails again
+    let e = err(w.order_as(
         "W",
         json!([{ "op": "update", "id": d, "types": { TASK: { "status": "in_progress" } } }]),
     ));
-    // failing again opens it with the new subject (without writing the role)
+    assert_eq!(eid(&e), "tasks.role_not_allowed");
     w.set_attr(&s.t, TEMPLATE, "name", json!("Letter B"));
+    ok(fail(w, &d, "failed"));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[RENDERING]["state"], "failed");
+    assert_eq!(o.parts[TASK]["subject"], "Letter: template.compile_failed");
+    let big = w.object(
+        &[(
+            DOCUMENT,
+            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
+        )],
+        &[&s.docs],
+    );
+    let r = ok(w.call(
+        "N",
+        "request",
+        json!({ "template": s.t, "document": d, "object": big }),
+    ));
+    assert_eq!(r["state"], "failed");
+    assert_eq!(
+        w.obj(&d).unwrap().parts[TASK]["subject"],
+        "Letter: template.compile_failed"
+    );
+    // the module's own task, not linked so (closed on an earlier version of tasks): a new failure
+    // gives it the new subject and opens it, without writing the role
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": TASK,
+            "values": { "subject": "old", "status": "done", "role": "tpl:steward" } }]),
+    ));
     ok(fail(w, &d, "failed"));
     let o = w.obj(&d).unwrap();
     assert_eq!(o.parts[TASK]["status"], "open");
@@ -951,13 +994,6 @@ fn t35(cat: &Catalog) {
     );
     assert_eq!(o.parts[TASK]["role"], "tpl:steward");
     // asked for again and failing at a limit: the task stays and names the new error
-    let big = w.object(
-        &[(
-            DOCUMENT,
-            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
-        )],
-        &[&s.docs],
-    );
     let r = ok(w.call(
         "N",
         "request",
@@ -1187,6 +1223,34 @@ fn t24_state() {
 fn t25_t26_runs() {
     t25(&Catalog::load());
 }
+/// runState right after startRun counts the waiting documents through the run's own end, which
+/// must not share its name with an end every object has.
+#[test]
+fn run_state_counts_open_documents_after_start_run() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    for i in 0..3 {
+        w.object(
+            &[(
+                DOCUMENT,
+                json!({ "title": format!("o{i}"), "number": "1", "batch": "q" }),
+            )],
+            &[&s.docs],
+        );
+    }
+    let r = ok(run(&s, "N", "q"));
+    let run_id = r["run"].as_str().unwrap().to_string();
+    assert_eq!(r["documents"].as_array().unwrap().len(), 3);
+    let st = ok(w.call("N", "runState", json!({ "run": run_id })));
+    assert_eq!(st["total"], 3);
+    assert_eq!(st["open"], 3);
+    assert_eq!(st["failed"], 0);
+    assert_eq!(st["done"], 0);
+    assert_eq!(st["released"], 0);
+    assert_eq!(st["gone"], 0);
+    assert!(st["next"].is_null());
+}
+
 #[test]
 fn t27_discarded_under_the_drone() {
     t27(&Catalog::load());

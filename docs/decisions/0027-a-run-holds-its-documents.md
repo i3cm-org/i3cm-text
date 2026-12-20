@@ -13,13 +13,14 @@ if the end that holds the link lies at the other object.
 
 ## Decision
 
-1. The reference `documents` is declared on `tpl:Run`; the run holds the link. The other end on
-   the document is `templateRun`.
+1. The reference `renderedDocuments` is declared on `tpl:Run` (not `documents`: every object has
+   an end of that name, as the target of `dms:Document.concerns`); the run holds the link. The
+   other end on the document is `templateRun`.
 2. `startRun` links each document in the order that creates it, the same order that writes the
    run's `total` and `cursor` anyway. `store` and `fail` never touch the run.
 3. The run keeps no counters besides `total`. The operation `runState` counts as the module's
-   carrier over the end `documents`: `open`, `failed`, `done` and, in the last answer, `gone`
-   (documents the run counted that are linked no more). It is for whoever reads the run.
+   carrier over the end `renderedDocuments`: `open`, `failed`, `done` and, in the last answer,
+   `gone` (documents the run counted that are linked no more). It is for whoever reads the run.
 4. In the upgrade, a done job of 0.2 links its document to its run in this direction.
 
 ## Alternatives considered

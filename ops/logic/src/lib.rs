@@ -56,7 +56,9 @@ pub const LINK_RENDERING_TEMPLATE: &str = "tpl:Rendering.template";
 pub const LINK_RENDERING_REQUESTER: &str = "tpl:Rendering.requestedBy";
 pub const LINK_RUN_TEMPLATE: &str = "tpl:Run.template";
 pub const LINK_RUN_REQUESTER: &str = "tpl:Run.requestedBy";
-pub const LINK_RUN_DOCUMENTS: &str = "tpl:Run.documents";
+pub const LINK_RUN_DOCUMENTS: &str = "tpl:Run.renderedDocuments";
+/// The end of a run that holds its documents.
+pub const END_RUN_DOCUMENTS: &str = "renderedDocuments";
 pub const LINK_GENERATED_TEMPLATE: &str = "tpl:Generated.template";
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 

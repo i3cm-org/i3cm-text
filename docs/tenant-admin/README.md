@@ -160,18 +160,20 @@ What a steward does:
 | Ask again with new data | `tpl:request {"document": …}`, by someone who may create documents in the room and write this document; it needs no steward |
 
 `retry`, `discard` and a new request take the task off; the module never sets a task to `done`,
-and `tasks` lets nobody close a task with a role. One exception: if someone made the task head
-of a series (other tasks link to it), the module cannot take it off and leaves it, also once the
-document is made or released. Such a task shows the role `tpl:steward` and the subject
-`<template name>: <errorId>` on a document that no longer waits or has failed. The steward
-cannot end it. An account with `tasks:worker`, or a tenant administrator, removes it in two
-steps: first end the links of the other tasks (unlink `series` or `current` at them, or delete
-them), then unlink what the task itself holds (`assignees`, `editor`, `escalateTo`, `concerns`),
-take a `tasks:Deadline` off it and take `tasks:Task` off the document.
-A steward may assign the task to themselves or attach a deadline, as the profiles of `tasks`
-allow; the module clears that away with the task. In this version the tasks are ordinary rows in
-the task list of `tasks`; pages of the module that open a failed document from its task come
-with a later version.
+and `tasks` lets nobody close a task with a role. Only a link made under `tasks` before
+0.7.0-alpha.10 (the task put into a series or under a whole) can keep the module from taking its
+task off. The upgrade to `tasks` 0.7.0-alpha.11 removes the series links and names a task it
+cannot handle in `failed` of its sync answer, which the operator passes on to you; a link under a
+whole (`parent`/`subtasks`) is unlinked by hand. A tenant administrator removes such a link with
+one `unlink` per end, as the [operator guide of `tasks`][tasks-upgrade] describes. Until then a
+new failure does not update such a task; find the document with the filter
+`@tpl:failedRenderings`. After that an account with `tasks:worker`, or a tenant administrator,
+takes the task off the document: first unlink the task's own ends `assignees`, `editor`,
+`escalateTo` and `concerns` and take a `tasks:Deadline` off, then detach `tasks:Task`. A steward
+may assign the task to themselves or attach a deadline, as the profiles of `tasks` allow; the
+module clears that away with the task. In this version the tasks are ordinary rows in the task
+list of `tasks`; pages of the module that open a failed document from its task come with a later
+version.
 
 Three rules follow from how the kernel treats objects with several types:
 
@@ -252,3 +254,5 @@ Create templates in the room `tpl`, not in `tpl/active`: a template created in `
 readable by every user whatever its status. The full list of changes against 0.2 is in
 [MODULE.md, Upgrading from 0.2.x](../../MODULE.md#upgrading-from-02x); for an upgrade from
 0.1.x see [Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
+
+[tasks-upgrade]: https://github.com/i3cm-org/i3cm-tasks/blob/main/docs/operator/README.md#upgrading-to-070-alpha10-tasks-with-a-role-linked-into-a-series

@@ -279,7 +279,7 @@ pub(super) fn r02(cat: &Catalog) {
     assert!(!orders[0].contains("create:base:Room") && !orders[0].contains("Assignment"));
     assert!(w.obj(&run_id).unwrap().version > before);
     assert_eq!(w.obj(&run_id).unwrap().parts[RUN]["total"], 2);
-    assert_eq!(w.obj(&run_id).unwrap().ends("documents").len(), 2);
+    assert_eq!(w.obj(&run_id).unwrap().ends("renderedDocuments").len(), 2);
     assert_eq!(w.in_room(&room, RUN).len(), 1);
 }
 
@@ -572,6 +572,33 @@ fn visibility_of_rooms() {
     assert!(n.may(&s.docs, "create@dms:Document").unwrap());
     assert!(!n.may(&s.docs, "read").unwrap());
     ok(s.w.order_as("N", json!([{ "op": "create", "ref": "d", "room": s.docs, "types": { DOCUMENT: { "title": "new" } } }])));
+}
+
+/// No object of a type of this module has two ends of the same name: one its type holds and one
+/// as the target of a reference that may point at it (a reference to `AnyObject` reaches every
+/// object). The kernel refuses such a catalog from 0.12.9 on.
+#[test]
+fn no_end_name_twice() {
+    let cat = Catalog::load();
+    for t in cat.types.iter().filter(|t| t.name.starts_with("tpl:")) {
+        let chain = cat.chain(&t.name);
+        for (_, holder, end) in &cat.references {
+            if !chain.contains(holder) {
+                continue;
+            }
+            let clash: Vec<&String> = cat
+                .targets
+                .iter()
+                .filter(|(_, tt, e)| e == end && (tt == "*" || chain.contains(tt)))
+                .map(|(n, _, _)| n)
+                .collect();
+            assert!(
+                clash.is_empty(),
+                "{} holds the end {end}, which {clash:?} also name at it",
+                t.name
+            );
+        }
+    }
 }
 
 #[test]
