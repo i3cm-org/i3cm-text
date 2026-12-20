@@ -19,7 +19,7 @@ for packing and type checks Node 22 and a checkout of
 (`v0.12.7`, the module's `minKernel`; the component still uses the module interface
 `i3cm:module@0.11.0`, which that kernel runs), and the published packages of the modules it
 requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
-`tasks` 0.7.0-alpha.2 (`tasks-0.7.0-alpha.2.tar.gz` from the releases of i3cm-tasks).
+`tasks` 0.7.0-alpha.8 (`tasks-0.7.0-alpha.8.tar.gz` from the releases of i3cm-tasks).
 
 ## Library
 
@@ -72,7 +72,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 # target/wasm32-wasip2/release/tpl_ops.wasm
 cd ..
 node <kernel checkout>/tools/typecat/typecat.mjs <kernel checkout>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.2.tar.gz --module . \
+  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.8.tar.gz --module . \
   --out /tmp/tpl-catalog.json
 cd ops && TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 ```
@@ -89,11 +89,11 @@ Check the module against the kernel's types and pack it:
 
 ```sh
 node <kernel checkout>/tools/typecat/typecat.mjs check <kernel checkout>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.2.tar.gz --module . --server none
+  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.8.tar.gz --module . --server none
 node <kernel checkout>/tools/typecat/pack.mjs <kernel checkout>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.2.tar.gz
+  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.8.tar.gz
 ```
 
 ## Continuous integration
@@ -103,7 +103,7 @@ workflow pinned to a commit, against the kernel tag `v0.12.7`, on GitHub-hosted 
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`
-   0.6.0-alpha.2 and `tasks` 0.7.0-alpha.2 (`module-deps`, each checked by its SHA-256);
+   0.6.0-alpha.2 and `tasks` 0.7.0-alpha.8 (`module-deps`, each checked by its SHA-256);
 3. `cargo clippy -D warnings` and the build of the component for `wasm32-wasip2`;
 4. `typecat` writes the catalog, then `cargo test --locked` for `tpl-logic` (with
    `TPL_CATALOG`), and clippy and tests for the library and the three workers.

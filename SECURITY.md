@@ -403,7 +403,9 @@ happen only inside the module's operations, as its carrier `tpl:system`. What pr
 | Asking again for a failed document (`request` with `document`) needs the right to create documents in its room and to write this document | `request_again` in `ops/logic/src/request.rs` | `t17_t18_asking_again` |
 | `retry` is for `tpl:steward` only; `discard` for `tpl:steward` and for the account that asked for the document, if it still reads it. Both answer `tpl.not_found` for anything else, also for a document that exists | `ops/logic/src/manage.rs` | `t21_t22_who_ends_what` |
 | `renderInput`, `store` and `fail` accept only a caller that reads the part `tpl:Rendering` and may create `tpl:Attempt` on the document | `drone_view` in `ops/logic/src/drone.rs` | `t08_t09_render_input`, `only_the_drone_may_report` |
-| The module never overwrites a content: a document that got a file from someone else answers `tpl.content_present`; `discard` then takes off only the module's parts and leaves the document | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `t11_t13_what_store_refuses`, `t34_a_file_from_elsewhere_ends_the_rendering` |
+| The module never writes `done` or `cancelled` to a task and writes `role` only when it attaches the task | `ops/logic/src/parts.rs` | `t35_task_links_and_subjects` |
+| Nobody closes the module's task or changes its role: enforced by `tasks` from 0.7.0-alpha.8, not by this module; modelled in the test host | `task_rule` in `ops/logic/src/tests/world.rs` | `t35_task_links_and_subjects` (against the model only) |
+| The module never overwrites a content: a document that got a file from someone else answers `tpl.content_present`; the drone's `fail`, or `discard`, then takes off only the module's parts and leaves the document | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `t11_t13_what_store_refuses`, `t34_a_file_from_elsewhere_ends_the_rendering` |
 | A document cannot be frozen while it carries `tpl:Rendering` | `ops/logic/src/hooks.rs` (`guardFreeze`) | `t32_frozen_documents_and_the_freeze_guard` |
 | `tpl:Attempt` and `tpl:Resolve` are refused in every order that names the type, for anyone | `ops/logic/src/hooks.rs` (`guardMarker`) | `t10d_t17c_t33_marker_types` |
 | An account reads only its own runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `r01_a_first_run_makes_the_room_and_the_assignment`, `r02_later_runs_reuse_room_and_assignment`, `r03_one_room_per_account` |
@@ -498,8 +500,9 @@ frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, 
   document, and `retry` or `discard` then get `lock.held`. Neither reads or changes more by it,
   and the lock runs out.
 - **A file put into a waiting document ends its rendering.** Whoever may write the document
-  can do it; the module then takes off only its own parts when the document is discarded, and
-  the file stays. No data of the rendering are left on it.
+  can do it; the module then takes off only its own parts when the drone reports the document
+  (or, for one that had failed already, when it is discarded), and the file stays. No data of
+  the rendering are left on it.
 - **The carrier could grant more than `tpl:requester`.** The kernel lets the carrier assign any
   profile whose rights it holds in full at `tpl/requests` (and below). The module's code only
   ever assigns `tpl:requester`, at the account's own request room; nothing else in the module

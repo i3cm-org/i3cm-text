@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{detach_rendering, failure_subject, failure_task};
+use crate::parts::{detach_rendering, failure_subject, failure_task, release_task, steward_task};
 use crate::request::{content_present, document_frozen};
 use crate::view::{attr, attr_i64, frozen, has_content, part, refs, truncated, version};
 use crate::{
@@ -269,6 +269,10 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         json!({ "op": "content", "id": id, "mediaType": media_type, "filename": filename, "ticket": ticket }),
     ];
     ops.extend(detach_rendering(&doc, id));
+    // the module's task, left on by `retry` while other tasks linked to it
+    if steward_task(&doc) {
+        ops.extend(release_task(&doc, id));
+    }
     // only after `tpl:Rendering` is off: both types have an end `template`
     ops.push(
         json!({ "op": "attach", "id": id, "type": GENERATED, "values": {
@@ -308,6 +312,16 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         return Err(document_frozen(id));
     }
     let attempts = attr_i64(&doc, RENDERING, "attempts").unwrap_or(0) + 1;
+    // Someone put a file into the document: that ended its rendering, the file wins. The module
+    // takes off its own parts (and its task) and leaves the document; there is nothing to fix.
+    if has_content(&doc) {
+        let mut ops = detach_rendering(&doc, id);
+        if steward_task(&doc) {
+            ops.extend(release_task(&doc, id));
+        }
+        system.order(&json!({ "ops": ops, "expectVersions": { id: version(&doc) } }))?;
+        return Ok(json!({ "document": id, "state": "released", "attempts": attempts }));
+    }
     let final_ = status == "failed" || attempts >= MAX_ATTEMPTS;
     let new_state = if final_ { "failed" } else { "open" };
     let mut ops = vec![
@@ -315,10 +329,8 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": crate::parts::error_text(error_id, description, hint) }),
     ];
     // A final failure is a task for the role `tpl:steward` (a task of someone else stays as it
-    // is). Not when someone put a file into the document: that ended its rendering, nothing is
-    // left to do but `discard`, which takes off the module's parts. The data stay, so that
-    // `retry` can repeat.
-    if final_ && !has_content(&doc) {
+    // is). The data stay, so that `retry` can repeat.
+    if final_ {
         let name = refs(&doc, "template")
             .into_iter()
             .next()

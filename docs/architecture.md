@@ -182,7 +182,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Module interface | `i3cm:module@0.11.0` |
 | Worker interface | `i3cm:worker@0.1.0` |
 | Kernel the module is built against | `v0.12.7` (`minKernel` 0.12.7) |
-| Modules the package is built against | `dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.2 |
+| Modules the package is built against | `dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.8 |
 
 ## What comes next
 

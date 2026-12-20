@@ -159,7 +159,15 @@ What a steward does:
 | Give up | `tpl:discard {"document"}` or `{"documents": […]}`: deletes the document. Whoever asked for a document may also discard it, open or failed |
 | Ask again with new data | `tpl:request {"document": …}`, by someone who may create documents in the room and write this document; it needs no steward |
 
-`retry`, `discard` and a new request take the task off; the module never sets a task to `done`.
+`retry`, `discard` and a new request take the task off; the module never sets a task to `done`,
+and `tasks` lets nobody close a task with a role. One exception: if someone made the task head
+of a series (other tasks link to it), the module cannot take it off and leaves it, also once the
+document is made or released. Such a task shows the role `tpl:steward` and the subject
+`<template name>: <errorId>` on a document that no longer waits or has failed. The steward
+cannot end it. An account with `tasks:worker`, or a tenant administrator, removes it in two
+steps: first end the links of the other tasks (unlink `series` or `current` at them, or delete
+them), then unlink what the task itself holds (`assignees`, `editor`, `escalateTo`, `concerns`),
+take a `tasks:Deadline` off it and take `tasks:Task` off the document.
 A steward may assign the task to themselves or attach a deadline, as the profiles of `tasks`
 allow; the module clears that away with the task. In this version the tasks are ordinary rows in
 the task list of `tasks`; pages of the module that open a failed document from its task come
@@ -172,10 +180,11 @@ Three rules follow from how the kernel treats objects with several types:
   of every steward's view. Retry or discard it first, or assign a steward in the target room.
 - **A waiting or failed document cannot be frozen** (`tpl.rendering_pending`, 409): a frozen
   document takes no content. Freeze it once it is made.
-- **A document someone put a file into** while it waited ends its rendering: it shows as failed
-  without a task (in `@tpl:failedRenderings`). The steward of its room, or whoever asked for it,
-  calls `tpl:discard`; the document stays with its file (`released` in the answer), without the
-  module's parts, and can then be frozen.
+- **A document someone put a file into** while it waited ends its rendering: when a drone
+  reports it, the module takes off its parts and the document stays with its file. If it had
+  failed already (it shows in `@tpl:failedRenderings`), the steward of its room, or whoever
+  asked for it, calls `tpl:discard`: the document stays with its file (`released` in the
+  answer). After that it can be frozen.
 - **Delete a waiting or failed document with `tpl:discard`.** A direct delete needs `delete` on
   every type of the object, also on `tpl:Rendering`, which no profile for people gives. If a
   drone holds the lock on an open document, `discard` fails with the kernel's `lock.held`; call

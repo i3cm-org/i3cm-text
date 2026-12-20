@@ -27,12 +27,12 @@ may not read otherwise.
    it off, the module unlinks the ends a person may have set and the task holds (`assignees`,
    `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`) and takes off a deadline.
    Should other tasks link to it (a series; `tasks` refuses sub-tasks of a task with a role),
-   taking it off would break their links; the module then sets it `done`, the only status it
-   sets, and a new final failure opens it again. On a document `discard` released, that task
-   stays, `done`, without any type of the module beside it.
+   taking it off would break their links, and `tasks` closes no task with a role: the module then
+   leaves it as it is, and a new final failure gives it the new subject. On a released document
+   such a task stays without any type of the module beside it.
 5. The data of a failed document stay, so that `retry` can make it again from the same data.
-6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off or
-   closed it, every operation still works, and the failed document is still in the filter
+6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off,
+   every operation still works, and the failed document is still in the filter
    `@tpl:failedRenderings`. If the document carries a task of someone else already, the module
    attaches none and later takes none off; it knows its own by the role.
 7. The profile `tpl:steward` names no fixed room for `tpl:Rendering`, `tasks:Task` and

@@ -141,6 +141,8 @@ pub struct World {
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
     get_fails: RefCell<BTreeMap<String, String>>,
+    /// `id art` -> error id of `may`
+    may_fails: RefCell<BTreeMap<String, String>>,
     /// Objects every write to which fails with the given error id (a lock someone holds).
     write_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
@@ -196,6 +198,7 @@ impl World {
             order_refs: RefCell::new(Default::default()),
             log: RefCell::new(vec![]),
             get_fails: RefCell::new(BTreeMap::new()),
+            may_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
             clock: Cell::new(0),
@@ -445,6 +448,16 @@ impl World {
         match error_id {
             Some(e) => f.insert(id.into(), e.into()),
             None => f.remove(id),
+        };
+    }
+
+    /// Every `may(id, art)` fails with the kernel error `error_id`; `None` ends it.
+    pub fn fail_may(&self, id: &str, art: &str, error_id: Option<&str>) {
+        let mut f = self.may_fails.borrow_mut();
+        let key = format!("{id} {art}");
+        match error_id {
+            Some(e) => f.insert(key, e.into()),
+            None => f.remove(&key),
         };
     }
 
@@ -1047,11 +1060,17 @@ impl World {
         // objects the order wrote, and the types it took off
         let mut touched: BTreeSet<String> = BTreeSet::new();
         let mut detached: Vec<(String, String)> = vec![];
+        // values of `tasks:Task` the last operation wrote: checked right after it, as the hooks of
+        // the tasks module do
+        let mut task_writes: Vec<(String, Value)> = vec![];
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
             locals.get(&s).cloned().unwrap_or(s)
         };
         for op in &ops {
+            for (id, v) in task_writes.drain(..) {
+                self.task_rule(who, &id, &v)?;
+            }
             let kind = op["op"].as_str().unwrap_or("");
             match kind {
                 "create" => {
@@ -1167,6 +1186,9 @@ impl World {
                         }
                         if o.types.iter().any(|t| t == ASSIGNMENT) {
                             st.assignments.insert(id.clone());
+                        }
+                        if let Some(v) = types.get(crate::TASK) {
+                            task_writes.push((id.clone(), v.clone()));
                         }
                         st.objects.insert(id.clone(), o);
                         id
@@ -1452,6 +1474,9 @@ impl World {
                     let o = st.objects.get_mut(&id).unwrap();
                     match kind {
                         "attach" => {
+                            if t == crate::TASK {
+                                task_writes.push((id.clone(), op["values"].clone()));
+                            }
                             o.types.push(t.clone());
                             o.parts
                                 .insert(t, op["values"].as_object().cloned().unwrap_or_default());
@@ -1466,6 +1491,9 @@ impl World {
                         }
                         _ => {
                             for (t, a) in op["types"].as_object().cloned().unwrap_or_default() {
+                                if t == crate::TASK {
+                                    task_writes.push((id.clone(), a.clone()));
+                                }
                                 let part = o.parts.entry(t.clone()).or_default();
                                 for (k, v) in a.as_object().cloned().unwrap_or_default() {
                                     part.insert(k, v);
@@ -1630,6 +1658,9 @@ impl World {
                 other => panic!("the test host does not know the operation {other}"),
             }
         }
+        for (id, v) in task_writes.drain(..) {
+            self.task_rule(who, &id, &v)?;
+        }
         self.end_state(&touched, &detached)?;
         self.placement_rule(&status_written)?;
         let mut out = Map::new();
@@ -1646,6 +1677,72 @@ impl World {
         o.types
             .iter()
             .any(|t| cat.chain(t).iter().any(|c| c == type_))
+    }
+
+    /// The checks of the tasks module on what an operation wrote to `tasks:Task`: a written role
+    /// must belong to a module whose type the object carries (`tasks.role_invalid`), and on an
+    /// object of another module only that module's carrier writes it (`tasks.role_reserved`); a
+    /// task with a role is never closed (`tasks.status_reserved`). The tasks module excepts nobody;
+    /// the exception of the guardian from the last two exists only so that tests can set up data
+    /// (a task of another module, a task closed on an earlier version).
+    fn task_rule(&self, who: &str, id: &str, written: &Value) -> Result<(), String> {
+        let st = self.st.borrow();
+        let Some(o) = st.objects.get(id) else {
+            return Ok(());
+        };
+        let Some(task) = o.parts.get(crate::TASK) else {
+            return Ok(());
+        };
+        let role = task.get("role").and_then(Value::as_str);
+        let guardian = st.guardians.contains(who);
+        if let Some(r) = written.get("role") {
+            let ns = r.as_str().and_then(|r| r.split_once(':')).map(|(n, _)| n);
+            if let Some(ns) = ns
+                && !o
+                    .types
+                    .iter()
+                    .any(|t| t.split(':').next() == Some(ns) && ns != "tasks")
+            {
+                return Err(kerr(
+                    "tasks.role_invalid",
+                    "the role belongs to no type of the object",
+                ));
+            }
+            let owners: Vec<&str> = o
+                .types
+                .iter()
+                .filter_map(|t| t.split(':').next())
+                .filter(|n| *n != "tasks" && *n != "base")
+                .collect();
+            // the carrier of this module is the only module carrier the test host knows
+            let writer = (who == SYSTEM).then_some("tpl");
+            let allowed = match (writer, ns) {
+                (Some(w), Some(n)) => n == w && owners.contains(&w),
+                (Some(w), None) => owners.contains(&w),
+                (None, _) => false,
+            };
+            if !owners.is_empty() && !allowed && !guardian {
+                return Err(kerr(
+                    "tasks.role_reserved",
+                    "the role of another module's object is set only by that module",
+                ));
+            }
+        }
+        let closed = matches!(
+            task.get("status").and_then(Value::as_str),
+            Some("done" | "cancelled")
+        );
+        if role.is_some_and(|r| !r.is_empty())
+            && written.get("status").is_some()
+            && closed
+            && !guardian
+        {
+            return Err(kerr(
+                "tasks.status_reserved",
+                "a task with a role is not closed",
+            ));
+        }
+        Ok(())
     }
 
     /// The end state of an order: preconditions, links of types taken off, the rule of tasks.
@@ -1677,13 +1774,6 @@ impl World {
                     return Err(kerr(
                         "tasks.no_responsible",
                         "a task names a role or a person",
-                    ));
-                }
-                let ns = role.split(':').next().unwrap_or("");
-                if !o.types.iter().any(|t| t.split(':').next() == Some(ns)) {
-                    return Err(kerr(
-                        "tasks.role_invalid",
-                        "the role belongs to no type of the object",
                     ));
                 }
             }
@@ -2009,6 +2099,9 @@ impl Host for Handle<'_> {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.w.note(&self.who, "may", &format!("{id} {art}"));
+        if let Some(e) = self.w.may_fails.borrow().get(&format!("{id} {art}")) {
+            return Err(kerr(e, "injected"));
+        }
         // as the kernel: an id it cannot read as one is an error, not `false`
         if id.contains(char::is_whitespace) {
             return Err(kerr("request.bad_id", "not an object id"));

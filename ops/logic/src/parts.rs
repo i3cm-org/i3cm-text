@@ -85,18 +85,21 @@ pub(crate) fn detach_task(view: &Value, id: &str) -> Vec<Value> {
     ops
 }
 
-/// Ends the module's task: takes it off, or, where other tasks link to it (in practice a series:
-/// the tasks module refuses sub-tasks of a task with a role), closes it with status `done`
-/// instead, since taking it off would leave their links without their type.
+/// Ends the module's task: takes it off. Where other tasks link to it (in practice a series: the
+/// tasks module refuses sub-tasks of a task with a role), taking it off would leave their links
+/// without their type, and the tasks module closes no task with a role: the task is left as it is.
 pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
     if TASK_INVERSE_ENDS.iter().any(|e| !refs(view, e).is_empty()) {
-        return vec![json!({ "op": "update", "id": id, "types": { TASK: { "status": "done" } } })];
+        return vec![];
     }
     detach_task(view, id)
 }
 
-/// The task of a final failure: attached, or the module's own task (closed earlier, or with an
-/// older error) opened again with the new subject. A task of someone else stays as it is.
+/// The task of a final failure: attached, or the module's own task (left on, closed earlier, or
+/// with an older error) opened again with the new subject. A task of someone else stays as it is.
+/// `role` is written only when the task is attached: the tasks module lets only the carrier write
+/// it, and only to change it. An attach writes every value it wants, since attaching again starts
+/// the task afresh.
 pub(crate) fn failure_task(view: &Value, id: &str, subject: &str) -> Vec<Value> {
     if steward_task(view) {
         let mut v = task_values(subject, ROLE_STEWARD);

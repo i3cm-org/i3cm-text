@@ -602,7 +602,7 @@ fn t23(cat: &Catalog) {
     let w = &s.w;
     let d = ask(&s, "N", &s.doc);
     ok(w.order_as(
-        "W",
+        GUARD,
         json!([{ "op": "attach", "id": d, "type": TASK, "values": { "subject": "check", "status": "open", "role": "dms:archivist" } }]),
     ));
     ok(fail(w, &d, "failed"));
@@ -640,7 +640,7 @@ fn t24(cat: &Catalog) {
     assert_eq!(ok(st(&s.doc))["state"], "none");
     // a foreign task changes nothing
     ok(w.order_as(
-        "W",
+        GUARD,
         json!([{ "op": "attach", "id": open, "type": TASK, "values": { "subject": "x", "status": "open", "role": "dms:archivist" } }]),
     ));
     assert_eq!(ok(st(&open))["state"], "open");
@@ -712,11 +712,21 @@ fn t25(cat: &Catalog) {
     ));
     w.set_attr(&run2, RUN, "total", json!(3));
     ok(w.call("N", "discard", json!({ "document": d3 })));
+    // a document someone put a file into: released, still linked
+    let d4 = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "link", "reference": "tpl:Run.documents", "from": run2, "to": d4 }]),
+    ));
+    w.set_content(&d4, json!({ "mediaType": "text/plain" }));
+    assert_eq!(ok(fail(w, &d4, "retry"))["state"], "released");
+    w.set_attr(&run2, RUN, "total", json!(4));
     let r = ok(w.call("N", "runState", json!({ "run": run2 })));
-    assert_eq!(r["total"], 3);
+    assert_eq!(r["total"], 4);
     assert_eq!(r["done"], 1);
     assert_eq!(r["failed"], 1);
     assert_eq!(r["open"], 0);
+    assert_eq!(r["released"], 1);
     assert_eq!(r["gone"], 1);
     assert!(r["next"].is_null());
     // the owner of the run does not read tpl:Rendering, the counts come anyway; a stranger gets
@@ -813,25 +823,15 @@ fn t28(cat: &Catalog) {
 fn t34(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
-    // the drone fails for good: no task nobody could complete
+    // the drone reports it: the module takes its parts off at once, no task
     let d = ask(&s, "N", &s.doc);
     w.set_content(
         &d,
         json!({ "mediaType": "text/plain", "filename": "x.txt" }),
     );
     assert_eq!(eid(&err(store(w, &d))), "tpl.content_present");
-    let r = ok(fail(w, &d, "failed"));
-    assert_eq!(r["state"], "failed");
-    assert!(!carries(w, &d, TASK));
-    // retry is refused; discard takes off the rendering and leaves the document with its file
-    let r = ok(w.call(STEWARD, "retry", json!({ "document": d })));
-    assert_eq!(
-        refused(&r),
-        vec![(d.clone(), "tpl.content_present".to_string())]
-    );
-    let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
-    assert_eq!(r["discarded"], json!([]));
-    assert_eq!(r["released"], json!([d]));
+    let r = ok(fail(w, &d, "retry"));
+    assert_eq!(r["state"], "released");
     let o = w.obj(&d).unwrap();
     assert_eq!(o.types, vec![DOCUMENT.to_string()]);
     assert_eq!(o.content["filename"], "x.txt");
@@ -842,6 +842,22 @@ fn t34(cat: &Catalog) {
         vec![s.doc.clone()],
         "the document's own links stay"
     );
+    assert_eq!(
+        ok(w.call("N", "state", json!({ "document": d })))["state"],
+        "none"
+    );
+    // before the drone comes: retry is refused, discard releases it
+    let d = failed(&s, "N", &s.doc);
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    let r = ok(w.call(STEWARD, "retry", json!({ "document": d })));
+    assert_eq!(
+        refused(&r),
+        vec![(d.clone(), "tpl.content_present".to_string())]
+    );
+    let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
+    assert_eq!(r["discarded"], json!([]));
+    assert_eq!(r["released"], json!([d]));
+    assert_eq!(w.obj(&d).unwrap().types, vec![DOCUMENT.to_string()]);
     // a failed one with its task, filled afterwards, by whoever asked for it: the task goes too
     let d = failed(&s, "N", &s.doc);
     w.attach_raw(&d, RESOLVE);
@@ -852,7 +868,7 @@ fn t34(cat: &Catalog) {
     // a task of someone else stays
     let d = ask(&s, "N", &s.doc);
     ok(w.order_as(
-        "W",
+        GUARD,
         json!([{ "op": "attach", "id": d, "type": TASK, "values": { "subject": "check", "status": "open", "role": "dms:archivist" } }]),
     ));
     w.set_content(&d, json!({ "mediaType": "text/plain" }));
@@ -890,19 +906,41 @@ fn t35(cat: &Catalog) {
             .iter()
             .any(|(k, v)| k.starts_with("tasks:") && !v.is_empty())
     );
-    // links held at other tasks: taking it off would break them, so it is closed and stays. The
-    // tasks module refuses a sub-task of a task with a role, which this test host does not model;
-    // a sub-task stands here for any such link (in practice the tasks of a series)
+    // links held at other tasks (an occurrence of a series it heads): taking it off would break
+    // them, and nobody closes a task with a role, so it stays as it is
     let d = failed(&s, "N", &s.doc);
-    let sub = task("sub");
-    w.link(&sub, "tasks:Task.parent", &d);
+    let occurrence = task("occurrence");
+    w.link(&occurrence, "tasks:Task.series", &d);
     let v = w.handle(GUARD).get(&d).unwrap();
-    assert_eq!(crate::view::refs(&v, "subtasks"), vec![sub.clone()]);
+    assert_eq!(
+        crate::view::refs(&v, "occurrences"),
+        vec![occurrence.clone()]
+    );
     ok(w.call(STEWARD, "retry", json!({ "document": d })));
     let o = w.obj(&d).unwrap();
-    assert_eq!(o.parts[TASK]["status"], "done");
+    assert_eq!(o.parts[TASK]["status"], "open");
     assert_eq!(o.parts[RENDERING]["state"], "open");
-    // failing again opens it with the new subject
+    // the rules of the tasks module: a person neither closes it nor changes its role
+    for values in [
+        json!({ "status": "done" }),
+        json!({ "status": "cancelled" }),
+    ] {
+        let e = err(w.order_as(
+            "W",
+            json!([{ "op": "update", "id": d, "types": { TASK: values } }]),
+        ));
+        assert_eq!(eid(&e), "tasks.status_reserved");
+    }
+    let e = err(w.order_as(
+        "W",
+        json!([{ "op": "update", "id": d, "types": { TASK: { "role": "tpl:steward" } } }]),
+    ));
+    assert_eq!(eid(&e), "tasks.role_reserved");
+    ok(w.order_as(
+        "W",
+        json!([{ "op": "update", "id": d, "types": { TASK: { "status": "in_progress" } } }]),
+    ));
+    // failing again opens it with the new subject (without writing the role)
     w.set_attr(&s.t, TEMPLATE, "name", json!("Letter B"));
     ok(fail(w, &d, "failed"));
     let o = w.obj(&d).unwrap();
@@ -928,6 +966,56 @@ fn t35(cat: &Catalog) {
     assert_eq!(r["state"], "failed");
     let o = w.obj(&d).unwrap();
     assert_eq!(o.parts[TASK]["subject"], "Letter B: tpl.data_too_large");
+    // a task left on by retry: store makes one more attempt, and leaves it while the link stays
+    let left = |d: &str| {
+        let occurrence = task("occurrence");
+        w.link(&occurrence, "tasks:Task.series", d);
+        ok(w.call(STEWARD, "retry", json!({ "document": d })));
+        assert!(carries(w, d, TASK));
+        occurrence
+    };
+    let d = failed(&s, "N", &s.doc);
+    left(&d);
+    ok(store(w, &d));
+    let o = w.obj(&d).unwrap();
+    assert!(o.carries(GENERATED) && o.carries(TASK) && !o.carries(RENDERING));
+    assert_eq!(o.parts[TASK]["status"], "open");
+    // without the link by then, store takes it off
+    let d = failed(&s, "N", &s.doc);
+    let occurrence = left(&d);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "unlink", "id": occurrence, "end": "series", "reference": "tasks:Task.series" }]),
+    ));
+    ok(store(w, &d));
+    let o = w.obj(&d).unwrap();
+    assert!(o.carries(GENERATED) && !o.carries(TASK));
+    // a file put in: fail releases the document and leaves a linked task of the module as it is
+    let d = failed(&s, "N", &s.doc);
+    left(&d);
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    assert_eq!(ok(fail(w, &d, "retry"))["state"], "released");
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.types, vec![DOCUMENT.to_string(), TASK.to_string()]);
+    assert_eq!(o.parts[TASK]["role"], "tpl:steward");
+    // and a task of someone else as well
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": TASK, "values": { "subject": "check", "status": "open", "role": "dms:archivist" } }]),
+    ));
+    w.set_content(&d, json!({ "mediaType": "text/plain" }));
+    assert_eq!(ok(fail(w, &d, "failed"))["state"], "released");
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.types, vec![DOCUMENT.to_string(), TASK.to_string()]);
+    assert_eq!(o.parts[TASK]["subject"], "check");
+    // an error of the kernel in the delete check of discard fails the call
+    let d = ask(&s, "N", &s.doc);
+    w.fail_may(&d, "delete", Some("module.timeout"));
+    let e = err(w.call(STEWARD, "discard", json!({ "document": d })));
+    assert_eq!(eid(&e), "module.timeout");
+    assert!(w.obj(&d).is_some());
+    w.fail_may(&d, "delete", None);
     // an id the kernel cannot read is refused like an unknown one
     let r = ok(w.call(STEWARD, "retry", json!({ "document": "not an id" })));
     assert_eq!(
