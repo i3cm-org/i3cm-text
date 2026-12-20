@@ -936,12 +936,43 @@ fn t35(cat: &Catalog) {
         json!([{ "op": "update", "id": d, "types": { TASK: { "role": "tpl:steward" } } }]),
     ));
     assert_eq!(eid(&e), "tasks.role_reserved");
-    ok(w.order_as(
+    // linked into a series before the tasks module refused it: every change of it is refused,
+    // so the module leaves it as it is when the document fails again
+    let e = err(w.order_as(
         "W",
         json!([{ "op": "update", "id": d, "types": { TASK: { "status": "in_progress" } } }]),
     ));
-    // failing again opens it with the new subject (without writing the role)
+    assert_eq!(eid(&e), "tasks.role_not_allowed");
     w.set_attr(&s.t, TEMPLATE, "name", json!("Letter B"));
+    ok(fail(w, &d, "failed"));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[RENDERING]["state"], "failed");
+    assert_eq!(o.parts[TASK]["subject"], "Letter: template.compile_failed");
+    let big = w.object(
+        &[(
+            DOCUMENT,
+            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
+        )],
+        &[&s.docs],
+    );
+    let r = ok(w.call(
+        "N",
+        "request",
+        json!({ "template": s.t, "document": d, "object": big }),
+    ));
+    assert_eq!(r["state"], "failed");
+    assert_eq!(
+        w.obj(&d).unwrap().parts[TASK]["subject"],
+        "Letter: template.compile_failed"
+    );
+    // the module's own task, not linked so (closed on an earlier version of tasks): a new failure
+    // gives it the new subject and opens it, without writing the role
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": TASK,
+            "values": { "subject": "old", "status": "done", "role": "tpl:steward" } }]),
+    ));
     ok(fail(w, &d, "failed"));
     let o = w.obj(&d).unwrap();
     assert_eq!(o.parts[TASK]["status"], "open");
@@ -951,13 +982,6 @@ fn t35(cat: &Catalog) {
     );
     assert_eq!(o.parts[TASK]["role"], "tpl:steward");
     // asked for again and failing at a limit: the task stays and names the new error
-    let big = w.object(
-        &[(
-            DOCUMENT,
-            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
-        )],
-        &[&s.docs],
-    );
     let r = ok(w.call(
         "N",
         "request",

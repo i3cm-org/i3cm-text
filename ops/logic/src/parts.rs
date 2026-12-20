@@ -33,6 +33,25 @@ const TASK_ENDS: [&str; 7] = [
 /// one of a series). Their links lie at objects the module does not touch.
 const TASK_INVERSE_ENDS: [&str; 3] = ["subtasks", "occurrences", "currentOf"];
 
+/// The ends that make a task part of a whole or of a series. The tasks module refuses them for a
+/// task with a role, and refuses every change of such a task while one is linked; only links made
+/// before it refused them can exist.
+const TASK_FORBIDDEN_ENDS: [&str; 6] = [
+    "parent",
+    "subtasks",
+    "series",
+    "occurrences",
+    "current",
+    "currentOf",
+];
+
+/// Whether the task carries a link the tasks module refuses for a task with a role.
+fn linked_as_forbidden(view: &Value) -> bool {
+    TASK_FORBIDDEN_ENDS
+        .iter()
+        .any(|e| !refs(view, e).is_empty())
+}
+
 /// Ends a text if the object holds it.
 pub(crate) fn end_text(view: &Value, id: &str, text_type: &str) -> Option<Value> {
     has_text(view, text_type)
@@ -101,6 +120,10 @@ pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
 /// it, and only to change it. An attach writes every value it wants, since attaching again starts
 /// the task afresh.
 pub(crate) fn failure_task(view: &Value, id: &str, subject: &str) -> Vec<Value> {
+    // an update of a task linked so would be refused, and with it the whole order: leave it
+    if steward_task(view) && linked_as_forbidden(view) {
+        return vec![];
+    }
     if steward_task(view) {
         let mut v = task_values(subject, ROLE_STEWARD);
         v.as_object_mut().unwrap().remove("role");
