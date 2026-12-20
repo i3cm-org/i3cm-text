@@ -4,7 +4,7 @@
 
 For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface
 `i3cm:module@0.11.0`). Requires `base`, `dms` and `tasks`; built against `dms` 0.6.0-alpha.2 and
-`tasks` 0.7.0-alpha.2. A pre-release: the new flow is covered by the native tests and not yet
+`tasks` 0.7.0-alpha.7 (and fit for 0.7.0-alpha.8). A pre-release: the new flow is covered by the native tests and not yet
 tested end to end against a running kernel with drones. After the upgrade, stop the drones,
 call `tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`,
 check the assignment of `tpl:renderer` and start the drones with their new configuration
@@ -41,11 +41,17 @@ check the assignment of `tpl:renderer` and start the drones with their new confi
   order that names it (`tpl.marker_type`, 409).
 - New hook `guardFreeze` (`before` on `freeze` for `tpl:Rendering`): a document cannot be frozen
   while it waits for its rendering or has failed (`tpl.rendering_pending`, 409).
-- A file someone puts into a waiting document ends its rendering: the drone reports it as
-  failed without a task, and `discard` takes off only the module's parts and leaves the
-  document (`released` in its answer).
+- A file someone puts into a waiting document ends its rendering: the drone's `fail` takes off
+  only the module's parts and leaves the document (answer `state` `released`); `discard` does the
+  same for one that had failed already (`released` in its answer). `runState` counts such
+  documents under `released`.
 - The module's task is taken off with every end a person may set on it; should other tasks link
-  to it (a series), it is set `done` instead. A new final failure opens it again with the new subject.
+  to it (a series), it is left as it is (`tasks` closes no task with a role) and `store` tries
+  again. A new final failure gives it the new subject and opens it. The module never writes
+  `done` or `cancelled` to a task, and writes `role` only when it attaches the task, with every
+  value it wants, since attaching again starts a task afresh.
+- `discard` passes an error of the kernel in its check of the delete right on, instead of
+  answering `tpl.foreign_type`.
 - A run holds its documents: new end `tpl:Run.documents`, kept at the run
   ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect `runs` shows
   no counters any more; `runState` counts.

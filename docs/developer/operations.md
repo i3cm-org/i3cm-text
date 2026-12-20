@@ -42,8 +42,8 @@ Rules that hold for every operation except the hook:
   holds (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take
   off a `tasks:Deadline`, then detach. Should other tasks link to it (`subtasks`, `occurrences`,
   `currentOf` are not empty; `tasks` refuses sub-tasks of a task with a role, so in practice a
-  series), those links lie at objects the module does not change: the task is set `done`
-  instead and stays, also on a document `discard` released. The kernel checks an order
+  series), those links lie at objects the module does not change, and `tasks` closes no task
+  with a role: the task is left as it is and the rest of the order goes on. The kernel checks an order
   on its end state and refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
@@ -179,8 +179,8 @@ creates a second document: send an `Idempotency-Key`.
   the run's end `documents`, at most 500 per call. `next` is the position to pass as `after`, or
   `null` at the end; the caller adds the pages up.
 - `total` is the run's attribute. `gone` is in the last answer only: documents the run counted
-  that are linked no more (discarded or deleted). A document released by `discard` stays linked
-  but carries neither `tpl:Rendering` nor `tpl:Generated`; it counts in no column.
+  that are linked no more (discarded or deleted). `released` counts documents someone put a file
+  into: still linked, without `tpl:Rendering` and `tpl:Generated`.
 - The pages are positions in the run's end `documents`. A document deleted between two calls
   moves the later ones up, so a page may count one twice or miss one; the counts are exact only
   while nothing of the run is deleted.
@@ -206,7 +206,7 @@ first and write after that. `refused` names what a check refused:
 | `retry`: the state is `failed` | `tpl.rendering_open` |
 | `retry`: the data text exists | `tpl.no_data` |
 | `retry`: the template is usable and active, checked as the carrier | the id of that check |
-| `discard`: the carrier may delete the object with all its types | `tpl.foreign_type` |
+| `discard`: the carrier may delete the object with all its types (an error of the kernel here fails the call) | `tpl.foreign_type` |
 
 - `retry` writes, per document: `state` `open`, `attempts` 0, `errorId` cleared, `templateHash`
   and `worker` of the template as it is now; the error text ended; the module's task taken off.

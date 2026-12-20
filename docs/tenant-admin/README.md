@@ -172,10 +172,11 @@ Three rules follow from how the kernel treats objects with several types:
   of every steward's view. Retry or discard it first, or assign a steward in the target room.
 - **A waiting or failed document cannot be frozen** (`tpl.rendering_pending`, 409): a frozen
   document takes no content. Freeze it once it is made.
-- **A document someone put a file into** while it waited ends its rendering: it shows as failed
-  without a task (in `@tpl:failedRenderings`). The steward of its room, or whoever asked for it,
-  calls `tpl:discard`; the document stays with its file (`released` in the answer), without the
-  module's parts, and can then be frozen.
+- **A document someone put a file into** while it waited ends its rendering: when a drone
+  reports it, the module takes off its parts and the document stays with its file. If it had
+  failed already (it shows in `@tpl:failedRenderings`), the steward of its room, or whoever
+  asked for it, calls `tpl:discard`: the document stays with its file (`released` in the
+  answer). After that it can be frozen.
 - **Delete a waiting or failed document with `tpl:discard`.** A direct delete needs `delete` on
   every type of the object, also on `tpl:Rendering`, which no profile for people gives. If a
   drone holds the lock on an open document, `discard` fails with the kernel's `lock.held`; call

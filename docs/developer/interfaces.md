@@ -135,7 +135,8 @@ content itself and does not touch tasks.
    errors that will come again (a template that does not compile).
 
 `renderInput {id}` answers `{worker, task, inputs}`, `store` answers `{document, metrics?}`,
-`fail` answers `{document, state, attempts}`.
+`fail` answers `{document, state, attempts}`; `state` is `released` when the document holds a
+file from elsewhere (the module took its parts off).
 
 What the drone does with an answer:
 

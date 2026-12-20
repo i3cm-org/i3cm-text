@@ -174,7 +174,7 @@ The module attaches `tasks:Task` (module `tasks`) in two places and nowhere else
 
 | Where | `subject` | `role` | Ends by |
 |---|---|---|---|
-| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off, or set `done` where other tasks link to it), `discard` (document deleted, or task taken off) |
+| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off, or left as it is where other tasks link to it), `discard` (document deleted, or task taken off) |
 | a mark of `upgradeStock` | `upgradeStock: <step> – <cause>` | `tpl:admin` | `upgradeStock` with `retryFailed` (mark deleted) |
 
 The subject never holds the document's title or the worker's description: whoever reads tasks
