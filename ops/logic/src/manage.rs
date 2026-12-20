@@ -2,8 +2,8 @@
 //!
 //! * `state {document} -> {state, attempts?, errorId?, requestedAt?, template?, frozen}`: for
 //!   whoever reads the document (the part `dms:Document`), without data or error text;
-//! * `runState {run, after?} -> {total, open, failed, done, gone?, next}`: the progress of a run,
-//!   for whoever reads the run, counted over at most 500 documents per call;
+//! * `runState {run, after?} -> {total, open, failed, done, released, gone?, next}`: the progress
+//!   of a run, for whoever reads the run, counted over at most 500 documents per call;
 //! * `retry {document? | documents?} -> {retried, refused}`: a failed document again with its data
 //!   and the template as it is now, for the role `tpl:steward`;
 //! * `discard {document? | documents?} -> {discarded, released, refused}`: deletes documents
@@ -204,7 +204,8 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
             continue;
         }
         // the carrier deletes only what it may delete with all its types
-        if !system.may(id, "delete").unwrap_or(false) {
+        // an error of the kernel here is no refusal: it fails the call
+        if !system.may(id, "delete")? {
             refused.push(json!({ "document": id, "errorId": "tpl.foreign_type" }));
             continue;
         }
@@ -256,18 +257,20 @@ pub fn run_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result
         .filter_map(|i| i.as_str().or_else(|| i.get("id").and_then(Value::as_str)))
         .map(String::from)
         .collect();
-    let (mut open, mut failed, mut done) = (0u64, 0u64, 0u64);
+    let (mut open, mut failed, mut done, mut released) = (0u64, 0u64, 0u64, 0u64);
     for id in &ids {
         let Ok(doc) = system.get(id) else { continue };
         match attr(&doc, RENDERING, "state") {
             Some("open") => open += 1,
             Some("failed") => failed += 1,
             _ if carries(&doc, GENERATED) => done += 1,
-            _ => {}
+            // someone put a file into it: the module took its parts off
+            _ => released += 1,
         }
     }
     let total = attr_i64(&view, RUN, "total").unwrap_or(0);
-    let mut out = json!({ "total": total, "open": open, "failed": failed, "done": done });
+    let mut out = json!({ "total": total, "open": open, "failed": failed, "done": done,
+        "released": released });
     if ids.len() as u32 >= RUN_STATE_PAGE {
         out["next"] = json!((offset + RUN_STATE_PAGE).to_string());
     } else {
