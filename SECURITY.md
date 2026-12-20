@@ -382,51 +382,152 @@ When the library is used natively, without WebAssembly, items 1 and 2 need a sep
 process with operating-system limits. Do not run untrusted Typst templates in a
 long-lived native process without them.
 
-## Rights in the module (0.2.0)
+## Rights in the module (0.3)
 
-This section describes version 0.2.x (kernel 0.12.4 or later), not 0.1.9.
+This section describes version 0.3.x (kernel 0.12.7 or later, with the modules `dms` and
+`tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition
-([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). What protects
-whom:
+([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). A document is
+created at the request, without content, with the part type `tpl:Rendering` that holds its data
+([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). No
+profile lets a person or a drone write `tpl:Rendering`, `tpl:Generated` or a run; these writes
+happen only inside the module's operations, as its carrier `tpl:system`. What protects whom:
 
 | Protection | Where | Test |
 |---|---|---|
-| Users read only active templates and their assets: they hold `read` in `tpl/active`, where the placement rule `activeTemplate` places active templates; authors must not create templates there | `i3cm/module.ts` (profile `user`, `placements`) | `t14_profile_rows_replace_the_old_conditions` |
-| An account reads only its own jobs and runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `t04_a_first_request_makes_the_room_and_the_assignment`, `t05_later_calls_reuse_room_and_assignment`, `t07_one_room_per_account` |
-| `tpl:requester` assigned the usual way (with the profile's rooms) gives nothing: its rights name no room, so they act only where it is assigned | `i3cm/module.ts` (profile `requester`) | `t16_requester_assigned_by_hand` |
-| An open job cannot be deleted, by anyone | `ops/logic/src/hooks.rs` | `t08_only_done_or_failed_jobs_go`, `t14_profile_rows_replace_the_old_conditions` |
-| The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `target_room` in `ops/logic/src/request.rs` | `t09_target_room_in_three_steps` |
-| `upgradeStock` assigns nothing, so an account whose `tpl:user` was withdrawn does not get its jobs back by the upgrade | `ops/logic/src/upgrade.rs` | `t11_upgrade_stock_moves_jobs_and_runs`, `a_mixed_stock` |
-| Only module administrators bring the stock over; the operation writes as the carrier only after that check | `ops/logic/src/upgrade.rs` | `only_module_administrators_call_it` |
-| The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `t17_every_keeper_row_is_needed`, `t18_the_carrier_must_hold_what_it_grants` |
+| Users read only active templates and their assets: they hold `read` in `tpl/active`, where the placement rule `activeTemplate` places active templates; authors must not create templates there | `i3cm/module.ts` (profile `user`, `placements`) | `t28_t29_what_the_profiles_read` |
+| The data of a document waiting for its rendering, or failed, are read only by drones (`tpl:renderer`) and by `tpl:steward` in the rooms it is assigned at. Whoever reads the document itself, also the person who asked for it, does not read the part `tpl:Rendering` | `i3cm/module.ts` (profiles `renderer`, `steward`) | `t28_t29_what_the_profiles_read`, `a_user_and_a_steward_together` |
+| `state` answers only to a caller who reads the part `dms:Document` of the document, and `runState` only to a caller who reads the run; neither answers data or the error text | `ops/logic/src/manage.rs` | `t24_state`, `t25_t26_runs` |
+| The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `target_room` in `ops/logic/src/request.rs` | `r04_target_room_in_three_steps` |
+| Asking again for a failed document (`request` with `document`) needs the right to create documents in its room and to write this document | `request_again` in `ops/logic/src/request.rs` | `t17_t18_asking_again` |
+| `retry` is for `tpl:steward` only; `discard` for `tpl:steward` and for the account that asked for the document, if it still reads it. Both answer `tpl.not_found` for anything else, also for a document that exists | `ops/logic/src/manage.rs` | `t21_t22_who_ends_what` |
+| `renderInput`, `store` and `fail` accept only a caller that reads the part `tpl:Rendering` and may create `tpl:Attempt` on the document | `drone_view` in `ops/logic/src/drone.rs` | `t08_t09_render_input`, `only_the_drone_may_report` |
+| The module never overwrites a content: a document that got a file from someone else answers `tpl.content_present`; `discard` then takes off only the module's parts and leaves the document | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `t11_t13_what_store_refuses`, `t34_a_file_from_elsewhere_ends_the_rendering` |
+| A document cannot be frozen while it carries `tpl:Rendering` | `ops/logic/src/hooks.rs` (`guardFreeze`) | `t32_frozen_documents_and_the_freeze_guard` |
+| `tpl:Attempt` and `tpl:Resolve` are refused in every order that names the type, for anyone | `ops/logic/src/hooks.rs` (`guardMarker`) | `t10d_t17c_t33_marker_types` |
+| An account reads only its own runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `r01_a_first_run_makes_the_room_and_the_assignment`, `r02_later_runs_reuse_room_and_assignment`, `r03_one_room_per_account` |
+| Only module administrators bring the stock over; the operation writes as the carrier only after that check | `ops/logic/src/upgrade.rs` | `u11_only_module_administrators_call_it` |
+| The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `t30_every_keeper_row_is_needed`, `the_carrier_must_hold_what_it_grants` |
 
 These tests run against `World`, a model of the kernel, not against the kernel itself.
 
-Residual risks of the rights:
+### The data of a document that is not made yet
 
+`request` and `startRun` read the data with the rights of the person asking and store them on
+the document as the text `tpl:renderingData` of the part `tpl:Rendering`. A failure adds the
+text `tpl:renderingError`: the worker's error id, description and hint, which can quote values
+from the data.
+
+- **Who reads them.** Rights are held per part of an object. `tpl:renderer` reads
+  `tpl:Rendering` in `root`, so a drone account reads the data of every document waiting or
+  failed in the tenant, wherever it lies; it does not read the part `dms:Document`.
+  `tpl:steward` reads `tpl:Rendering` in the rooms it is assigned at, and only there. Nobody
+  else reads the part through a profile of this module, `tpl:user` not even on a document they
+  asked for: a right for users in `root` would show the data of documents in rooms they do not
+  read. People ask `tpl:state` and `tpl:runState`, which answer the state, the number of
+  attempts, the error id and the template, never data or the error text.
+- **Not searched.** Both texts are excluded from `grep` and from the full-text index
+  (`@noGrep`, `@noSearch`).
+- **How long they stay.** The data end with `store` (the part is taken off; only `dataHash`
+  stays, in `tpl:Generated`) and with `discard` (the document is deleted). **They stay on a
+  finally failed document,** so that `retry` can repeat without reading again; `request` with
+  `document` replaces them with data read anew, with the rights of the new caller. A failed
+  document that nobody ends keeps its data. Earlier versions of the object, kept by the
+  kernel's versioning, may still hold them, as every version in i3cm does.
+- **A document that failed at the request** (data over 4 MiB, or a followed reference end with
+  more than 100 objects) holds no data, only the error.
+- **The file is never read by the module.** `store` passes the drone's pickup ticket into the
+  order unchanged; the size of a result is bounded by the kernel's upload limit only.
+
+### The task of a failed document
+
+A final failure attaches a `tasks:Task` with the role `tpl:steward` to the document
+([decision 0024](docs/decisions/0024-tasks-only-for-final-failures.md)). Whoever reads
+`tasks:Task` somewhere reads the task part of every object there, also on documents they may not
+read. So the subject is the template's name and the error id (`Invoice: template.compile_failed`),
+**never the document's title or the worker's description**: a title can name a person, a
+description can quote data. The details are in the text `tpl:renderingError`, which only
+`tpl:steward` and the drone read. The marks of `upgradeStock` carry a task with the role
+`tpl:admin` and the subject `upgradeStock: <step> – <cause>`; the id of the object is in the
+mark's `objectId`, not in the subject.
+
+The profile `tpl:steward` gives no `write` on `tasks:Task`. Its rights on `tpl:Rendering`,
+`tasks:Task` and `tpl:Resolve` name no room: they act only where the tenant assigns the profile,
+so a steward sees the failed documents and the tasks of those rooms and no others (see
+[MODULE.md](MODULE.md#assigning-tplsteward)). A task of someone else on the same document is
+left alone: the module attaches none of its own next to it and takes off only a task with the
+role `tpl:steward`.
+
+### Marker types
+
+`tpl:Attempt` and `tpl:Resolve` exist only for a right: the right to create one on a document
+with `tpl:Rendering` marks the drone (`tpl:Attempt`, which also lets it lock the document
+without writing it) or the steward (`tpl:Resolve`)
+([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)). Attached,
+one would block the document for every drone or steward, so a `before` hook on `create`
+(`guardMarker`, which also runs on attach) refuses them for everyone with `tpl.marker_type`.
+Hooks do not change what `may` answers, so the right still marks its holder. A marker type
+attached all the same, by a path of the kernel that runs no hooks, is taken off by every order
+of the module that takes `tpl:Rendering` off.
+
+### Freezing
+
+A frozen document takes no content. The module therefore refuses to freeze a document while it
+carries `tpl:Rendering`: a `before` hook on `freeze` (`guardFreeze`) answers `tpl.rendering_pending`
+(409). Freeze the document once it is made. A document that was frozen before this version, or
+by a path of the kernel that runs no hooks, is still handled: the drones' work filters leave
+frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, `discard` and
+`request` with `document` refuse it, and `state` reports `frozen: true`.
+
+### Residual risks of the rights
+
+- **A drone account reads the data of every waiting or failed document of the tenant.** Keep
+  its token in the drone's environment only, and give `tpl:renderer` to drone accounts only.
+- **`tpl:steward` reads data and error texts in its rooms.** Assign it at the rooms where its
+  holder may see the documents anyway. Assigned at `root` with `profileRooms: false`, it reads
+  the data of every waiting or failed document and the task part of every object of the tenant;
+  the assignment at the root that lets it read templates must be the usual one, with the
+  profile's rooms.
+- **The data of a failed document stay until someone ends it.** Stewards should retry or
+  discard failed documents; nothing ends them by itself.
+- **A document without content is visible** to everyone who reads its room, with its title,
+  from the request on.
+- **The marker rights allow locking.** A steward can lock the documents with `tpl:Rendering`
+  in its rooms, open ones too, and drones then get `lock.held`; a drone can lock a failed
+  document, and `retry` or `discard` then get `lock.held`. Neither reads or changes more by it,
+  and the lock runs out.
+- **A file put into a waiting document ends its rendering.** Whoever may write the document
+  can do it; the module then takes off only its own parts when the document is discarded, and
+  the file stays. No data of the rendering are left on it.
 - **The carrier could grant more than `tpl:requester`.** The kernel lets the carrier assign any
   profile whose rights it holds in full at `tpl/requests` (and below). The module's code only
   ever assigns `tpl:requester`, at the account's own request room; nothing else in the module
   creates assignments.
 - **`tpl:requester` assigned by hand at `tpl/requests`, `tpl` or `root`** (with
-  `profileRooms: false`) lets its holder read every account's jobs, including the data of open
-  jobs. Only the module should assign this profile. The kernel cannot yet reserve a profile to
-  a module's carrier; tenant administrators must not assign it (see
-  [MODULE.md](MODULE.md#never-assign-tplrequester-by-hand-elsewhere)).
+  `profileRooms: false`) lets its holder read every account's runs (and, until `upgradeStock`
+  has run, the jobs of 0.2 with their data). Only the module should assign this profile. The
+  kernel cannot yet reserve a profile to a module's carrier; tenant administrators must not
+  assign it (see [MODULE.md](MODULE.md#rooms-and-rights)).
 - **A template or an asset created directly in `tpl/active`** is readable by every user
   whatever its status (or its template's status). Only authors can do that, and it happens
-  more easily by mistake than on purpose (for example a client that creates an object "in the room of the template" and takes `room` from the template's object view, which for an active template may name `tpl/active`). The placement rule only manages the
-  placements it made itself, so a placement made by hand stays. `request` and `startRun`
-  still reject such a draft for users with `tpl.template_inactive`.
-- **Losing `tpl:user` does not end access to one's own jobs:** `tpl:requester` at the request
+  more easily by mistake than on purpose (for example a client that creates an object "in the
+  room of the template" and takes `room` from the template's object view, which for an active
+  template may name `tpl/active`). The placement rule only manages the placements it made
+  itself, so a placement made by hand stays. `request` and `startRun` still reject such a draft
+  for users with `tpl.template_inactive`.
+- **Losing `tpl:user` does not end access to one's own runs:** `tpl:requester` at the request
   room stays until an administrator ends it. When you take `tpl:user` from an account, also
   end its `tpl:requester` assignment at the room `tpl/requests/<account id>`.
-- **`tpl:requester` goes to any account whose request creates a job,** also to one that reads
-  active templates through another profile than `tpl:user`.
-- **A job's `targetRoom` tells the requester the id of the room the document goes to,** also
-  where the kernel hides that room from them. They may file documents there anyway; they
-  learn nothing but the id.
+- **Data operations run with the requester's rights.** The tenant's allow-list decides which
+  ones templates may call: `dataOperations` of `tpl:Config`, kept by `tpl:admin`. Until
+  `upgradeStock` has moved them, the lists of the `tpl:Settings` objects of 0.2 are read as
+  well, so no permission lapses between the installation and the upgrade of the stock.
+- **A waiting or failed document cannot be deleted by hand** by someone who holds `delete` on
+  `dms:Document` only: the kernel asks for `delete` on every explicit type of the object, and
+  nobody but the carrier holds it on `tpl:Rendering`. The way is `discard`. An account with
+  `delete` on every type deletes such a document directly; a drone working on it then gets
+  `tpl.not_found` and drops it.
 
 ## Residual risks
 

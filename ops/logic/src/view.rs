@@ -86,3 +86,26 @@ pub fn rooms(view: &Value) -> Vec<String> {
 pub fn has_content(view: &Value) -> bool {
     view.get("content").is_some_and(|c| !c.is_null())
 }
+
+/// Whether the object carries the type, as far as the reader sees its types.
+pub fn carries(view: &Value, type_: &str) -> bool {
+    view.get("types")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter().any(|t| {
+                t.as_str().or_else(|| t.get("type").and_then(Value::as_str)) == Some(type_)
+            })
+        })
+        || part(view, type_).is_some()
+}
+
+/// Whether the object holds the text, as far as the reader may read it (`texts` of the view).
+pub fn has_text(view: &Value, text_type: &str) -> bool {
+    view.get("texts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|t| t.as_str() == Some(text_type)))
+}
+
+pub fn frozen(view: &Value) -> bool {
+    view.get("frozen").and_then(Value::as_bool) == Some(true)
+}

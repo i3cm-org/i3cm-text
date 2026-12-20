@@ -28,7 +28,7 @@ New records start from [the template](0000-template.md).
 | [0008](0008-one-tool-free-worker-component.md) | One tool-free worker component; tools in separate workers | accepted (implemented) |
 | [0009](0009-document-in-room-of-source.md) | A generated document is filed in the room of the source object | accepted (implemented) |
 | [0010](0010-template-hash.md) | Jobs record a template hash, not the object version | accepted (recorded) |
-| [0011](0011-data-read-at-request.md) | Data are read at the request, with the requester's rights, and stored with the job | accepted (recorded) |
+| [0011](0011-data-read-at-request.md) | Data are read at the request, with the requester's rights, and stored with the job (since 0.3: on the document) | accepted (recorded); place of the data changed by 0023 |
 | [0012](0012-data-operations-allow-list.md) | Data operations only from a tenant allow-list | accepted (recorded) |
 | [0013](0013-module-does-not-render.md) | The module does not render; every document goes through a drone | accepted for now |
 | [0014](0014-deterministic-engines.md) | Engines are deterministic and touch no file system, network or clock | accepted (recorded) |
@@ -40,3 +40,8 @@ New records start from [the template](0000-template.md).
 | [0020](0020-mandatory-module-text.md) | Templates, runs and results move into the mandatory module `text` | accepted, not yet built |
 | [0021](0021-rights-through-rooms-without-conditions.md) | Rights through rooms instead of conditions (`tpl` 0.2.0) | accepted; point 7 superseded by 0022 |
 | [0022](0022-the-stock-moves-by-an-operation.md) | The stock of earlier versions moves by a repeatable operation, not a lifecycle hook | accepted |
+| [0023](0023-part-type-on-the-document-instead-of-a-job-queue.md) | A part type on the document instead of a job queue (`tpl` 0.3.0) | accepted |
+| [0024](0024-tasks-only-for-final-failures.md) | Tasks only for final failures | accepted |
+| [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted |
+| [0026](0026-configuration-type-replaces-settings.md) | Configuration type replaces settings | accepted |
+| [0027](0027-a-run-holds-its-documents.md) | A run holds its documents | accepted |

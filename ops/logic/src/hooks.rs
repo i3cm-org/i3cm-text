@@ -1,35 +1,37 @@
-//! `guardJobDelete`: the `before` hook on deleting a `tpl:Job`. A job goes only when it is
-//! `done` or `failed`; who may delete it is decided by the room it lies in.
+//! The `before` hooks of the module, both refusing always:
+//!
+//! * `guardFreeze`, on freezing an object that carries `tpl:Rendering`. A frozen document takes no
+//!   content any more, so one still waiting for its rendering, or failed, could never be finished
+//!   nor ended. The hook refuses the freeze while the part type is attached; once the document is
+//!   made (`tpl:Generated`) or discarded, nothing holds it.
+//! * `guardMarker`, on creating or attaching `tpl:Attempt` or `tpl:Resolve`. The two types exist
+//!   so that `may(id, "create@…")` can ask for a right on a document; attached, they would answer
+//!   `false` for everyone. A hook does not change what `may` answers, so the checks stay as they
+//!   are while no object ever carries a marker.
 
 use serde_json::{Value, json};
 
-use crate::view::attr;
-use crate::{Host, JOB, error, required};
+use crate::{error, required};
 
-pub fn guard_job_delete(caller: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn guard_freeze(params: &Value) -> Result<Value, String> {
     let id = required(
         params,
         "id",
-        "the hook is called by the kernel with the job's id",
+        "the hook is called by the kernel with the object's id",
     )?;
-    // only "cannot be read" becomes tpl.not_found; any other error of the kernel passes unchanged
-    let view = caller
-        .get(id)
-        .map_err(|e| match crate::error_id(&e).as_deref() {
-            Some("object.not_found" | "rights.denied") => error(
-                "tpl.not_found",
-                "no such job",
-                json!({ "id": id, "hint": "give the id of a job you may read" }),
-            ),
-            _ => e,
-        })?;
-    let state = attr(&view, JOB, "state").unwrap_or("");
-    if matches!(state, "done" | "failed") {
-        return Ok(json!({}));
-    }
+    // the kernel runs the hook only for an object that carries tpl:Rendering
     Err(error(
-        "tpl.job_open",
-        "the job is still open and cannot be deleted",
-        json!({ "id": id, "state": state, "hint": "wait until the job is done or failed; a job no drone finishes ends with tpl:fail" }),
+        "tpl.rendering_pending",
+        "the document is still waiting for its rendering, or failed, and cannot be frozen",
+        json!({ "id": id, "hint": "freeze it once it is made; tpl:state tells how far it is; tpl:discard deletes one that is not wanted, or, for one someone put a file into, takes off the module's parts so that it can be frozen" }),
+    ))
+}
+
+pub fn guard_marker(params: &Value) -> Result<Value, String> {
+    let ty = params.get("type").and_then(Value::as_str).unwrap_or("");
+    Err(error(
+        "tpl.marker_type",
+        "this type only marks a right and is never attached",
+        json!({ "type": ty, "hint": "grant create on the type in a profile; do not attach it" }),
     ))
 }

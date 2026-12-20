@@ -40,7 +40,8 @@ impl tpl_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
-        // no fallback room: the module asks `create@…` only on rooms
+        // no fallback room: the module asks `create@…` on rooms, and on documents only for the
+        // marker types, which need a host (`@requires`) and so never a room
         self.0.may(id, art, None)
     }
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
@@ -53,12 +54,6 @@ impl tpl_logic::Host for Kernel<'_> {
             .get_or_init(std::time::Instant::now)
             .elapsed()
             .as_millis() as u64
-    }
-    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
-        self.0.upload(handle)
-    }
-    fn put_upload(&self, data: &[u8]) -> Result<String, String> {
-        self.0.put_upload(data)
     }
 }
 
@@ -101,7 +96,10 @@ impl Guest for Tpl {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::start_run(&caller, &Kernel(&system), &params, &now())
             }
-            "jobInput" => tpl_logic::job_input(&caller, &params),
+            "renderInput" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::render_input(&caller, &Kernel(&system), &params)
+            }
             "store" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::store(&caller, &Kernel(&system), &params)
@@ -110,16 +108,33 @@ impl Guest for Tpl {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::fail(&caller, &Kernel(&system), &params)
             }
+            "state" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::state(&caller, &Kernel(&system), &params)
+            }
+            "runState" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::run_state(&caller, &Kernel(&system), &params)
+            }
+            "retry" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::retry(&caller, &Kernel(&system), &params)
+            }
+            "discard" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::discard(&caller, &Kernel(&system), &params)
+            }
             "upgradeStock" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 tpl_logic::upgrade_stock(&caller, &Kernel(&system), &params)
             }
             // a `before` hook runs in the identity of the order that runs it, read-only
-            "guardJobDelete" => tpl_logic::guard_job_delete(&caller, &params),
+            "guardFreeze" => tpl_logic::guard_freeze(&params),
+            "guardMarker" => tpl_logic::guard_marker(&params),
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",
-                serde_json::json!({ "op": other, "hint": "use request, startRun, jobInput, store, fail or upgradeStock" }),
+                serde_json::json!({ "op": other, "hint": "use request, startRun, renderInput, store, fail, state, runState, retry, discard or upgradeStock" }),
             )),
         }?;
         Ok(result.to_string())

@@ -30,3 +30,7 @@ be made for objects of any module, so the module does not know their types in ad
 Activating the module reports rights that reach the root room. The carrier can read more than
 any caller; the safety of this rests on the operations checking the caller first, which their
 tests cover.
+
+Since 0.3: there are no jobs; the carrier links the document to the objects at the request
+(`dms:Document.concerns`) and reads the documents it writes. The decision stands. See
+[0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).

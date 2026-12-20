@@ -1,12 +1,12 @@
-import { ns, hasContent, texts, noGrep, indexed, noFreeze, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
-import { Carrier } from "@i3cm/base";
+import { ns, hasContent, texts, noGrep, noSearch, indexed, noFreeze, movesWithHost, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { Carrier, ModuleConfig } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
 /**
  * A document template. Its content is the template file: a Typst source (`engine` typst, output
  * PDF), a Word or OpenDocument text with tags (`engine` docx or odt, output itself or PDF), or a
  * LaTeX source (`engine` latex, output PDF). All formats are offered alike. Each save is a version;
- * a job records the template's state (`templateHash`) and is made only from that state.
+ * a rendering records the template's state (`templateHash`) and is made only from that state.
  * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
  * - `forType`: offered on objects of this type;
  * - `titlePattern`: title and file name of generated documents, e.g. `Rechnung {number}`
@@ -55,10 +55,37 @@ export class Asset {
 }
 
 /**
- * One document to make: the template, the objects it concerns and the data, read with the
- * rights of the person who asked for it when they asked (text `data`). A drone takes open jobs
- * by lock (`@tpl:openJobs`, `@tpl:openOfficeJobs` or `@tpl:openLatexJobs`, by worker), renders them
- * and stores the result; failures keep the error.
+ * A document still to be made from a template, attached to the `dms:Document` that is created
+ * without content when it is requested: the template, the worker, the template's state and the
+ * data, read with the rights of the person who asked for it when they asked (text
+ * `renderingData`). A drone takes open ones by lock (`@tpl:openRenderings`,
+ * `@tpl:openOfficeRenderings` or `@tpl:openLatexRenderings`, by worker), renders them and stores
+ * the result: the content is set, this part is taken off and `tpl:Generated` attached. A failure
+ * keeps the error (text `renderingError`); a final one (`state` failed) carries a `tasks:Task` for
+ * the role `tpl:steward`. Title, date, room and the objects concerned are those of the document.
+ */
+@ns("tpl") @requires(Document) @movesWithHost
+@texts("renderingData:application/json", "renderingError:text/plain")
+@noGrep("renderingData", "renderingError") @noSearch("renderingData", "renderingError")
+export class Rendering {
+  template!: Ref<Template, "renderings">;
+  /** who asked for it; empty for a request of 0.2 whose account could not be read */
+  requestedBy?: Ref<Carrier, "requestedRenderings", "0..n">;
+  @indexed state!: Enum<"open" | "failed">;
+  /** the worker that renders it, chosen at request: `templates`, `templates-office` or `templates-latex` */
+  @indexed worker!: string;
+  requestedAt!: DateTime;
+  /** the template's state at the request: sha256 over the file, the rendering attributes and the assets (see MODULE.md) */
+  templateHash!: string;
+  /** missing when no data are kept (a limit of the processing was reached at the request) */
+  dataHash?: string;
+  attempts!: Int;
+  @indexed errorId?: string;
+}
+
+/**
+ * A document job of 0.2. Kept until 0.4 so that `upgradeStock` can take the stock apart: no code
+ * creates one any more.
  */
 @ns("tpl")
 @texts("data:application/json", "error:text/plain")
@@ -68,16 +95,13 @@ export class Job {
   subjects!: Ref<AnyObject, "templateJobs">[];
   requestedBy!: Ref<Carrier, "requestedTemplateJobs">;
   @indexed state!: Enum<"open" | "done" | "failed">;
-  /** the worker that renders it, chosen at request: `templates` or `templates-office` */
   @indexed worker!: string;
   requestedAt!: DateTime;
   documentDate!: LocalDate;
-  /** the template's state at the request: sha256 over the file, the rendering attributes and the assets (see MODULE.md) */
   templateHash!: string;
   dataHash!: string;
   attempts!: Int;
   title?: string;
-  /** The room the document goes to: that of the first subject as the requester saw it, else the module room. */
   targetRoom?: string;
   errorId?: string;
   toolVersion?: string;
@@ -86,19 +110,29 @@ export class Job {
 }
 
 /**
- * Marks that a drone works on a job. A drone may create it (and so lock open jobs) but never
- * writes the job itself; `store` and `fail` accept only callers that may create it. It is never
- * attached: its only purpose is the right.
+ * Marks that a drone may work on a rendering. A drone may create it (and so lock documents with
+ * `tpl:Rendering`) but never writes the rendering itself; `renderInput`, `store` and `fail` accept
+ * only callers that may create it. It is never attached: its only purpose is the right.
  */
-@ns("tpl") @requires(Job)
+@ns("tpl") @requires(Rendering)
 export class Attempt {
   note?: string;
 }
 
 /**
- * A batch over a filter: one job per object (serial letters, dunning runs). How far it is shows
- * at its jobs (`jobs`, by state); the run keeps no counters of its own, so that jobs finishing at
- * the same time never race for it.
+ * Marks who may end a failed rendering (`retry`, `discard`): whoever may create it, the role
+ * `tpl:steward`. It is never attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Rendering)
+export class Resolve {
+  note?: string;
+}
+
+/**
+ * A batch over a filter: one document per object (serial letters, dunning runs). The run holds
+ * its documents (`documents`, linked when they are requested); how far it is tells the operation
+ * `runState`. The run keeps no counters besides `total`, so that documents finishing at the same
+ * time never race for it. `jobs` holds the jobs of 0.2 until `upgradeStock` has taken them apart.
  */
 @ns("tpl")
 export class Run {
@@ -109,36 +143,45 @@ export class Run {
   total!: Int;
   /** where the next page starts (`next` of the last call); a page is taken only once */
   cursor?: string;
+  documents!: Ref<Document, "templateRun", "0..n">[];
 }
 
 /**
- * Settings of the module in a tenant, kept by its administrators. `dataOperations` lists the
- * operations (`ns:…Data`) that data rules of templates may call: such an operation runs with
- * the rights of whoever asks for a document, so the tenant decides which ones are fit for that.
+ * The configuration of the module in a tenant, kept by its administrators (one object, in the
+ * room `tpl`). `dataOperations` lists the operations (`ns:…Data`) that data rules of templates
+ * may call: such an operation runs with the rights of whoever asks for a document, so the tenant
+ * decides which ones are fit for that.
  */
+@ns("tpl")
+export class Config extends ModuleConfig {
+  dataOperations?: string[];
+}
+
+/** The settings of 0.2. Kept until 0.4: `upgradeStock` moves them into `tpl:Config`. */
 @ns("tpl")
 export class Settings {
   dataOperations?: string[];
 }
 
 /** Attached to a document made from a template: what made it, so that it can be checked and made again. */
-@ns("tpl") @requires(Document)
+@ns("tpl") @requires(Document) @movesWithHost
 export class Generated {
   template!: Ref<Template, "generated", "0..n">;
-  /** the template's state it was made from (see `Job.templateHash`) */
+  /** the template's state it was made from (see `Rendering.templateHash`) */
   templateHash!: string;
   dataHash!: string;
   engine!: string;
 }
 
 /**
- * Mark of an object that the operation `upgradeStock` passed over because moving it failed (a
- * lock someone held, a refusal the module could not foresee). It lies in the room `tpl`, written
- * by the module's carrier; the module's administrators read it. Every later call of
- * `upgradeStock` passes a marked object over, until a run with `retryFailed` deletes the marks
- * and tries the objects again.
+ * Mark of an object that the operation `upgradeStock` passed over because bringing it over failed
+ * (a lock someone held, a refusal the module could not foresee). It lies in the room `tpl`,
+ * written by the module's carrier, and carries a `tasks:Task` for the role `tpl:admin`; the
+ * module's administrators read it. Every later call of `upgradeStock` passes a marked object
+ * over, until a run with `retryFailed` deletes the marks with their tasks and tries the objects
+ * again.
  * - `objectId`: the id of the object (a job or a run);
- * - `step`: the step in which moving it failed (`jobs` or `runs`);
+ * - `step`: the step in which it failed (`jobs` or `runs`);
  * - `cause`: the kernel's `error_id` of the failure, if known.
  * When it was marked is the object's own creation time.
  */

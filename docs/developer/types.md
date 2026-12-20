@@ -1,9 +1,10 @@
 # Types of the module `tpl`
 
 The types are declared in TypeScript (`i3cm/types/templates.ts`) and compiled into the kernel's
-catalog by `typecat`. All are in the namespace `tpl`. Templates, assets and settings live in
-the room `tpl` (active templates also in `tpl/active`); jobs and runs in the requester's room
-below `tpl/requests`. Display names are in `i3cm/i18n/en.ftl` and `de.ftl`. The full attribute
+catalog by `typecat`. All are in the namespace `tpl`. Templates, assets, the configuration and the
+marks of `upgradeStock` live in the room `tpl` (active templates also in `tpl/active`); runs in
+the requester's room below `tpl/requests`; documents where they go, in the room of the first
+object they concern. Display names are in `i3cm/i18n/en.ftl` and `de.ftl`. The full attribute
 tables with every rule are in [MODULE.md, Types](../../MODULE.md#types); this page is the
 overview a developer needs.
 
@@ -11,23 +12,25 @@ overview a developer needs.
 |---|---|---|
 | `tpl:Template` | the template file | a document template |
 | `tpl:Asset` | the file | a file a template uses; part of its template |
-| `tpl:Job` | — | one document to make |
-| `tpl:Attempt` | — | exists only for a right of the drone; never attached |
-| `tpl:Run` | — | a batch: one job per object of a query |
-| `tpl:Settings` | — | the tenant's settings of the module |
+| `tpl:Rendering` | — | attached to a `dms:Document` still to be made from a template, or failed |
 | `tpl:Generated` | — | attached to a `dms:Document` made from a template |
-| `tpl:UpgradeFailure` | — | a mark of `upgradeStock` for a job or run it could not move |
+| `tpl:Attempt` | — | exists only for a right of the drone; never attached |
+| `tpl:Resolve` | — | exists only for a right of the role `tpl:steward`; never attached |
+| `tpl:Run` | — | a batch: one document per object of a query |
+| `tpl:Config` | — | the tenant's configuration of the module |
+| `tpl:UpgradeFailure` | — | a mark of `upgradeStock` for an object it could not bring over |
+| `tpl:Job`, `tpl:Settings` | — | the stock of 0.2; no code creates them, `upgradeStock` takes them apart; removed with 0.4 |
 
 ```mermaid
 erDiagram
   Template ||--o{ Asset : "assets / template (partOf)"
-  Template ||--o{ Job : "jobs / template"
   Template ||--o{ Run : "runs / template"
-  Run |o--o{ Job : "jobs / run"
-  Job }o--o{ AnyObject : "subjects / templateJobs"
-  Job |o--o| Document : "result / templateJob"
-  Document ||--o| Generated : "carries"
+  Document ||--o| Rendering : "carries while waiting or failed"
+  Document ||--o| Generated : "carries once made"
+  Rendering }o--|| Template : "template / renderings"
   Generated }o--o| Template : "template / generated"
+  Run |o--o{ Document : "documents / templateRun"
+  Document }o--o{ AnyObject : "concerns (dms)"
 ```
 
 ## `tpl:Template`
@@ -41,7 +44,7 @@ The content is the template file: Typst source, a DOCX or ODT file with tags, or
 | `engine` | `typst`, `docx`, `odt`, `latex` | default `typst` |
 | `output` | `pdf`, `docx`, `odt` | default `pdf` |
 | `pdfRoute` | `office`, `worker`; optional | DOCX/ODT to PDF only; default `office` (LibreOffice) |
-| `pdfStandard` | string, optional | must be writable on the job's route; compared exactly, in lower case |
+| `pdfStandard` | string, optional | must be writable on the worker's route; compared exactly, in lower case |
 | `eInvoice` | `factur-x-en16931`, `factur-x-basic`; optional | only `typst` → `pdf`; the PDF is PDF/A-3b |
 | `locale` | string, optional | default `de-DE` |
 | `dataRule` | JSON string, optional | how the data are read; see [interfaces.md](interfaces.md#the-data-model) |
@@ -72,85 +75,155 @@ A file the template uses, under the name the template uses (`logo.png`, `fonts/B
 template. A template may have at most 100 assets; names must be set, unique among its assets and
 not `template`.
 
-## `tpl:Job`
+## `tpl:Rendering`
 
-One document to make. Only the module's carrier writes jobs, inside the module's operations.
+A part type on a `dms:Document` (`@requires(Document)`): a document still to be made from a
+template, or one whose making failed. `request` and `startRun` create the document without
+content and with this part in one `create`; `store` takes it off when it sets the content. Only
+the module's carrier writes it. It moves with its document (`@movesWithHost`): filing or a
+placement rule of another module needs no right on it
+([0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
 
 | Attribute | Notes |
 |---|---|
-| `state` | `open`, `done`, `failed`; indexed |
+| `state` | `open`, `failed`; indexed. There is no `done`: a made document carries `tpl:Generated` instead |
 | `worker` | `templates`, `templates-office`, `templates-latex`; chosen at the request; indexed |
-| `requestedAt`, `documentDate` | the document date is the parameter `documentDate` or the UTC day of the request |
+| `requestedAt` | when it was requested |
 | `templateHash` | the template's state at the request ([0010](../decisions/0010-template-hash.md)) |
-| `dataHash` | `sha256:` and the hex SHA-256 of the data text |
+| `dataHash` | `sha256:` and the hex SHA-256 of the data text; missing when no data are kept (a limit was reached at the request) |
 | `attempts` | failures reported through `fail` |
-| `title`, `targetRoom`, `errorId`, `toolVersion` | optional |
+| `errorId` | optional, indexed; the last error |
 
-Texts, addressed as `tpl:data` and `tpl:error`: `data` (`application/json`, marked `noGrep`;
-cleared when the job ends) and `error` (`text/plain`, the last error).
+Texts, addressed as `tpl:renderingData` and `tpl:renderingError`: `renderingData`
+(`application/json`, the data read at the request) and `renderingError` (`text/plain`,
+`<errorId>: <description>`, the hint on a second line). Both are excluded from `grep` and from the
+full-text search: the data can hold personal data, the error fragments of them. The names are not
+`data` and `error` because the kernel resolves a text type by its name, and `tpl:Job`, kept until
+0.4, declares `tpl:data` and `tpl:error`.
 
-References: `template`, `subjects` (any objects; other end `templateJobs`), `requestedBy` (a
-carrier), `result` (a `dms:Document`), `run`.
+References: `template` (other end `renderings`) and `requestedBy` (a carrier; optional, empty for
+a request of 0.2 whose account could not be read).
 
-## `tpl:Attempt`
+Not on the part, because the document has it: the title (`dms:Document.title`), the date
+(`documentDate`), the target room (the room the document lies in) and the objects concerned
+(`dms:Document.concerns`). The lock is the kernel's; there is no attribute for it.
 
-A type that exists only for a right. It requires `tpl:Job`, has one optional attribute `note` and
-is never attached. The profile `tpl:renderer` may create it, which lets the drone lock open jobs
-without the right to write them, and marks the drone: `store` and `fail` accept only a caller who
-may create `tpl:Attempt` on the job. A drone must never really attach one: the job could then no
-longer be locked, and the module cannot detach it.
+## `tpl:Attempt` and `tpl:Resolve`
+
+Two types that exist only for a right. Both require `tpl:Rendering`, have one optional attribute
+`note` and are never attached. The operations ask the kernel whether the caller may create the
+type on the document:
+
+- `tpl:Attempt`: the profile `tpl:renderer` may create it. That lets the drone lock documents
+  that carry `tpl:Rendering` without the right to write them, and marks the drone: `renderInput`,
+  `store` and `fail` accept only such a caller.
+- `tpl:Resolve`: the profile `tpl:steward` may create it. `retry` and `discard` accept such a
+  caller.
+
+Because both require `tpl:Rendering`, the answer is "no" as soon as the part is taken off. The hook
+`guardMarker` (`before` on `create`, which the kernel also runs on attach) refuses to create or
+attach either type, for everyone (`tpl.marker_type`); `may` does not ask hooks, so the right
+stays. A marker type attached all the same, by a path that runs no hooks, is taken off by every
+order of the module that takes `tpl:Rendering` off, and by `retry` and `request` with `document`
+([0025](../decisions/0025-marker-types-for-locking-and-resolving.md)).
 
 ## `tpl:Run`
 
-A batch: one job per object of a filter, for serial letters and dunning runs. Attributes
-`filter` (the condition), `requestedAt`, `total` (jobs opened) and `cursor` (where the next page
-starts, `!complete` after the last page). A run has no state of its own; its progress is the state
-of its jobs, and `store` and `fail` never write to it.
+A batch: one document per object of a filter, for serial letters and dunning runs. Attributes
+`filter` (the condition), `requestedAt`, `total` (documents created) and `cursor` (where the next
+page starts, `!complete` after the last page). References `template`, `requestedBy` and
+`documents` (to `dms:Document`, other end `templateRun`), linked by `startRun` in the order that
+creates the documents. The run keeps no counters besides `total`, and `store` and `fail` never
+write to it. Its owner does not read the renderings of documents in other rooms, so the progress
+comes from the operation `runState`
+([0027](../decisions/0027-a-run-holds-its-documents.md)).
 
-## `tpl:Settings`
+## `tpl:Config`
 
-Kept by the profile `tpl:admin`. One attribute: `dataOperations`, a list of operation names
-(`ns:…Data`) that data rules may call. The module reads at most 10 settings objects, without a
-condition, and joins their lists.
+The configuration of the module in a tenant: one object in the room `tpl`, kept by the profile
+`tpl:admin`. It extends `base:ModuleConfig`, so the kernel knows it as the module's configuration
+type. One attribute: `dataOperations`, a list of operation names (`ns:…Data`) that data rules may
+call. Without the object no data operation is allowed
+([0026](../decisions/0026-configuration-type-replaces-settings.md)).
 
 ## `tpl:Generated`
 
-Attached to the `dms:Document` that `store` files. It records what made the document:
-`templateHash`, `dataHash`, `engine` (the template's engine with the tool version, for example
-`typst (templates@0.1.0)`), and the reference `template`.
+Attached to the document by `store`. It records what made the document: `templateHash`,
+`dataHash`, `engine` (the template's engine with the tool version, for example
+`typst (templates@0.1.0)`), and the reference `template`. It moves with its document
+(`@movesWithHost`).
 
 ## `tpl:UpgradeFailure`
 
-Written by `upgradeStock` in the room `tpl` for a job or run whose move failed, only after a real
-failed attempt: `objectId` (indexed), `step` (`jobs` or `runs`) and `cause` (the kernel's error
-id). Read by `tpl:admin`; deleted by a run with `retryFailed`. It cannot be frozen.
+Written by `upgradeStock` in the room `tpl` for an object it could not bring over, only after a
+real failed attempt: `objectId` (indexed), `step` and `cause` (the kernel's error id). The same
+object carries a `tasks:Task` for the role `tpl:admin`. Read by `tpl:admin`; deleted, with its
+task, by a run with `retryFailed`. It cannot be frozen.
+
+## `tpl:Job` and `tpl:Settings`
+
+The types of 0.2, declared until 0.4 so that `upgradeStock` can read the stock and take it
+apart. `tpl:Job` was one document to make, with the texts `tpl:data` and `tpl:error`;
+`tpl:Settings` held `dataOperations`. Until `upgradeStock` has run, `request` reads the allowed
+data operations from `tpl:Config` and from remaining `tpl:Settings` objects.
+
+## Tasks
+
+The module attaches `tasks:Task` (module `tasks`) in two places and nowhere else
+([0024](../decisions/0024-tasks-only-for-final-failures.md)):
+
+| Where | `subject` | `role` | Ends by |
+|---|---|---|---|
+| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off, or set `done` where other tasks link to it), `discard` (document deleted, or task taken off) |
+| a mark of `upgradeStock` | `upgradeStock: <step> – <cause>` | `tpl:admin` | `upgradeStock` with `retryFailed` (mark deleted) |
+
+The subject never holds the document's title or the worker's description: whoever reads tasks
+reads the subject, also on documents they may not read. A failure that may still be retried is no
+task. A task someone else attached to the document stays untouched, and the module then attaches
+none of its own.
 
 ## Profiles
 
 | Profile | For | Rights in short |
 |---|---|---|
 | `tpl:user` | people who use templates | read active templates and their assets (room `tpl/active`) |
-| `tpl:requester` | assigned only by the module, at the holder's request room | read own jobs and runs; delete own jobs (finished ones only, through the hook `guardJobDelete`) |
+| `tpl:requester` | assigned only by the module, at the holder's request room | read own runs (and jobs of 0.2 until they are brought over) |
 | `tpl:author` | people who write templates | everything of `user`; read, write, create, delete templates and assets in every status |
-| `tpl:admin` | people who keep the settings | read, write, create, delete `tpl:Settings`; read `tpl:UpgradeFailure`; call `upgradeStock` |
-| `tpl:renderer` | drones | read jobs, templates, assets; create `tpl:Attempt` |
-| `tpl:keeper` | only the carrier `tpl:system` | write jobs and runs; create and write `dms:Document` and `tpl:Generated` in every room; read every type; place active templates; create request rooms and assign `requester`; move old jobs; write and delete `tpl:UpgradeFailure` |
+| `tpl:admin` | people who keep the configuration | read, write, create, delete `tpl:Config`; read `tpl:Settings`, `tpl:UpgradeFailure` and the tasks on the marks, in the room `tpl`; call `upgradeStock` |
+| `tpl:steward` | people responsible for the making of documents | read `tpl:Rendering` and `tasks:Task` and create `tpl:Resolve`, without a fixed room: where the profile is assigned; read templates and assets in `tpl` |
+| `tpl:renderer` | drones | read `tpl:Rendering` in every room, templates and assets; create `tpl:Attempt` |
+| `tpl:keeper` | only the carrier `tpl:system` | read every type; create, write and delete documents, `tpl:Rendering`, `tpl:Generated`, tasks; runs; request rooms and `requester`; the configuration; the stock of earlier versions |
 
-Since 0.2.0 no right carries a condition; rights come from rooms
+`tpl:steward` is assigned per room: at each room where documents are made, so that its holder
+sees and ends only the failed documents of those rooms. An assignment at a room makes every right
+of the profile act at that room, so the row for templates does not reach the room `tpl` that way;
+to read the templates the profile is assigned once more at the root with the profile's own rooms
+(`profileRooms`), where the rows without a room act nowhere. See
+[MODULE.md, Assigning `tpl:steward`](../../MODULE.md#assigning-tplsteward).
+
+People without `tpl:steward` do not read `tpl:Rendering`, also not on their own documents: a
+right in every room would show the data of every waiting document. They ask `state` and
+`runState`.
+
+No right carries a condition; rights come from rooms
 ([0021](../decisions/0021-rights-through-rooms-without-conditions.md)). The rows and the request rooms are in
 [MODULE.md, Rooms and rights](../../MODULE.md#rooms-and-rights).
 
 ## Filters and aspects
 
-| Filter | Condition |
-|---|---|
-| `@tpl:openJobs` | `state = 'open' and worker = 'templates'` |
-| `@tpl:openOfficeJobs` | `state = 'open' and worker = 'templates-office'` |
-| `@tpl:openLatexJobs` | `state = 'open' and worker = 'templates-latex'` |
-| `@tpl:failedJobs` | `state = 'failed'` |
-| `@tpl:activeTemplates` | `status = 'active'` |
+| Filter | Type | Condition |
+|---|---|---|
+| `@tpl:openRenderings` | `tpl:Rendering` | `state = 'open' and worker = 'templates' and _frozen = false` |
+| `@tpl:openOfficeRenderings` | `tpl:Rendering` | `state = 'open' and worker = 'templates-office' and _frozen = false` |
+| `@tpl:openLatexRenderings` | `tpl:Rendering` | `state = 'open' and worker = 'templates-latex' and _frozen = false` |
+| `@tpl:failedRenderings` | `tpl:Rendering` | `state = 'failed'` |
+| `@tpl:activeTemplates` | `tpl:Template` | `status = 'active'` |
 
-A job is in exactly one of the three work filters. The aspects `templates`, `runs` and `jobs`
-present templates (by kind and status, with file, `sample.json`, `description.md` and an assets
-folder), runs (with counts of done, failed and open jobs) and jobs (by state, with `data.json`
-and `error.txt`).
+An open document is in exactly one of the three work filters; a frozen one in none.
+`@tpl:failedRenderings` lists failed documents; a steward sees only those of its rooms. The
+aspects `templates`, `runs` and `renderings` present templates (by kind and status, with file,
+`sample.json`, `description.md`, an assets folder and a tab `renderings`), runs (with `filter`,
+`requestedAt`, `total`, the template's name and a tab `documents`; no counters, see `runState`)
+and documents waiting or failed (by state, then error, with `data.json` and `error.txt`).
+
+Pages, display types for tasks and a work view for failed documents are not part of this version.

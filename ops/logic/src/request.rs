@@ -1,30 +1,43 @@
-//! `request {template, object?, objects?, title?} -> {job, title, dataHash}`
-//! `startRun {template, type, filter? | where?, after?, limit?, run?} -> {run, jobs, skipped, next}`
+//! `request {template, object?, objects?, title?, documentDate?, document?} -> {document, title,
+//! dataHash, state}`
+//! `startRun {template, type, filter? | where?, after?, limit?, run?, documentDate?} -> {run,
+//! documents, failed, skipped, next}`
 //!
-//! Both read the data with the caller's rights, as the template's data rule says, and open jobs
-//! for the drone. Checked first, in the caller's identity:
+//! Both read the data with the caller's rights, as the template's data rule says, and create the
+//! documents at once, without content, each with the part type `tpl:Rendering` that holds the
+//! data for the drone. Checked first, in the caller's identity:
 //!
-//! * the template can be read and is active (a draft only for those who may write it) and has
-//!   content;
-//! * every object can be read;
-//! * the caller may create a document where the result will go (the room of the first object):
-//!   the document holds data read with the caller's rights and becomes visible to whoever reads
-//!   that room, so only someone who could file it there may ask for it.
+//! * the template can be read and is active (a draft only for those who may write it), has
+//!   content and can be rendered;
+//! * every object can be read and is of the template's type;
+//! * the caller may create a document where it will go (the room of the first object): the
+//!   document holds data read with the caller's rights and becomes visible to whoever reads that
+//!   room, so only someone who could file it there may ask for it.
 //!
-//! The job is written by the module's carrier: it holds the data as text `data`, its hash, the
-//! template's state (hash), the date of the document and the target room. Jobs and runs lie in
-//! the caller's request room under `tpl/requests` (see `rooms`); the room work comes last,
-//! after every check and every read.
+//! Limits of the processing do not refuse the request: data over 4 MiB or a followed reference
+//! end with more than 100 objects give a document in the failed state, with the error and a task
+//! for the role `tpl:steward`, but without data. Refused are only rights, target and form.
+//!
+//! `request` with `document` asks again for a failed document: the caller must be able to create
+//! documents in its room and write the document; the data are read anew.
+//!
+//! Every write is one order of the module's carrier, after every check and every read. A run lies
+//! in the caller's request room under `tpl/requests` (see `rooms`) and holds its documents.
 
 use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
-use crate::rooms::{in_room, prepare, reserved};
-use crate::view::{attr, has_content, part, refs, rooms, version};
+use crate::parts::{
+    detach_markers, end_text, error_text, failure_subject, failure_task, release_task,
+    steward_task, task_values, unlink_all,
+};
+use crate::rooms::{prepare, reserved};
+use crate::view::{attr, frozen, has_content, part, refs, rooms, version};
 use crate::{
-    DOCUMENT, Host, JOB, LINK_JOB_REQUESTER, LINK_JOB_RUN, LINK_JOB_SUBJECTS, LINK_JOB_TEMPLATE,
-    LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, RUN, TEMPLATE, TEXT_DATA, bad_param,
-    created, error, id_list, module_room, opt_str, required,
+    CONFIG, DOCUMENT, Host, LINK_CONCERNS, LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE,
+    LINK_RUN_DOCUMENTS, LINK_RUN_REQUESTER, LINK_RUN_TEMPLATE, MAX_OBJECTS, MAX_TITLE, RENDERING,
+    ROLE_STEWARD, RUN, SETTINGS, TASK, TEMPLATE, TEXT_DATA, TEXT_ERROR, bad_param, created, error,
+    error_id, id_list, module_room, opt_str, required,
 };
 
 /// The cursor of a run whose last page was taken.
@@ -38,12 +51,23 @@ pub(crate) struct TemplateInfo {
     pub rule: Rule,
     pub hash: String,
     pub title_pattern: String,
+    pub name: String,
 }
 
-/// The data operations the tenant allows in data rules (`dataOperations` of `tpl:Settings`).
-fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
+/// The data operations the tenant allows in data rules: `dataOperations` of `tpl:Config` and,
+/// until `upgradeStock` has moved them there, of the `tpl:Settings` of earlier versions.
+pub(crate) fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    for type_ in [CONFIG, SETTINGS] {
+        out.extend(data_operations(system, type_)?);
+    }
+    Ok(out)
+}
+
+/// `dataOperations` of every object of a type (a few at most).
+pub(crate) fn data_operations(system: &dyn Host, type_: &str) -> Result<Vec<String>, String> {
     let page = system.query(
-        crate::SETTINGS,
+        type_,
         // list attributes cannot be filtered on; settings objects are few, so read them all (an
         // empty condition matches every object; without `where` the kernel compares attributes)
         &json!({ "where": "", "limit": 10 }),
@@ -59,7 +83,7 @@ fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
             continue;
         };
         let view = system.get(id)?;
-        if let Some(list) = part(&view, crate::SETTINGS)
+        if let Some(list) = part(&view, type_)
             .and_then(|p| p.get("dataOperations"))
             .and_then(Value::as_array)
         {
@@ -112,7 +136,7 @@ pub(crate) fn usable_template(
             json!({ "op": op, "hint": "an administrator adds it to dataOperations of the tpl settings" }),
         ));
     }
-    let name = attr(&view, TEMPLATE, "name").unwrap_or("Document");
+    let name = attr(&view, TEMPLATE, "name").unwrap_or("").trim();
     // Asset names must be usable by the worker: unique and not `template`. Checked here so that
     // a drone never takes a job it cannot run.
     if crate::view::truncated(&view, "assets") {
@@ -214,6 +238,7 @@ pub(crate) fn usable_template(
         title_pattern: attr(&view, TEMPLATE, "titlePattern")
             .unwrap_or(name)
             .to_string(),
+        name: name.to_string(),
     })
 }
 
@@ -309,53 +334,9 @@ fn no_target() -> String {
 fn unreadable(id: &str) -> String {
     error(
         "tpl.not_found",
-        "an object of the job cannot be read",
+        "an object of the request cannot be read",
         json!({ "object": id, "hint": "name only objects you may read" }),
     )
-}
-
-/// The operations that open one job (local name `local`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn job_ops(
-    local: &str,
-    template: &TemplateInfo,
-    ids: &[String],
-    data: &Value,
-    me: &str,
-    now: &str,
-    date: &str,
-    target: &str,
-    run: Option<&str>,
-) -> Result<Vec<Value>, String> {
-    let (text, hash) = data::serialize(data)?;
-    let title = data::title(&template.title_pattern, data);
-    let mut values = json!({
-        "state": "open",
-        "worker": template.worker,
-        "requestedAt": now,
-        "documentDate": date,
-        "templateHash": template.hash,
-        "dataHash": hash,
-        "attempts": 0,
-        "targetRoom": target,
-    });
-    if !title.is_empty() {
-        values["title"] = json!(title);
-    }
-    let mut ops = vec![
-        // the room is set by the caller of this function: the request room
-        json!({ "op": "create", "ref": local, "types": { JOB: values } }),
-        json!({ "op": "link", "reference": LINK_JOB_TEMPLATE, "from": local, "to": template.id }),
-        json!({ "op": "link", "reference": LINK_JOB_REQUESTER, "from": local, "to": me }),
-        json!({ "op": "text", "id": local, "textType": TEXT_DATA, "content": text }),
-    ];
-    for id in ids {
-        ops.push(json!({ "op": "link", "reference": LINK_JOB_SUBJECTS, "from": local, "to": id }));
-    }
-    if let Some(run) = run {
-        ops.push(json!({ "op": "link", "reference": LINK_JOB_RUN, "from": local, "to": run }));
-    }
-    Ok(ops)
 }
 
 /// The date of the document: the parameter `documentDate` (YYYY-MM-DD), else the UTC day of `now`.
@@ -371,19 +352,173 @@ fn document_date(params: &Value, now: &str) -> Result<String, String> {
     }
 }
 
-pub fn request(
-    caller: &dyn Host,
-    system: &dyn Host,
-    params: &Value,
+/// What the data of one document came to: data for the drone, or a failure at a limit of the
+/// processing.
+pub(crate) enum Prepared {
+    Open {
+        text: String,
+        hash: String,
+        title: String,
+    },
+    Failed {
+        error_id: String,
+        error: String,
+        title: String,
+    },
+}
+
+impl Prepared {
+    pub fn title(&self) -> &str {
+        match self {
+            Prepared::Open { title, .. } | Prepared::Failed { title, .. } => title,
+        }
+    }
+    pub fn state(&self) -> &'static str {
+        match self {
+            Prepared::Open { .. } => "open",
+            Prepared::Failed { .. } => "failed",
+        }
+    }
+    pub fn data_hash(&self) -> Value {
+        match self {
+            Prepared::Open { hash, .. } => json!(hash),
+            Prepared::Failed { .. } => Value::Null,
+        }
+    }
+    pub fn error_id(&self) -> Option<&str> {
+        match self {
+            Prepared::Failed { error_id, .. } => Some(error_id),
+            Prepared::Open { .. } => None,
+        }
+    }
+}
+
+/// The errors of a limit of the processing: they become the failed state, never a refusal.
+fn at_limit(e: &str) -> bool {
+    matches!(
+        error_id(e).as_deref(),
+        Some("tpl.data_too_large" | "tpl.too_many_objects")
+    )
+}
+
+/// The title of a document: the parameter `title`, the template's title pattern filled from the
+/// data, the template's name, `Document`; blank counts as missing. At most 200 characters.
+pub(crate) fn fallback_title(candidates: &[Option<&str>]) -> String {
+    let t = candidates
+        .iter()
+        .flatten()
+        .map(|t| t.trim())
+        .find(|t| !t.is_empty())
+        .unwrap_or("Document");
+    t.chars().take(MAX_TITLE).collect()
+}
+
+/// The data read for one document, or the failure at a limit; any other error passes.
+pub(crate) fn prepare_data(
+    template: &TemplateInfo,
+    read: Result<Value, String>,
+    title: Option<&str>,
+) -> Result<Prepared, String> {
+    let failed = |e: String| {
+        let v: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+        let id = v["error_id"].as_str().unwrap_or("tpl.data_too_large");
+        let hint = v
+            .get("hint")
+            .or_else(|| v.pointer("/params/hint"))
+            .and_then(Value::as_str);
+        Prepared::Failed {
+            error_id: id.to_string(),
+            error: error_text(id, v["description"].as_str().unwrap_or(""), hint),
+            title: fallback_title(&[title, Some(&template.name)]),
+        }
+    };
+    let data = match read {
+        Ok(d) => d,
+        Err(e) if at_limit(&e) => return Ok(failed(e)),
+        Err(e) => return Err(e),
+    };
+    match data::serialize(&data) {
+        Ok((text, hash)) => {
+            let pattern = data::title(&template.title_pattern, &data);
+            Ok(Prepared::Open {
+                text,
+                hash,
+                title: fallback_title(&[title, Some(&pattern), Some(&template.name)]),
+            })
+        }
+        Err(e) if at_limit(&e) => Ok(failed(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The attributes of `tpl:Rendering` for a new request.
+fn rendering_values(template: &TemplateInfo, prepared: &Prepared, now: &str) -> Value {
+    let mut v = json!({
+        "state": prepared.state(),
+        "worker": template.worker,
+        "requestedAt": now,
+        "templateHash": template.hash,
+        "attempts": 0,
+    });
+    match prepared {
+        Prepared::Open { hash, .. } => v["dataHash"] = json!(hash),
+        Prepared::Failed { error_id, .. } => v["errorId"] = json!(error_id),
+    }
+    v
+}
+
+/// The operations that create one document without content, with `tpl:Rendering` (and, in the
+/// failed state, the task of the role `tpl:steward`), under the local name `local`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn document_ops(
+    local: &str,
+    room: &str,
+    template: &TemplateInfo,
+    ids: &[String],
+    prepared: &Prepared,
+    me: &str,
     now: &str,
-) -> Result<Value, String> {
-    let template = usable_template(
-        caller,
-        system,
-        required(params, "template", "give the id of the template")?,
+    date: &str,
+) -> Vec<Value> {
+    let mut types = json!({
+        DOCUMENT: { "title": prepared.title(), "documentDate": date },
+        RENDERING: rendering_values(template, prepared, now),
+    });
+    if let Some(id) = prepared.error_id() {
+        types[TASK] = task_values(&failure_subject(&template.name, id), ROLE_STEWARD);
+    }
+    let mut ops = vec![
+        json!({ "op": "create", "ref": local, "room": room, "types": types }),
+        json!({ "op": "link", "reference": LINK_RENDERING_TEMPLATE, "from": local, "to": template.id }),
+        json!({ "op": "link", "reference": LINK_RENDERING_REQUESTER, "from": local, "to": me }),
+    ];
+    for id in ids {
+        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": local, "to": id }));
+    }
+    ops.push(match prepared {
+        Prepared::Open { text, .. } => {
+            json!({ "op": "text", "id": local, "textType": TEXT_DATA, "content": text })
+        }
+        Prepared::Failed { error, .. } => {
+            json!({ "op": "text", "id": local, "textType": TEXT_ERROR, "content": error })
+        }
+    });
+    ops
+}
+
+/// The objects of a request: `objects` and `object` (first), at most 50, each readable and of the
+/// template's type.
+fn objects(
+    caller: &dyn Host,
+    template: &TemplateInfo,
+    params: &Value,
+) -> Result<Vec<String>, String> {
+    let mut ids = id_list(
+        params,
+        "objects",
+        MAX_OBJECTS,
+        "use startRun for one document per object",
     )?;
-    let date = document_date(params, now)?;
-    let mut ids = id_list(params, "objects", MAX_OBJECTS)?;
     if let Some(one) = opt_str(params, "object")?
         && !ids.iter().any(|i| i == one)
     {
@@ -398,34 +533,192 @@ pub fn request(
     }
     for id in &ids {
         let view = caller.get(id).map_err(|_| unreadable(id))?;
-        check_type(&template, &view, id)?;
+        check_type(template, &view, id)?;
     }
+    Ok(ids)
+}
+
+fn answer(document: &str, prepared: &Prepared) -> Value {
+    json!({ "document": document, "title": prepared.title(), "dataHash": prepared.data_hash(), "state": prepared.state() })
+}
+
+pub fn request(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+    now: &str,
+) -> Result<Value, String> {
+    if let Some(document) = opt_str(params, "document")? {
+        return request_again(caller, system, params, now, document);
+    }
+    let template = usable_template(
+        caller,
+        system,
+        required(params, "template", "give the id of the template")?,
+    )?;
+    let date = document_date(params, now)?;
+    let ids = objects(caller, &template, params)?;
     let target = target_room(caller, system, &ids)?;
-    let data = data::read(caller, &template.rule, &ids)?;
-    let mut ops = job_ops(
-        "job",
+    let prepared = prepare_data(
+        &template,
+        data::read(caller, &template.rule, &ids),
+        opt_str(params, "title")?,
+    )?;
+    let ops = document_ops(
+        "doc",
+        &target,
         &template,
         &ids,
-        &data,
+        &prepared,
         &caller.me(),
         now,
         &date,
-        &target,
-        None,
-    )?;
-    if let Some(t) = opt_str(params, "title")?
-        && let Some(values) = ops[0].pointer_mut(&format!("/types/{JOB}"))
-    {
-        values["title"] = json!(t.chars().take(200).collect::<String>());
+    );
+    let result = system.order(&Value::Array(ops))?;
+    Ok(answer(&created(&result, "doc")?, &prepared))
+}
+
+fn not_a_rendering(id: &str) -> String {
+    error(
+        "tpl.not_found",
+        "no such document waiting for a rendering",
+        json!({ "document": id, "hint": "give the id of a failed document made from a template that you may read" }),
+    )
+}
+
+/// `request` with `document`: the same failed document is asked for again, with data read anew.
+fn request_again(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+    now: &str,
+    id: &str,
+) -> Result<Value, String> {
+    caller.get(id).map_err(|_| not_a_rendering(id))?;
+    let view = system.get(id).map_err(|_| not_a_rendering(id))?;
+    if part(&view, RENDERING).is_none() {
+        return Err(not_a_rendering(id));
     }
-    let values = ops[0]["types"][JOB].clone();
-    // last: the request room, and `requester` there in the same order as the job
-    let (room, mut all) = prepare(caller, system)?;
-    in_room(&mut ops, &room);
-    all.extend(ops);
-    let result = system.order(&Value::Array(all)).map_err(reserved)?;
-    let job = created(&result, "job")?;
-    Ok(json!({ "job": job, "title": values.get("title"), "dataHash": values["dataHash"] }))
+    // The call rewrites title, date, objects and data of an existing document: the caller must be
+    // able to file documents where it lies and to write this one.
+    let mut may_file = false;
+    for r in rooms(&view) {
+        if caller
+            .may(&r, &format!("create@{DOCUMENT}"))
+            .unwrap_or(false)
+        {
+            may_file = true;
+            break;
+        }
+    }
+    if !may_file
+        || !caller
+            .may(id, &format!("write@{DOCUMENT}"))
+            .unwrap_or(false)
+    {
+        return Err(error(
+            "tpl.no_target_rights",
+            "you may not write this document or file documents where it lies",
+            json!({ "document": id, "hint": "ask for the right to write documents in its room" }),
+        ));
+    }
+    if attr(&view, RENDERING, "state") != Some("failed") {
+        return Err(error(
+            "tpl.rendering_open",
+            "the document is still waiting for its rendering",
+            json!({ "document": id, "hint": "wait until it is made or has failed; tpl:discard ends one that hangs" }),
+        ));
+    }
+    if has_content(&view) {
+        return Err(content_present(id));
+    }
+    if frozen(&view) {
+        return Err(document_frozen(id));
+    }
+    let current = refs(&view, "template").into_iter().next();
+    let template_id = match (opt_str(params, "template")?, &current) {
+        (Some(t), _) => t.to_string(),
+        (None, Some(t)) => t.clone(),
+        (None, None) => {
+            return Err(bad_param(
+                "template",
+                "the document names no template",
+                "give the id of the template",
+            ));
+        }
+    };
+    let template = usable_template(caller, system, &template_id)?;
+    let date = document_date(params, now)?;
+    let ids = objects(caller, &template, params)?;
+    let prepared = prepare_data(
+        &template,
+        data::read(caller, &template.rule, &ids),
+        opt_str(params, "title")?,
+    )?;
+    let me = caller.me();
+    let mut values = rendering_values(&template, &prepared, now);
+    if values.get("dataHash").is_none() {
+        values["dataHash"] = Value::Null;
+    }
+    if values.get("errorId").is_none() {
+        values["errorId"] = Value::Null;
+    }
+    let mut ops = vec![
+        json!({ "op": "update", "id": id, "types": {
+            RENDERING: values,
+            DOCUMENT: { "title": prepared.title(), "documentDate": date } } }),
+        unlink_all(id, LINK_RENDERING_REQUESTER),
+        json!({ "op": "link", "reference": LINK_RENDERING_REQUESTER, "from": id, "to": me }),
+    ];
+    if current.as_deref() != Some(template.id.as_str()) {
+        ops.push(unlink_all(id, LINK_RENDERING_TEMPLATE));
+        ops.push(
+            json!({ "op": "link", "reference": LINK_RENDERING_TEMPLATE, "from": id, "to": template.id }),
+        );
+    }
+    ops.push(unlink_all(id, LINK_CONCERNS));
+    for o in &ids {
+        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": id, "to": o }));
+    }
+    match &prepared {
+        Prepared::Open { text, .. } => {
+            ops.push(json!({ "op": "text", "id": id, "textType": TEXT_DATA, "content": text }));
+            ops.extend(end_text(&view, id, TEXT_ERROR));
+        }
+        Prepared::Failed { error, .. } => {
+            ops.extend(end_text(&view, id, TEXT_DATA));
+            ops.push(json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": error }));
+        }
+    }
+    ops.extend(detach_markers(&view, id));
+    match &prepared {
+        Prepared::Open { .. } if steward_task(&view) => ops.extend(release_task(&view, id)),
+        Prepared::Open { .. } => {}
+        // failed again at a limit: the task says the new template and error
+        Prepared::Failed { error_id, .. } => ops.extend(failure_task(
+            &view,
+            id,
+            &failure_subject(&template.name, error_id),
+        )),
+    }
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+    Ok(answer(id, &prepared))
+}
+
+pub(crate) fn content_present(id: &str) -> String {
+    error(
+        "tpl.content_present",
+        "the document has a content already",
+        json!({ "document": id, "hint": "the module never overwrites a content; discard the document or keep the file it holds" }),
+    )
+}
+
+pub(crate) fn document_frozen(id: &str) -> String {
+    error(
+        "tpl.document_frozen",
+        "the document is frozen",
+        json!({ "document": id, "hint": "a frozen document cannot be changed any more" }),
+    )
 }
 
 pub fn start_run(
@@ -537,65 +830,58 @@ pub fn start_run(
         }
     };
     let mut skipped = vec![];
-    let mut locals = vec![];
+    let mut failed = vec![];
+    // (object, local name of its document, error id of a failed one)
+    let mut locals: Vec<(String, String, Option<String>)> = vec![];
     for (i, id) in items.iter().enumerate() {
         let ids = vec![id.clone()];
-        let prepared = caller
+        let checked = caller
             .get(id)
             .map_err(|_| unreadable(id))
             .and_then(|v| check_type(&template, &v, id))
-            .and_then(|_| target_room(caller, system, &ids))
-            .and_then(|target| {
-                let data = match data::read(caller, &template.rule, &ids) {
-                    // A failed call of a data operation aborts the whole order in the kernel,
-                    // even if caught here: no object can be skipped, the call fails.
-                    Err(e) if matches!(template.rule, Rule::Op { .. }) => return Ok(Err(e)),
-                    other => other?,
-                };
-                job_ops(
-                    &format!("job{i}"),
-                    &template,
-                    &ids,
-                    &data,
-                    &me,
-                    now,
-                    &date,
-                    &target,
-                    Some(&run_id),
-                )
-                .map(Ok)
-            });
-        let prepared = match prepared {
-            Ok(Err(fatal)) => return Err(fatal),
-            Ok(Ok(job)) => Ok(job),
-            Err(e) => Err(e),
-        };
-        match prepared {
-            Ok(job) => {
-                ops.extend(job);
-                locals.push(format!("job{i}"));
-            }
+            .and_then(|_| target_room(caller, system, &ids));
+        let target = match checked {
+            Ok(t) => t,
             Err(e) => {
-                let id_ = serde_json::from_str::<Value>(&e)
-                    .ok()
-                    .and_then(|v| v["error_id"].as_str().map(String::from));
-                skipped.push(json!({ "object": id, "errorId": id_ }));
+                skipped.push(json!({ "object": id, "errorId": error_id(&e) }));
+                continue;
             }
-        }
+        };
+        let prepared = match prepare_data(&template, data::read(caller, &template.rule, &ids), None)
+        {
+            Ok(p) => p,
+            // A failed call of a data operation aborts the whole order in the kernel, even if
+            // caught here: no object can be skipped, the call fails.
+            Err(e) if matches!(template.rule, Rule::Op { .. }) => return Err(e),
+            Err(e) => {
+                skipped.push(json!({ "object": id, "errorId": error_id(&e) }));
+                continue;
+            }
+        };
+        let local = format!("doc{i}");
+        ops.extend(document_ops(
+            &local, &target, &template, &ids, &prepared, &me, now, &date,
+        ));
+        ops.push(
+            json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": run_id, "to": local }),
+        );
+        locals.push((id.clone(), local, prepared.error_id().map(String::from)));
     }
     if locals.is_empty() && run_id == "run" {
         // nothing to do on this page: no empty run is left behind
-        return Ok(json!({ "run": null, "jobs": [], "skipped": skipped, "next": next }));
+        return Ok(
+            json!({ "run": null, "documents": [], "failed": [], "skipped": skipped, "next": next }),
+        );
     }
-    // last: the request room, only when this call creates a run or a job
-    if !ops.is_empty() {
+    // a new run goes to the caller's request room; the room work comes last, after every read
+    if run_id == "run" {
         let (room, mut all) = prepare(caller, system)?;
-        in_room(&mut ops, &room);
+        ops[0]["room"] = json!(room);
         all.extend(ops);
         ops = all;
     }
     let total = done_before + locals.len() as i64;
-    // the cursor moves on even for a page without jobs, so that it is not taken again
+    // the cursor moves on even for a page without documents, so that it is not taken again
     ops.push(json!({ "op": "update", "id": run_id, "types": { RUN: { "total": total, "cursor": if next.is_null() { json!(RUN_COMPLETE) } else { next.clone() } } } }));
     let order = match &guard {
         Some((id, v)) => json!({ "ops": ops, "expectVersions": { id.as_str(): v } }),
@@ -607,9 +893,15 @@ pub fn start_run(
     } else {
         run_id
     };
-    let jobs = locals
-        .iter()
-        .map(|l| created(&result, l))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "run": run, "jobs": jobs, "skipped": skipped, "next": next }))
+    let mut documents = vec![];
+    for (object, local, failure) in &locals {
+        let doc = created(&result, local)?;
+        if let Some(e) = failure {
+            failed.push(json!({ "object": object, "document": doc, "errorId": e }));
+        }
+        documents.push(doc);
+    }
+    Ok(
+        json!({ "run": run, "documents": documents, "failed": failed, "skipped": skipped, "next": next }),
+    )
 }

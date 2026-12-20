@@ -3,18 +3,22 @@
 //! kernel's connection and hands in one host per identity: the caller and the module's carrier
 //! `system`.
 //!
-//! A document is made in three steps. `request` (or `startRun` for many objects) reads the data
-//! with the rights of the person asking and opens a job that holds them. A drone takes open jobs
-//! by lock (filter `@tpl:openJobs`), asks `jobInput` for the worker's task and inputs, runs the
-//! worker and hands the result to `store`, or the worker's error to `fail`.
+//! A document is made without a queue. `request` (or `startRun` for many objects) reads the data
+//! with the rights of the person asking and creates the `dms:Document` at once, without content,
+//! with the part type `tpl:Rendering` that holds the data. A drone finds open renderings by a named
+//! filter (`@tpl:openRenderings`), locks the document, asks `renderInput` for the worker's task and
+//! inputs, runs the worker and hands the result to `store` (content, `tpl:Generated`) or the
+//! worker's error to `fail`. A final failure attaches a `tasks:Task` for the role `tpl:steward`,
+//! who ends it with `retry`, `discard` or a new `request` for the document (`manage`).
 //!
-//! Rights come from rooms, without conditions: jobs and runs lie in the requester's own room
-//! under `tpl/requests` (`rooms`), a hook keeps open jobs from being deleted (`hooks`), and the
-//! operation `upgradeStock` moves the jobs of earlier versions there (`upgrade`).
+//! Every write goes through the module's carrier. The kernel has no savepoints: an order that
+//! fails aborts the whole operation, so every operation reads and checks first and writes last.
 
 pub mod data;
 pub mod drone;
 pub mod hooks;
+pub mod manage;
+pub mod parts;
 pub mod request;
 pub mod rooms;
 pub mod upgrade;
@@ -22,8 +26,9 @@ pub mod view;
 
 use serde_json::{Value, json};
 
-pub use drone::{fail, job_input, store};
-pub use hooks::guard_job_delete;
+pub use drone::{fail, render_input, store};
+pub use hooks::{guard_freeze, guard_marker};
+pub use manage::{discard, retry, run_state, state};
 pub use request::{request, start_run};
 pub use upgrade::upgrade_stock;
 
@@ -32,26 +37,41 @@ pub const MODULE_ROOM: &str = "tpl";
 
 pub const TEMPLATE: &str = "tpl:Template";
 pub const ASSET: &str = "tpl:Asset";
-pub const JOB: &str = "tpl:Job";
+pub const RENDERING: &str = "tpl:Rendering";
 pub const ATTEMPT: &str = "tpl:Attempt";
-pub const SETTINGS: &str = "tpl:Settings";
+pub const RESOLVE: &str = "tpl:Resolve";
+pub const CONFIG: &str = "tpl:Config";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
 pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
+/// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
+pub const JOB: &str = "tpl:Job";
+/// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
+pub const SETTINGS: &str = "tpl:Settings";
 pub const DOCUMENT: &str = "dms:Document";
+pub const TASK: &str = "tasks:Task";
+pub const DEADLINE: &str = "tasks:Deadline";
 
-pub const LINK_JOB_TEMPLATE: &str = "tpl:Job.template";
-pub const LINK_JOB_SUBJECTS: &str = "tpl:Job.subjects";
-pub const LINK_JOB_REQUESTER: &str = "tpl:Job.requestedBy";
-pub const LINK_JOB_RESULT: &str = "tpl:Job.result";
-pub const LINK_JOB_RUN: &str = "tpl:Job.run";
+pub const LINK_RENDERING_TEMPLATE: &str = "tpl:Rendering.template";
+pub const LINK_RENDERING_REQUESTER: &str = "tpl:Rendering.requestedBy";
 pub const LINK_RUN_TEMPLATE: &str = "tpl:Run.template";
 pub const LINK_RUN_REQUESTER: &str = "tpl:Run.requestedBy";
+pub const LINK_RUN_DOCUMENTS: &str = "tpl:Run.documents";
 pub const LINK_GENERATED_TEMPLATE: &str = "tpl:Generated.template";
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 
-pub const TEXT_DATA: &str = "tpl:data";
-pub const TEXT_ERROR: &str = "tpl:error";
+/// The data of a rendering, read at the request (JSON).
+pub const TEXT_DATA: &str = "tpl:renderingData";
+/// The error of a rendering: `<errorId>: <description>`, the hint on a second line.
+pub const TEXT_ERROR: &str = "tpl:renderingError";
+/// The texts of a job of 0.2.
+pub const TEXT_JOB_DATA: &str = "tpl:data";
+pub const TEXT_JOB_ERROR: &str = "tpl:error";
+
+/// The role a final failure of a rendering is assigned to.
+pub const ROLE_STEWARD: &str = "tpl:steward";
+/// The role the marks of `upgradeStock` are assigned to.
+pub const ROLE_ADMIN: &str = "tpl:admin";
 
 /// The worker that renders, as the drone is configured for it.
 pub const WORKER: &str = "templates";
@@ -59,10 +79,13 @@ pub const WORKER: &str = "templates";
 pub const WORKER_OFFICE: &str = "templates-office";
 /// The worker that typesets LaTeX templates with pdfLaTeX (through a runner).
 pub const WORKER_LATEX: &str = "templates-latex";
-/// Most objects one job concerns, and most jobs one `startRun` call opens.
+/// Most objects one document concerns, most documents one `startRun` call creates, most
+/// documents one `retry` or `discard` call takes.
 pub const MAX_OBJECTS: usize = 50;
-/// Largest data of one job, as JSON.
+/// Largest data of one document, as JSON.
 pub const MAX_DATA_BYTES: usize = 4 << 20;
+/// Longest title of a document.
+pub const MAX_TITLE: usize = 200;
 
 /// What the operations need from the kernel, acting in one identity.
 pub trait Host {
@@ -110,18 +133,6 @@ pub trait Host {
     fn clock_ms(&self) -> u64 {
         0
     }
-    /// The bytes of a pickup ticket (`tk_…`) the caller handed in, without using it up.
-    fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
-        Err(error("tpl.no_upload", "no such upload", json!({})))
-    }
-    /// Store bytes and return a pickup ticket, which an order attaches with `content`.
-    fn put_upload(&self, _data: &[u8]) -> Result<String, String> {
-        Err(error(
-            "tpl.no_upload",
-            "uploads cannot be stored here",
-            json!({}),
-        ))
-    }
 }
 
 /// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`, `hint`
@@ -138,10 +149,15 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// HTTP status of a module error.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "tpl.job_closed"
+        "tpl.rendering_closed"
+        | "tpl.rendering_open"
+        | "tpl.rendering_pending"
+        | "tpl.marker_type"
+        | "tpl.content_present"
+        | "tpl.document_frozen"
+        | "tpl.foreign_type"
         | "tpl.template_changed"
         | "tpl.run_cursor"
-        | "tpl.job_open"
         | "tpl.upgrade_object_failed"
         | "tpl.upgrade_mark_failed"
         | "tpl.upgrade_systemic"
@@ -153,7 +169,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.too_many_assets"
         | "tpl.operation_not_allowed"
         | "tpl.bad_template"
-        | "tpl.result_too_large"
+        | "tpl.no_data"
         | "tpl.template_inactive"
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"
@@ -190,7 +206,12 @@ pub(crate) fn required<'a>(params: &'a Value, name: &str, hint: &str) -> Result<
 }
 
 /// An optional list of ids: strings, trimmed, without duplicates, at most `max`.
-pub(crate) fn id_list(params: &Value, name: &str, max: usize) -> Result<Vec<String>, String> {
+pub(crate) fn id_list(
+    params: &Value,
+    name: &str,
+    max: usize,
+    hint: &str,
+) -> Result<Vec<String>, String> {
     let Some(v) = params.get(name).filter(|v| !v.is_null()) else {
         return Ok(vec![]);
     };
@@ -221,8 +242,8 @@ pub(crate) fn id_list(params: &Value, name: &str, max: usize) -> Result<Vec<Stri
     if out.len() > max {
         return Err(error(
             "tpl.too_many_objects",
-            "too many objects for one document",
-            json!({ "max": max, "hint": "use startRun for one document per object" }),
+            "too many ids for one call",
+            json!({ "param": name, "max": max, "hint": hint }),
         ));
     }
     Ok(out)

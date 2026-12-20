@@ -25,3 +25,6 @@ document, and the template's author chooses it. The module cannot tell what an o
 
 The tenant decides which operations are fit to run with requesters' rights. The naming rule is a
 convention for modules that provide data.
+
+Since 0.3: the list is `dataOperations` of the one `tpl:Config` instead of `tpl:Settings`. See
+[0026](0026-configuration-type-replaces-settings.md).

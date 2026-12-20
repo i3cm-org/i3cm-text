@@ -1,6 +1,6 @@
 # 0022 — The stock of earlier versions moves by a repeatable operation, not a lifecycle hook
 
-- Status: accepted
+- Status: accepted; the steps of the operation changed with 0.3, see the note at the end
 - Date: 2026-12-09
 
 ## Context
@@ -54,3 +54,13 @@ one object and keep the rest of its work.
   guide.
 - Marks lie in the room `tpl` and are read by `tpl:admin`; they stay until a run with
   `retryFailed` clears them.
+
+Since 0.3: the decision stands, and the same operation brings the stock of 0.2 over. Its steps
+are now `clearFailures`, `config`, `runs`, `jobs`, `marks` and `report`: the `tpl:Settings` become
+the one `tpl:Config` ([0026](0026-configuration-type-replaces-settings.md)); every `tpl:Job` is
+taken apart where it lies, an open one becoming a document waiting for its rendering
+([0023](0023-part-type-on-the-document-instead-of-a-job-queue.md)); a mark carries a task for
+the role `tpl:admin` ([0024](0024-tasks-only-for-final-failures.md)). Jobs are found by a query on
+their type, not by listing the room `tpl`; only the runs left by 0.1 still move between rooms
+(point 6). The caller is whoever may create `tpl:Config` in the room `tpl`. The module now has one
+hook, on `freeze`, but still no lifecycle hook.

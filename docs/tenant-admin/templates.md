@@ -1,6 +1,6 @@
 # Templates in a tenant
 
-This page describes version 0.2.x (kernel 0.12.4 or later, see the top of
+This page describes version 0.3.x (kernel 0.12.7 or later, see the top of
 [MODULE.md](../../MODULE.md)).
 
 ## Templates and assets
@@ -46,9 +46,10 @@ Writing the template itself: [../developer/template-language.md](../developer/te
 - `retired`: no longer offered; existing documents keep their reference.
 
 Retiring, renaming, or changing the title pattern, data rule, kind, `forType` or texts does not
-affect open jobs. Changing the file, an asset, or `engine`, `output`, `pdfRoute`, `pdfStandard`,
-`locale` or `eInvoice` makes open jobs fail with `tpl.template_changed`; ask for those documents
-again ([0010](../decisions/0010-template-hash.md)).
+affect documents waiting for their rendering. Changing the file, an asset, or `engine`, `output`,
+`pdfRoute`, `pdfStandard`, `locale` or `eInvoice` makes them fail with `tpl.template_changed`; a
+steward retries them with the template as it is now, or they are asked for again
+([0010](../decisions/0010-template-hash.md)).
 
 ### Practical rules for DOCX and ODT templates
 
@@ -62,12 +63,21 @@ again ([0010](../decisions/0010-template-hash.md)).
 
 - One document: `tpl:request` with the template and the object (or several objects, at most 50).
 - Many documents: `tpl:startRun` with the template, the type and a named filter or an expression;
-  one job per object, 50 per call, continued with `after` and `run`.
+  one document per object, 50 per call, continued with `after` and `run`.
 
-The document is filed in the room of the first object as a `dms:Document` that concerns the
-objects, with `tpl:Generated` recording template hash, data hash and engine
-([0009](../decisions/0009-document-in-room-of-source.md)). Clients that may repeat a call send an
-`Idempotency-Key`.
+The `dms:Document` is created at once, in the room of the first object, with its title and date
+and the links to the objects it concerns, but without content
+([0009](../decisions/0009-document-in-room-of-source.md),
+[0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). Until a drone has
+rendered it, it carries the part `tpl:Rendering`; then the file is set and `tpl:Generated` records
+template hash, data hash and engine. So a document shows up in the lists of its room right away,
+first without a file. `tpl:state` tells how far a document is, `tpl:runState` how far a run.
+Clients that may repeat a call send an `Idempotency-Key`.
+
+A request is refused only for rights, target and form (and for a template that cannot be used).
+Limits of the processing do not refuse it: data over 4 MiB, or a followed reference end with more
+than 100 objects, give a document in the state `failed`, with the error and a task for the
+steward, and the answer says `"state": "failed"`.
 
 ## Base templates of other modules
 
@@ -90,14 +100,19 @@ How base templates are brought and kept in the next milestone is **open**; see
 
 | Task | How |
 |---|---|
-| See failed documents | filter `@tpl:failedJobs`; the job's `error.txt` names the error and the next step |
-| Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes the template, then the document is asked for again |
-| Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; the drone or its tool container needs attention |
-| `tpl.template_changed` | the template changed after the request; ask again |
-| Jobs that stay `open` | no drone runs for that worker in the tenant; check the drone control panel |
-| Clean up | users delete their own finished jobs; the job's data are already cleared when it ends, only the hashes stay |
-| Check a document | compare `tpl:Generated.dataHash` and `templateHash` with the job; the module does not make a document again from a finished job, because the job's data text is cleared |
-| A new data operation | add its name to `dataOperations` in `tpl:Settings` |
+| See failed documents | the steward: filter `@tpl:failedRenderings`, or the tasks with the role `tpl:steward`; the document's `error.txt` (text `tpl:renderingError`) names the error and the next step. See [README.md](README.md#the-steward) |
+| Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes the template, then the steward calls `tpl:retry` for the failed documents |
+| Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; the drone or its tool container needs attention. Then `tpl:retry` |
+| `tpl.template_changed` | the template changed after the request; `tpl:retry` takes the template as it is now |
+| `tpl.data_too_large`, `tpl.too_many_objects` on a failed document | a limit was reached at the request and no data are kept; narrow the data rule, then ask again with `tpl:request {"document": …}`, or discard |
+| Documents that stay without a file | no drone runs for that worker in the tenant, or the drone account lacks `tpl:renderer` in `root`; check the drone control panel |
+| A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it; a direct delete is refused for people without `delete` on every type |
+| Move a failed document | fix first, then move: retry or discard it, or assign a steward in the target room |
+| Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_pending` |
+| A document with a file from elsewhere | shows as failed without a task (in `@tpl:failedRenderings`); the steward or whoever asked for it calls `tpl:discard`: the document stays with its file (`released`) and can then be frozen |
+| Check a document | `tpl:Generated.dataHash` and `templateHash` say what it was made from; the module does not make a finished document again, because its data end with `store` |
+| A new data operation | add its name to `dataOperations` in `tpl:Config` |
 
-The job's data are removed from the job text when it ends; earlier versions of the job object
-may still hold them, as every version in i3cm does.
+The data of a document are stored on it only until it is made; on a failed document they stay
+until the steward ends it. Earlier versions of the object may still hold them, as every version
+in i3cm does.

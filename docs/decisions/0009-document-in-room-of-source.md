@@ -25,3 +25,7 @@ Whoever sees the object sees the document. Data taken from other rooms (followed
 operations, several objects) land in the target room; template authors scope their data rules so
 that a document holds only what belongs there. The planned next milestone intends an explicit
 target room parameter ([next-milestone.md](../next-milestone.md), planned).
+
+Since 0.3: the document is created in that room at the request, without content, not at `store`.
+The rule for the room is unchanged. See
+[0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).

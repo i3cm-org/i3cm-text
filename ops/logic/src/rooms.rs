@@ -1,10 +1,11 @@
 //! Request rooms: one room per requesting account under `tpl/requests`, named by the account's
-//! id, holding its jobs and runs. The account gets the profile `tpl:requester` at its room, so
-//! it reads its own jobs and runs there and nobody else's.
+//! id, holding its runs (and, until `upgradeStock` has taken them apart, the jobs of 0.2). The
+//! account gets the profile `tpl:requester` at its room, so it reads its own runs there and
+//! nobody else's.
 //!
-//! The room work runs at the end of `request` and `startRun`, after every check and every read,
-//! right before the jobs are created: creating a room holds the tenant's room-tree lock until the
-//! end of the transaction.
+//! The room work runs at the end of `startRun`, after every check and every read, right before
+//! the run is created: creating a room holds the tenant's room-tree lock until the end of the
+//! transaction.
 
 use serde_json::{Value, json};
 
@@ -148,14 +149,7 @@ pub(crate) fn reserved(e: String) -> String {
     )
 }
 
-/// Sets the room of every `create` in `ops` (jobs and runs) to `room`.
-pub(crate) fn in_room(ops: &mut [Value], room: &str) {
-    for op in ops.iter_mut().filter(|o| o["op"] == "create") {
-        op["room"] = json!(room);
-    }
-}
-
-/// The room work of `request` and `startRun`: the caller's request room and the operations
+/// The room work of `startRun`: the caller's request room and the operations
 /// that assign `requester` there if needed.
 pub(crate) fn prepare(
     caller: &dyn Host,
