@@ -1,0 +1,131 @@
+// Checks of the declaration of pages (i3cm/module.ts), of the template file (i3cm/ui/tpl.html) and
+// of the texts (i3cm/i18n/*.ftl), read as text without the kernel. With a kernel checkout in
+// .i3cm-kernel (as in the CI), `typecat check` runs as well and must report no page.* or ui.* issue.
+// Run with: node --test test/module.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const read = (p) => readFileSync(path.join(root, p), "utf8");
+const moduleTs = read("i3cm/module.ts");
+const html = read("i3cm/ui/tpl.html");
+const aspects = read("i3cm/aspects/templates.ts");
+const ftl = { en: read("i3cm/i18n/en.ftl"), de: read("i3cm/i18n/de.ftl") };
+
+/** The keys of a Fluent file. */
+const keys = (text) => new Set([...text.matchAll(/^([A-Za-z][\w-]*)\s*=/gm)].map((m) => m[1]));
+/** The value of a key in a Fluent file. */
+const value = (text, key) => new RegExp(`^${key}\\s*=\\s*(.*)$`, "m").exec(text)?.[1];
+
+/** The text without block and line comments. */
+function stripComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1");
+}
+
+/** The pages of module.ts: name, level, titleKey and the text of requires. */
+function pages() {
+  const code = stripComments(moduleTs);
+  const m = /^export\s+const\s+pages\b[\s\S]*?\n\];/m.exec(code);
+  assert.ok(m, "module.ts declares pages");
+  return [...m[0].matchAll(/\{\s*name:\s*"([^"]+)",\s*level:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*titleKey:\s*"([^"]+)",\s*requires:\s*(\{[^\n]*\})\s*\}/g)]
+    .map(([, name, level, title, titleKey, requires]) => ({ name, level, title, titleKey, requires: requires.replace(/\s+/g, " ") }));
+}
+
+test("T1: the pages main, renderings and config with level, titleKey and requires", () => {
+  assert.deepEqual(pages(), [
+    { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
+      requires: '{ may: { art: "write", type: "tpl:Template", room: "tpl" } }' },
+    { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings",
+      requires: '{ profiles: ["steward"] }' },
+    { name: "config", level: "moduleadmin", title: "Template settings", titleKey: "tpl-page-config",
+      requires: '{ may: { art: "write", type: "tpl:Config", room: "tpl" } }' },
+  ]);
+  assert.match(moduleTs, /version: "0\.3\.0-alpha\.2"/);
+  assert.match(moduleTs, /minKernel: "0\.12\.7"/);
+});
+
+test("T1: every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {
+  const want = [...pages().map((p) => p.titleKey), "tpl-module-title", "tpl-Rendering-name"];
+  for (const lang of ["en", "de"]) for (const k of want) assert.ok(keys(ftl[lang]).has(k), `${k} in ${lang}.ftl`);
+  assert.deepEqual([...keys(ftl.en)].sort(), [...keys(ftl.de)].sort(), "en.ftl and de.ftl have the same keys");
+});
+
+test("T1: the name of tpl:Rendering uses only requestedAt", () => {
+  for (const lang of ["en", "de"]) {
+    const v = value(ftl[lang], "tpl-Rendering-name");
+    assert.deepEqual([...v.matchAll(/\$(\w+)/g)].map((m) => m[1]), ["requestedAt"], lang);
+  }
+});
+
+/** The templates of tpl.html: their attributes and their content. */
+function templates() {
+  return [...html.matchAll(/<template\s+([^>]*)>([\s\S]*?)<\/template>/g)].map(([, attrs, body]) => ({
+    page: /data-page="([^"]+)"/.exec(attrs)?.[1] ?? null,
+    name: /data-name="([^"]+)"/.exec(attrs)?.[1] ?? null,
+    aspect: /data-aspect="([^"]+)"/.exec(attrs)?.[1] ?? null,
+    type: /data-type="([^"]+)"/.exec(attrs)?.[1] ?? null,
+    body,
+  }));
+}
+
+/** The attribute keys of an aspect, from i3cm/aspects/templates.ts. */
+function aspectKeys(aspect) {
+  const start = aspects.indexOf(`aspect("${aspect}"`);
+  assert.notEqual(start, -1, `aspect ${aspect}`);
+  let body = aspects.slice(start, aspects.indexOf("\n});", start));
+  // the aspect templates names its node through a constant
+  const named = /"tpl:Template":\s*(\w+)/.exec(body);
+  if (aspect === "templates" && named) body = aspects.slice(aspects.indexOf(`const ${named[1]}`));
+  const attrs = /attributes:\s*\{([^}]*)\}/.exec(body);
+  assert.ok(attrs, `attributes of ${aspect}`);
+  return new Set([...attrs[1].matchAll(/(\w+):/g)].map((m) => m[1]));
+}
+
+test("T2: one template per declared page, none undeclared, no <base-action>", () => {
+  const declared = pages().map((p) => p.name).sort();
+  const pageTemplates = templates().filter((x) => x.page);
+  assert.ok(pageTemplates.every((x) => x.page === "tpl"));
+  assert.deepEqual(pageTemplates.map((x) => x.name).sort(), declared);
+  assert.doesNotMatch(html, /<base-action/);
+  assert.doesNotMatch(html, /<script|\son\w+=|javascript:/i, "no code in the snippets");
+});
+
+test("T2: every data-attr of a node template is a key of its aspect", () => {
+  const nodes = templates().filter((x) => x.aspect);
+  assert.deepEqual(nodes.map((x) => `${x.aspect} ${x.type}`).sort(), ["renderings tpl:Rendering", "runs tpl:Run", "templates tpl:Template"]);
+  for (const n of nodes) {
+    const allowed = aspectKeys(n.aspect);
+    for (const [, k] of n.body.matchAll(/data-attr="([^"]+)"/g)) assert.ok(allowed.has(k), `${k} is a key of the aspect ${n.aspect}`);
+    for (const [, k] of n.body.matchAll(/<tpl-state attr="([^"]+)"/g)) assert.ok(allowed.has(k), `${k} is a key of the aspect ${n.aspect}`);
+  }
+  const renderings = nodes.find((x) => x.aspect === "renderings").body;
+  for (const k of ["requested", "attempts", "error", "template"]) assert.match(renderings, new RegExp(`data-attr="${k}"`));
+  assert.doesNotMatch(renderings, /data-attr="(requestedAt|errorId)"/);
+});
+
+test("T1: typecat check reports no page.* and no ui.* issue", (t) => {
+  const kernel = path.join(root, ".i3cm-kernel");
+  const typecat = path.join(kernel, "tools/typecat/typecat.mjs");
+  if (!existsSync(typecat) || !existsSync(path.join(kernel, "tools/typecat/node_modules"))) {
+    t.skip("no kernel checkout with typecat in .i3cm-kernel");
+    return;
+  }
+  // the packages of the required modules: as the CI names them, else those fetched into .deps
+  const deps = [];
+  const args = process.env.RUNNER_TEMP ? path.join(process.env.RUNNER_TEMP, "module-args") : null;
+  if (args && existsSync(args)) deps.push(...readFileSync(args, "utf8").split("\n").filter(Boolean));
+  else if (existsSync(path.join(root, ".deps"))) deps.push(...readdirSync(path.join(root, ".deps")).filter((f) => f.endsWith(".tar.gz")).map((f) => path.join(root, ".deps", f)));
+  let out;
+  try {
+    out = execFileSync("node", [typecat, "check", path.join(kernel, "types"), "--module", root, ...deps.flatMap((d) => ["--module", d]), "--server", "none"], { encoding: "utf8" });
+  } catch (e) {
+    out = e.stdout;
+  }
+  const issues = JSON.parse(out).issues ?? [];
+  const found = issues.filter((i) => /^(page|ui)\./.test(i.error_id)).map((i) => `${i.error_id}: ${i.description}`);
+  assert.deepEqual(found, []);
+});
