@@ -275,7 +275,7 @@ document created in the failed state.
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`, `fail`: the document has failed already |
 | `tpl.rendering_open` | 409 | `request` with `document` or `retry` on a document still waiting |
 | `tpl.rendering_pending` | 409 | the hook `guardFreeze`: a document that carries `tpl:Rendering`, waiting or failed, cannot be frozen |
-| `tpl.marker_type` | 409 | the hook `guardMarker`: `tpl:Attempt` and `tpl:Resolve` are never created or attached |
+| `tpl.marker_type` | 409 | the hook `guardMarker`: an order that names `tpl:Attempt` or `tpl:Resolve` in a create or attach is refused |
 | `tpl.content_present` | 409 | the document has a content already; the module never overwrites one |
 | `tpl.document_frozen` | 409 | the document is frozen and cannot be changed |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type the module's carrier may not delete |

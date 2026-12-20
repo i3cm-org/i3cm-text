@@ -85,9 +85,9 @@ pub(crate) fn detach_task(view: &Value, id: &str) -> Vec<Value> {
     ops
 }
 
-/// Ends the module's task: takes it off, or, where other tasks link to it (a person made it the
-/// whole of sub-tasks or part of a series), closes it with status `done` instead, since taking it
-/// off would leave their links without their type.
+/// Ends the module's task: takes it off, or, where other tasks link to it (in practice a series:
+/// the tasks module refuses sub-tasks of a task with a role), closes it with status `done`
+/// instead, since taking it off would leave their links without their type.
 pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
     if TASK_INVERSE_ENDS.iter().any(|e| !refs(view, e).is_empty()) {
         return vec![json!({ "op": "update", "id": id, "types": { TASK: { "status": "done" } } })];

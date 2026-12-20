@@ -109,6 +109,7 @@ How base templates are brought and kept in the next milestone is **open**; see
 | A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it; a direct delete is refused for people without `delete` on every type |
 | Move a failed document | fix first, then move: retry or discard it, or assign a steward in the target room |
 | Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_pending` |
+| A document with a file from elsewhere | shows as failed without a task (in `@tpl:failedRenderings`); the steward or whoever asked for it calls `tpl:discard`: the document stays with its file (`released`) and can then be frozen |
 | Check a document | `tpl:Generated.dataHash` and `templateHash` say what it was made from; the module does not make a finished document again, because its data end with `store` |
 | A new data operation | add its name to `dataOperations` in `tpl:Config` |
 

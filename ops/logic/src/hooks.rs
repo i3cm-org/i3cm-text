@@ -23,7 +23,7 @@ pub fn guard_freeze(params: &Value) -> Result<Value, String> {
     Err(error(
         "tpl.rendering_pending",
         "the document is still waiting for its rendering, or failed, and cannot be frozen",
-        json!({ "id": id, "hint": "freeze it once it is made; tpl:state tells how far it is, tpl:discard ends one that is not wanted" }),
+        json!({ "id": id, "hint": "freeze it once it is made; tpl:state tells how far it is; tpl:discard deletes one that is not wanted, or, for one someone put a file into, takes off the module's parts so that it can be frozen" }),
     ))
 }
 

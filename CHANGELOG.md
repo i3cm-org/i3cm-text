@@ -37,15 +37,15 @@ check the assignment of `tpl:renderer` and start the drones with their new confi
 - Marker types: `tpl:Attempt` now requires `tpl:Rendering`; new `tpl:Resolve` marks who may
   `retry` and `discard`
   ([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)). New hook
-  `guardMarker` (`before` on `create`, also run on attach): neither type is ever created or
-  attached (`tpl.marker_type`, 409).
+  `guardMarker` (`before` on `create`, also run on attach): either type is refused in every
+  order that names it (`tpl.marker_type`, 409).
 - New hook `guardFreeze` (`before` on `freeze` for `tpl:Rendering`): a document cannot be frozen
   while it waits for its rendering or has failed (`tpl.rendering_pending`, 409).
 - A file someone puts into a waiting document ends its rendering: the drone reports it as
   failed without a task, and `discard` takes off only the module's parts and leaves the
   document (`released` in its answer).
-- The module's task is taken off with every end a person may set on it; where other tasks link
-  to it, it is set `done` instead. A new final failure opens it again with the new subject.
+- The module's task is taken off with every end a person may set on it; should other tasks link
+  to it (a series), it is set `done` instead. A new final failure opens it again with the new subject.
 - A run holds its documents: new end `tpl:Run.documents`, kept at the run
   ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect `runs` shows
   no counters any more; `runState` counts.

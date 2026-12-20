@@ -890,8 +890,9 @@ fn t35(cat: &Catalog) {
             .iter()
             .any(|(k, v)| k.starts_with("tasks:") && !v.is_empty())
     );
-    // links held at other tasks (a sub-task of it): taking it off would break them, so it is
-    // closed and stays
+    // links held at other tasks: taking it off would break them, so it is closed and stays. The
+    // tasks module refuses a sub-task of a task with a role, which this test host does not model;
+    // a sub-task stands here for any such link (in practice the tasks of a series)
     let d = failed(&s, "N", &s.doc);
     let sub = task("sub");
     w.link(&sub, "tasks:Task.parent", &d);

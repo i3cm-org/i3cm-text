@@ -40,9 +40,10 @@ Rules that hold for every operation except the hook:
   names, take off a `tpl:Attempt` or `tpl:Resolve` attached by mistake, then detach. For a
   `tasks:Task` the module attached: unlink the ends a person may have set and that the task
   holds (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take
-  off a `tasks:Deadline`, then detach. Where other tasks link to it (`subtasks`, `occurrences`,
-  `currentOf` are not empty), those links lie at objects the module does not change: the task
-  is set `done` instead and stays. The kernel checks an order
+  off a `tasks:Deadline`, then detach. Should other tasks link to it (`subtasks`, `occurrences`,
+  `currentOf` are not empty; `tasks` refuses sub-tasks of a task with a role, so in practice a
+  series), those links lie at objects the module does not change: the task is set `done`
+  instead and stays, also on a document `discard` released. The kernel checks an order
   on its end state and refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
@@ -178,7 +179,8 @@ creates a second document: send an `Idempotency-Key`.
   the run's end `documents`, at most 500 per call. `next` is the position to pass as `after`, or
   `null` at the end; the caller adds the pages up.
 - `total` is the run's attribute. `gone` is in the last answer only: documents the run counted
-  that are linked no more (discarded or deleted).
+  that are linked no more (discarded or deleted). A document released by `discard` stays linked
+  but carries neither `tpl:Rendering` nor `tpl:Generated`; it counts in no column.
 - The pages are positions in the run's end `documents`. A document deleted between two calls
   moves the later ones up, so a page may count one twice or miss one; the counts are exact only
   while nothing of the run is deleted.

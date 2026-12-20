@@ -572,13 +572,16 @@ characters. A failure that `fail` reports with `retry` below the third attempt i
   off, `discard` deletes it with the document (or takes it off, for a document someone put a
   file into).
 - People may work on the task in the meantime, as the profiles of `tasks` allow: assign
-  themselves, set an editor or an escalation, link it to other objects, make it part of
-  another task or of a series, attach a deadline. The module clears that away when it takes
+  themselves, set an editor or an escalation, link it to other objects, put it into a series,
+  attach a deadline. The module clears that away when it takes
   the task off: it unlinks the ends `assignees`, `editor`, `parent`, `series`, `current`,
   `escalateTo` and `concerns` of the task, takes a `tasks:Deadline` off, then the task.
-- Links that other tasks hold to it (its sub-tasks, the occurrences of a series it heads)
-  lie at objects the module does not change. Taking the task off would leave them without
-  their type, so the module then sets the task `done` instead and leaves it on the document.
+- Should other tasks hold links to it (the occurrences of a series it heads; `tasks` refuses
+  sub-tasks of a task with a role), those links lie at objects the module does not change.
+  Taking the task off would leave them without their type, so the module then sets the task
+  `done` instead and leaves it on the document. For a document released by `discard` that
+  means a task with the role `tpl:steward`, set `done`, stays on a document that carries no
+  type of the module any more.
 - A later final failure of the same document opens the module's task again with the new
   subject, also when a new `request` for the document fails at a limit.
 - If the document carries a task of someone else already, the module attaches none and later
@@ -616,6 +619,11 @@ A frozen document takes no content. One frozen while it waits could never be mad
 could end it. The hook applies to everyone, administrators and the carrier included. Once the
 document is made (`tpl:Generated`) or discarded, nothing holds a freeze back.
 
+A document that was frozen anyway (before this version, or by a path of the kernel that runs
+no hooks) is still handled: `store` and `fail` answer `tpl.document_frozen` and the drone
+drops it; `retry`, `discard` and a new `request` refuse it with the same id; `state` reports
+`frozen: true`; and the work filters of the drones leave frozen documents out.
+
 ### `guardMarker`
 
 A `before` hook on `create` for `tpl:Attempt` and for `tpl:Resolve`. The kernel runs a type's
@@ -627,11 +635,6 @@ The two types only mark a right (see [`tpl:Attempt` and `tpl:Resolve`](#tplattem
 Attached, a marker type would make the kernel answer "may not create" on that document to
 every drone or steward. The hook keeps them from being attached and leaves the right, and what
 `may` answers, as it is. It applies to everyone, administrators and the carrier included.
-
-A document that was frozen anyway (before this version, or by a path of the kernel that runs
-no hooks) is still handled: `store` and `fail` answer `tpl.document_frozen` and the drone
-drops it; `retry`, `discard` and a new `request` refuse it with the same id; `state` reports
-`frozen: true`; and the work filters of the drones leave frozen documents out.
 
 ## Upgrading from 0.2.x
 
@@ -1398,6 +1401,10 @@ Tells how far a run is.
 | `open`, `failed` | documents of this page that carry `tpl:Rendering` in that state |
 | `done` | documents of this page that carry `tpl:Generated` |
 | `gone` | only in the last answer: `total` minus the documents still linked to the run, that is the deleted ones |
+
+A document released by `discard` (someone put a file into it) stays linked to the run but
+carries neither `tpl:Rendering` nor `tpl:Generated`: it counts in no column, so
+`open + failed + done + gone` is then less than `total`.
 | `next` | where the next page starts, or `null` |
 
 One call counts at most 500 documents of the run. If the run has more, `next` is set: call
@@ -1932,7 +1939,7 @@ and statuses and are not in this table.
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`, `fail`: the rendering has failed already |
 | `tpl.rendering_open` | 409 | `request` with `document` or `retry`: the document still waits for its rendering |
 | `tpl.rendering_pending` | 409 | The hook `guardFreeze`: a document that carries `tpl:Rendering`, waiting or failed, cannot be frozen |
-| `tpl.marker_type` | 409 | The hook `guardMarker`: `tpl:Attempt` and `tpl:Resolve` are never created or attached; `params.type` names the type |
+| `tpl.marker_type` | 409 | The hook `guardMarker`: an order that names `tpl:Attempt` or `tpl:Resolve` in a create or attach is refused; `params.type` names the type |
 | `tpl.content_present` | 409 | The document has a content already; the module never overwrites one |
 | `tpl.document_frozen` | 409 | The document is frozen and cannot be changed |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type the carrier may not delete |
@@ -2069,9 +2076,10 @@ kernel is still to come; see [Known limitations](#known-limitations).
   (the person filing could not fix the reason); the drone reports the document as failed
   without a task, and `discard` takes off the module's parts and leaves the document with its
   file. Until then the document shows as failed in `@tpl:failedRenderings`.
-- **The module's task where other tasks link to it** (a person made sub-tasks of it, or made
-  it head of a series) cannot be taken off without breaking their links. The module sets it
-  `done` instead, and it stays on the document until someone with rights on tasks removes it.
+- **The module's task where other tasks link to it** (a person made it head of a series;
+  `tasks` refuses most such links for a task with a role) cannot be taken off without
+  breaking their links. The module sets it `done` instead, and it stays on the document until
+  someone with rights on tasks removes it, also on a document `discard` released.
 - **The marker types also let their holder lock a document** (see
   [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)). The kernel offers no right
   to lock without a type to create.
