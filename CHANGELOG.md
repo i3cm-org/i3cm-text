@@ -1,5 +1,11 @@
 # Changelog of the module `tpl`
 
+## Unreleased
+
+- Docs: the upgrade from 0.1.x names the operator's step on kernel 0.12.5 or later: accept
+  `tpl:user`, which the kernel's `upgrade-012` lists as `dropped`, and install 0.2.3 before
+  `--apply`. Version references now say 0.2.3 or 0.2.x.
+
 ## 0.2.3 (2026-12-09)
 
 - **Fixed: `upgradeStock` failed with `order.duplicate_ref`** as soon as one call created the
@@ -10,7 +16,8 @@
 ## 0.2.2 (2026-12-09)
 
 - First published release of 0.2: the same module code as 0.2.0, released with a signed module
-  package `tpl`. Operators install 0.2.2; everything said under 0.2.0 applies.
+  package `tpl`. Operators install 0.2.3, which fixes the `order.duplicate_ref` defect of 0.2.2;
+  everything said under 0.2.0 applies.
 - The tags `v0.2.0` and `v0.2.1` have no package: the release workflow did not yet allow this
   repository to publish the module `tpl`, and the checks of 0.2.1 failed on a test that compared
   the module version with a fixed string. That test now compares it with the crate version.

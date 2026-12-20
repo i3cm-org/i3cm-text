@@ -1,6 +1,6 @@
 # Templates in a tenant
 
-This page describes version 0.2.0 (kernel 0.12.4 or later, see the top of
+This page describes version 0.2.x (kernel 0.12.4 or later, see the top of
 [MODULE.md](../../MODULE.md)).
 
 ## Templates and assets

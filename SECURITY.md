@@ -384,7 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.2.0)
 
-This section describes version 0.2.0 (kernel 0.12.4 or later), not 0.1.9.
+This section describes version 0.2.x (kernel 0.12.4 or later), not 0.1.9.
 
 The module `tpl` grants rights through rooms; no right carries a condition
 ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). What protects

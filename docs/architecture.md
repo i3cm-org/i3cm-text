@@ -154,7 +154,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates` | 0.1.2 |
 | Worker `templates-office` | 0.1.1 |
 | Worker `templates-latex` | 0.1.2 |
-| Operations crates `tpl-logic`, `tpl-ops` | 0.2.0, the version of the module package |
+| Operations crates `tpl-logic`, `tpl-ops` | 0.2.3, the version of the module package |
 | Module interface | `i3cm:module@0.11.0` |
 | Worker interface | `i3cm:worker@0.1.0` |
 | Kernel the module is built against | `v0.12.4` (`minKernel` 0.12.4) |

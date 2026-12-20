@@ -1,4 +1,4 @@
-//! `upgradeStock {next?, retryFailed?}`: brings the stock of versions before 0.2.0 over, one
+//! `upgradeStock {next?, limit?, retryFailed?}`: brings the stock of versions before 0.2.0 over, one
 //! budgeted part per call, as the module's carrier `system`.
 //!
 //! Up to 0.1.9 jobs and runs lay in the room `tpl`, and conditions on the profile `tpl:user` let

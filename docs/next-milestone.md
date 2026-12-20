@@ -76,7 +76,8 @@ These points are undecided. The specification makes proposals for some of them; 
 1. **Migration from `tpl` to `text`.** Kernel 0.12 has no way to rename a module or a namespace,
    and an activated module stays in a tenant. Whether instances with `tpl` active get a takeover in
    the kernel, a transitional package with an adoption step, or are set up anew is open. Operators
-   of such instances should not upgrade before this is published.
+   of such instances stay on `tpl` 0.2.x, which runs on kernel 0.12.4 and later, and do not plan
+   the move to `text` before this is published.
 2. **Request rooms per identity or per run.** Whether the rooms for requests and runs are one per
    requesting identity or one per run is open, including how they are found again and kept from
    being created twice.

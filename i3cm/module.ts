@@ -80,7 +80,7 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  * - `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?}` (drone)
  *   files the result as a document and closes the job;
  * - `fail {id, status: "failed" | "retry", errorId, description, hint?}` (drone) records a failure;
- * - `upgradeStock {next?, retryFailed?}` (module administrators) moves jobs and runs of earlier
+ * - `upgradeStock {next?, limit?, retryFailed?}` (module administrators) moves jobs and runs of earlier
  *   versions from the room `tpl` into the request rooms of their requesters, one budgeted part
  *   per call; call it again with `next` while the answer says `more`;
  * - `guardJobDelete` (hook only) lets a job be deleted only when it is `done` or `failed`.

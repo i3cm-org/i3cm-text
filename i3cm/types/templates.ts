@@ -57,7 +57,8 @@ export class Asset {
 /**
  * One document to make: the template, the objects it concerns and the data, read with the
  * rights of the person who asked for it when they asked (text `data`). A drone takes open jobs
- * by lock (`@tpl:openJobs` or `@tpl:openOfficeJobs`, by worker), renders them and stores the result; failures keep the error.
+ * by lock (`@tpl:openJobs`, `@tpl:openOfficeJobs` or `@tpl:openLatexJobs`, by worker), renders them
+ * and stores the result; failures keep the error.
  */
 @ns("tpl")
 @texts("data:application/json", "error:text/plain")

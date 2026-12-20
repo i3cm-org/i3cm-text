@@ -77,8 +77,8 @@ A drone that renders jobs of this module implements this loop. Its account needs
    (`{name, object, sha256}`), read the content of `object`, compare it with `sha256` and pass it
    under `name`. The first entry is always `template`; assets follow sorted by name. A checksum
    that differs fails the job under an error id of the drone.
-5. On success, upload the file to the kernel and call `tpl:store` with the upload handle, the media
-   type, and `toolVersion` and `metrics` from the worker.
+5. On success, upload the file to the kernel and call `tpl:store` with the ticket (`tk_…`) of the
+   upload, the media type, and `toolVersion` and `metrics` from the worker.
 6. On a worker error, call `tpl:fail` with the worker's `errorId`, `description` and `hint`:
    `retry` for errors that may pass (a time budget), `failed` for errors that will come again (a
    template that does not compile).
@@ -185,7 +185,8 @@ unchanged.
 
 ### Module (`tpl.…`)
 
-`tpl.job_open`, `tpl.target_ambiguous`, `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`
+`tpl.job_open`, `tpl.target_ambiguous`, `tpl.requester_reserved`, `tpl.upgrade_object_failed`,
+`tpl.upgrade_mark_failed`, `tpl.upgrade_systemic`
 and the rooms `tpl/active` and `tpl/requests` are new in version 0.2.0.
 
 | Id | Status | Meaning |

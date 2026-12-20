@@ -6,12 +6,13 @@ A document is asked for with an operation, made by a drone and filed as a `dms:D
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The
 rendering itself is described in [README.md](README.md).
 
-> **Version 0.2.0 needs kernel 0.12.4 or later** (module interface `i3cm:module@0.11.0`). It
-> grants rights through rooms instead of conditions (see [Rooms and rights](#rooms-and-rights)
-> and [decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)); a kernel
-> from 0.12 on refuses profiles with conditions, so version 0.1.9 no longer loads there. After the
-> upgrade, the stock of 0.1.x is brought over with the operation `upgradeStock` (see
-> [Upgrading from 0.1.x](#upgrading-from-01x)).
+> **Version 0.2.x needs kernel 0.12.4 or later** (module interface `i3cm:module@0.11.0`; this file
+> describes 0.2.3). It grants rights through rooms instead of conditions (see [Rooms and
+> rights](#rooms-and-rights) and [decision
+> 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)); a kernel from 0.12 on
+> refuses profiles with conditions, so version 0.1.9 no longer loads there. After the upgrade, the
+> stock of 0.1.x is brought over with the operation `upgradeStock` (see [Upgrading from
+> 0.1.x](#upgrading-from-01x)).
 
 Contents:
 
@@ -66,7 +67,7 @@ The module does not render. Every document goes through a drone.
 | `ops/component/` | Crate `tpl-ops`: the WebAssembly component that connects `tpl-logic` to the kernel |
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`, `i3cm:module@0.11.0`), a copy from the kernel |
 
-The module is called `tpl`, version `0.2.0`, for kernel 0.12.4 or later (`minKernel`). It
+The module is called `tpl`, version `0.2.3`, for kernel 0.12.4 or later (`minKernel`). It
 requires the modules `base` and `dms`. It has three rooms: `tpl`, `tpl/active` and `tpl/requests` (see [Rooms and rights](#rooms-and-rights)).
 
 The three workers are in `worker/` (`templates`), `worker-office/` (`templates-office`)
@@ -79,8 +80,8 @@ All types are in the namespace `tpl`.
 ### `tpl:Template`
 
 A document template. The object has content: the template file. That is a Typst source
-(`engine` `typst`), a Word document with tags (`engine` `docx`) or an OpenDocument text
-with tags (`engine` `odt`).
+(`engine` `typst`), a Word document with tags (`engine` `docx`), an OpenDocument text
+with tags (`engine` `odt`) or a LaTeX source with tags (`engine` `latex`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
@@ -424,24 +425,42 @@ one by hand gets the kernel's `room.not_empty` while an open job still lies in i
 
 ## Upgrading from 0.1.x
 
-Steps for the operator and the tenant administrator:
+Steps for the operator (0 to 2) and the tenant administrator (3 and 4):
 
 0. **Before the upgrade**, check each tenant for active templates the module's carrier could
    not place (see [Known limitations](#known-limitations)): an active template that carries a
    type of another module as well, and a hidden active template. Retire, unhide or clean them
    up first; otherwise the kernel's rules run fails and holds the module in that tenant.
-1. Upgrade the kernel to 0.12.4 or later, then install `tpl` 0.2.0 (and `dms` 0.5.1 or later,
-   which `tpl` requires). The kernel loads the new version in every tenant: it creates the
-   rooms `tpl/active` and `tpl/requests` and runs the module's rules over the whole stock (in
-   chunks of 1,000 objects), which places the active templates. **Until that run is through,
-   the module's operations and every write of its types answer `module.upgrade_pending`
+1. Upgrade the kernel to 0.12.4 or later, then install `tpl` 0.2.3 (and `dms` 0.5.1 or later, which
+   `tpl` requires; the tags `v0.2.0` and `v0.2.1` have no package). The kernel loads the new version
+   in every tenant: it creates the rooms `tpl/active` and `tpl/requests` and runs the module's rules
+   over the whole stock (in chunks of 1,000 objects), which places the active templates. When you
+   install on running servers (see step 2 for the order with the servers stopped): **until that run
+   is through, the module's operations and every write of its types answer `module.upgrade_pending`
    (409) in that tenant; reads work.** Version 0.1.9 does not load on such a kernel
    (`module.conditions_unsupported`): its profiles carry conditions.
-2. Once operations answer again, in each tenant, an account with `tpl:admin` (or a tenant administrator) calls
-   `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an answer has no
-   `more`**. See [`upgradeStock`](#upgradestock). Users see their earlier jobs only after this
-   and their next request.
-3. If the last answer has `failed` above 0, look at `failedIds` (and the `tpl:UpgradeFailure`
+2. **Kernel 0.12.5 or later: accept `tpl:user` as `dropped`.** The kernel's command `i3cm-server
+   upgrade-012` lists per tenant, under `dropped`, every assigned profile whose earlier rows carried
+   a condition. `tpl:user` of 0.1.x had five such rows (read active templates, read the assets of
+   active templates, read own jobs, read own runs, delete own finished jobs). So every tenant where
+   `tpl:user` is assigned, directly or through `tpl:author`, shows `dropped:tpl:user` under
+   `attention`, with the reason `condition`. Accepting it is correct: in 0.2.x the room `tpl/active`
+   and the request rooms replace those conditions, the assignments of `tpl:user` stay and give the
+   new rows, and the module builds no replacement assignments (it has no `upgrade` hook; an account
+   gets `tpl:requester` at its next request). With every server stopped, run `i3cm-server
+   upgrade-012 --accept-dropped <tenant>` for each such tenant, at the point the kernel's operator
+   guide names in its order for the upgrade to 0.12 (after the start migration and the module sync,
+   before the servers start again). Install `tpl` 0.2.3 before that point: `--apply` refuses while
+   an active module is not loaded (`upgrade.modules_not_ready`), and 0.1.9 does not load. In that
+   order the rules run during `--apply`, and tenants do not answer `module.upgrade_pending` once the
+   servers are up. The command accepts every entry of the tenant that needs acceptance, so read the
+   entries of other modules first. The kernel serves the tenant without the acceptance, and
+   `upgradeStock` does not depend on it, but `upgrade-012 --finish` waits until it is given.
+3. Once operations answer again, in each tenant, an account with `tpl:admin` (or a tenant
+   administrator) calls `tpl:upgradeStock {}`, then again with the `next` of each answer, **until an
+   answer has no `more`**. See [`upgradeStock`](#upgradestock). Users see their earlier jobs only
+   after this and their next request.
+4. If the last answer has `failed` above 0, look at `failedIds` (and the `tpl:UpgradeFailure`
    objects in the room `tpl`), clear the cause, and run again with `{"retryFailed": true}`.
 
 What happens to the data:
@@ -1094,8 +1113,8 @@ go through `store` and `fail`. It never attaches a `tpl:Attempt` (see
 3. Call `tpl:jobInput` with `{"id": <job>}`.
 4. Run the worker named in `worker` with `task` and the inputs. For each input, read the
    content of `object`, check it against `sha256` and pass it under `name`.
-5. On success, upload the worker's file to the kernel and call `tpl:store` with the upload
-   handle.
+5. On success, upload the worker's file to the kernel and call `tpl:store` with the ticket
+   (`tk_…`) the upload answered.
 6. On an error, call `tpl:fail`.
 
 A drone may repeat any of these calls after a lost answer. `jobInput` answers the same for
@@ -1262,7 +1281,7 @@ Request and answer:
 {
   "id": "J",
   "status": "done",
-  "upload": "upl_d",
+  "upload": "tk_…",
   "mediaType": "application/pdf",
   "toolVersion": "templates@0.1.0",
   "metrics": { "pages": 1 }
@@ -1324,7 +1343,7 @@ Errors:
 | `tpl.no_module_room` | 404 | The job has no `targetRoom` and the room `tpl` is missing; `params.room` is `tpl` |
 | `tpl.order_result` | 400 | The kernel did not report the created document |
 
-Errors of the kernel are passed on, for example an unknown upload handle or a job whose
+Errors of the kernel are passed on, for example an unknown ticket or a job whose
 version changed.
 
 ### `fail`

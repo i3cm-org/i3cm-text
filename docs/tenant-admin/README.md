@@ -22,8 +22,8 @@ rights that reach the root room (its carrier files documents in every room and r
 type to link them), so activation reports them as `red`; that is expected
 ([0002](../decisions/0002-carrier-reads-every-type.md)).
 
-This page describes version 0.2.0, for kernel 0.12.4 or later. For 0.1.9, profiles carry
-conditions and there are no request rooms.
+This page describes version 0.2.x, for kernel 0.12.4 or later. In 0.1.9, profiles carried
+conditions and there were no request rooms.
 
 **After an upgrade from 0.1.x**, bring the stock over once: as `tpl:admin` (or as tenant
 administrator) call `upgradeStock` until an answer has no `more`:
@@ -34,13 +34,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 # then again with {"next": <next of the answer>} while the answer has "more": true
 ```
 
-Until the kernel has run the module's rules over the tenant's stock after the upgrade, the call
-answers `module.upgrade_pending` (409); try again later. It moves earlier jobs and runs into
-the requesters' request rooms; a requester sees them again
-after their next request. If the last answer has `failed` above 0, the objects in `failedIds`
-could not be moved and are marked (`tpl:UpgradeFailure` in the room `tpl`); clear the cause and
-run again with `{"retryFailed": true}`. Details:
-[MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
+The operator's part comes first: the kernel upgrade and, on kernel 0.12.5 or later, accepting the
+profile `tpl:user` that the kernel's `upgrade-012` lists as `dropped` (see
+[../operator/README.md](../operator/README.md#upgrades)). `upgradeStock` does not wait for that
+acceptance. Until the kernel has run the module's rules over the tenant's stock after the upgrade,
+the call answers `module.upgrade_pending` (409); try again later. It moves earlier jobs and runs
+into the requesters' request rooms; a requester sees them again after their next request. If the
+last answer has `failed` above 0, the objects in `failedIds` could not be moved and are marked
+(`tpl:UpgradeFailure` in the room `tpl`); clear the cause and run again with `{"retryFailed":
+true}`. Details: [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
 
 ## Profiles
 
@@ -136,7 +138,7 @@ tenant produces jobs that stay `open`.
 Since 0.2.0 no right carries a condition
 ([0021](../decisions/0021-rights-through-rooms-without-conditions.md)). Active templates lie in
 `tpl/active` as well, placed there by a rule; `tpl:user` reads them there. Each account's jobs and
-runs lie in its own request room below `tpl/requests`. Version 0.2.0 needs kernel 0.12.4 or
+runs lie in its own request room below `tpl/requests`. Version 0.2.x needs kernel 0.12.4 or
 later.
 
 After an upgrade from 0.1.x: call `upgradeStock` until it has no `more` (see the top of this

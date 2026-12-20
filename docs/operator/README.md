@@ -56,29 +56,44 @@ docker compose -f deploy/compose.yaml restart server
 
 - **Module:** install the new package; tenants keep their templates, jobs and documents. The
   module has no lifecycle hooks, so nothing holds a new version back in a tenant.
-- **From 0.1.x to 0.2.0:** before the upgrade, check each tenant for active templates that also
+- **From 0.1.x to 0.2.x:** before the upgrade, check each tenant for active templates that also
   carry a type of another module, or are hidden: the module's carrier cannot place them, and the
-  kernel's rules run would fail with `placement.denied` and hold the module in that tenant.
-  Retire, unhide or clean them up first. Upgrade the kernel to 0.12.4 or later (it no longer
-  loads 0.1.9) and install 0.2.0. The kernel then runs the module's rules over the whole stock
-  of each tenant; **until that run is through, the module's operations and writes of its types
-  answer `module.upgrade_pending` (409) there, reads work.** Then, in each tenant, an account
-  with `tpl:admin` (or a tenant administrator) calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with
-  `{"next": …}` from each answer, **until an answer has no `more`**. It moves the jobs and runs
-  of 0.1.x into the requesters' request rooms. If the last answer has `failed` above 0, clear the
-  cause and run again with `{"retryFailed": true}`. A call that ends with the kernel's
-  `module.timeout` wrote nothing: repeat it with the same `next` and a smaller `limit` (default
-  50). `tpl.upgrade_systemic` means the same error hit several objects: fix the cause, then run again without `next` and without `retryFailed`; marked objects are passed over, the rest is tried. Use `retryFailed` only to retry the marked objects. Details and the behaviour changes:
-  [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
+  kernel's rules run would fail with `placement.denied` and hold the module in that tenant. Retire,
+  unhide or clean them up first. Upgrade the kernel to 0.12.4 or later (it no longer loads 0.1.9)
+  and install 0.2.3. The kernel then runs the module's rules over the whole stock of each tenant;
+  when you install on running servers, **until that run is through, the module's operations and
+  writes of its types answer `module.upgrade_pending` (409) there, reads work.** **On kernel 0.12.5
+  or later, accept `tpl:user` as `dropped`:** the kernel's `i3cm-server upgrade-012` lists
+  `tpl:user` under `dropped` (reason `condition`) in every tenant where it is assigned (directly or
+  through `tpl:author`), because its rows in 0.1.x carried conditions, and the tenant is in
+  `attention` (`dropped:tpl:user`). That is expected and correct to accept: the room `tpl/active`
+  and the request rooms replace the conditions, the assignments of `tpl:user` stay, and the module
+  builds no replacement assignments. With every server stopped, run `i3cm-server upgrade-012
+  --accept-dropped <tenant>` for each such tenant, where the kernel's operator guide places it in
+  its order for the upgrade to 0.12 (after the start migration and the module sync, before the
+  servers start again). Install 0.2.3 before that point: `--apply` refuses while an active module is
+  not loaded (`upgrade.modules_not_ready`), and 0.1.9 does not load. In that order the rules run
+  during `--apply`, and tenants do not answer `module.upgrade_pending` once the servers are up. It
+  accepts every entry of the tenant, so read the entries of other modules first. Tenants are served
+  without it, but `upgrade-012 --finish` waits for it. Then, with the servers running, in each
+  tenant, an account with `tpl:admin` (or a tenant administrator) calls `POST
+  /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each answer, **until an
+  answer has no `more`**. It moves the jobs and runs of 0.1.x into the requesters' request rooms. If
+  the last answer has `failed` above 0, clear the cause and run again with `{"retryFailed": true}`.
+  A call that ends with the kernel's `module.timeout` wrote nothing: repeat it with the same `next`
+  and a smaller `limit` (default 50). `tpl.upgrade_systemic` means the same error hit several
+  objects: fix the cause, then run again without `next` and without `retryFailed`; marked objects
+  are passed over, the rest is tried. Use `retryFailed` only to retry the marked objects. Details
+  and the behaviour changes: [MODULE.md, Upgrading from 0.1.x](../../MODULE.md#upgrading-from-01x).
 - **Workers:** install the new package and restart. Open jobs are rendered by whichever version
   the drones run when they take them. A job records the tool version in `toolVersion` and in
   `tpl:Generated.engine`.
 - **Templates and upgrades:** a job fails with `tpl.template_changed` if its template changed
   after the request; an upgrade of the module or a worker does not change templates.
-- **Kernel 0.12:** the next milestone replaces `tpl` by the mandatory module `text`. How an
+- **Module `text`:** the next milestone replaces `tpl` by the mandatory module `text`. How an
   instance with `tpl` active gets there is an **open question**; see
-  [../next-milestone.md](../next-milestone.md). Do not plan a kernel upgrade of such an instance
-  before that path is published.
+  [../next-milestone.md](../next-milestone.md). This does not hold a kernel upgrade back: `tpl`
+  0.2.x runs on kernel 0.12.4 and later.
 
 ## Day to day
 
