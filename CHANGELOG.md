@@ -1,11 +1,12 @@
 # Changelog of the module `tpl`
 
-## 0.3.0-alpha.1 (unreleased)
+## 0.3.0-alpha.1 (2026-12-20)
 
 For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface
 `i3cm:module@0.11.0`). Requires `base`, `dms` and `tasks`; built against `dms` 0.6.0-alpha.2 and
-`tasks` 0.7.0-alpha.11. A pre-release: the new flow is covered by the native tests and not yet
-tested end to end against a running kernel with drones. After the upgrade, stop the drones, call
+`tasks` 0.7.0-alpha.11. A pre-release: the new flow is covered by the native tests and was tried against a running
+kernel 0.12.8 with `dms` 0.6.0-alpha.4 and `tasks` 0.7.0-alpha.11, with simulated drones (no
+real rendering). After the upgrade, stop the drones, call
 `tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`, check the
 assignment of `tpl:renderer` and start the drones with their new configuration ([MODULE.md,
 Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
