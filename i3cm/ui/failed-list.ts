@@ -1,0 +1,392 @@
+import { ApiError, I3cmElement, el, loadBatches, pageHref, type Api } from "@i3cm/ui";
+import {
+  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, type Outcome,
+} from "./common.ts";
+import { goToNode, templateRow } from "./template-list.ts";
+import { stateView } from "./state.ts";
+
+/** Ids per page of the list, objects per batch read with references, documents per call. */
+export const PAGE = 200;
+export const BATCH = 50;
+export const PER_CALL = 50;
+
+/** A failed document as the list shows it: only attributes of `tpl:Rendering`, never a title. */
+export interface FailedRow { id: string; requestedAt: string; attempts: string; errorId: string; state: string; template: string | null }
+/** A template of a group: name and status, or null when the caller cannot read it. */
+export interface TemplateInfo { name: string; status: string }
+/** What an opened row holds. */
+interface Detail { node: string | null; error: string | null; failure: unknown; loading: boolean; downloading: boolean }
+
+type Obj = { id?: unknown; parts?: unknown; references?: unknown };
+const text = (v: unknown): string => (v == null ? "" : String(v));
+
+/** The row of a document from a batch read with references. */
+export function failedRow(o: Obj): FailedRow {
+  const parts = Array.isArray(o.parts) ? (o.parts as Array<{ type?: string; attributes?: Record<string, unknown> }>) : [];
+  const a = parts.find((p) => p.type === "tpl:Rendering")?.attributes ?? {};
+  const refs = (o.references ?? {}) as Record<string, unknown>;
+  const tpl = Array.isArray(refs.template) && typeof refs.template[0] === "string" ? refs.template[0] : null;
+  return { id: text(o.id).toLowerCase(), requestedAt: text(a.requestedAt), attempts: text(a.attempts), errorId: text(a.errorId), state: text(a.state), template: tpl };
+}
+
+/** Objects with their references, in batches of 50 (the kernel's limit with references). */
+export async function loadWithReferences(api: Api, ids: string[]): Promise<Obj[]> {
+  const out: Obj[] = [];
+  for (const part of chunks(ids, BATCH)) {
+    const r = await api("/v1/objects/batch", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: part, references: true }),
+    });
+    const body = (await r.json()) as { objects?: Obj[] };
+    out.push(...(body.objects ?? []));
+  }
+  return out;
+}
+
+/** The document an error names in its params, if it names one. */
+export function namedDocument(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  const p = e.params ?? {};
+  for (const k of ["document", "id", "object"]) if (typeof p[k] === "string") return (p[k] as string).toLowerCase();
+  return null;
+}
+
+const RENDERINGS = "tpl:renderings";
+const R = encodeURIComponent(RENDERINGS);
+
+/**
+ * `<tpl-failed-list>`: the failed documents the caller reads (named filter
+ * `@tpl:failedRenderings`), grouped by template and error id, with their details in the row and
+ * `retry` and `discard` for one or many. Opened for a node, the page pins that document on top.
+ */
+export class FailedListElement extends I3cmElement {
+  order: string[] = [];
+  rows = new Map<string, FailedRow>();
+  templates = new Map<string, TemplateInfo | null>();
+  /** The last id read: the next page starts after it. */
+  cursor: string | null = null;
+  ended = false;
+  selected = new Set<string>();
+  open = new Set<string>();
+  details = new Map<string, Detail>();
+  pinned: FailedRow | null = null;
+  pinnedMissing = false;
+  marked: string | null = null;
+  busy = false;
+  asking = false;
+  loading = false;
+  failure: unknown = null;
+  result: HTMLElement | null = null;
+  /** Pages read so far; reading again reads as many. */
+  pagesRead = 0;
+  private started = false;
+  private seq = 0;
+
+  override update(): void {
+    if (!this.api) return;
+    if (!this.started) {
+      this.started = true;
+      this.addEventListener("i3cm-changed", () => void this.refresh());
+      void this.refresh();
+    }
+  }
+
+  /** Read the list again from the start; the selection keeps the ids still listed. */
+  async refresh(): Promise<void> {
+    const mine = ++this.seq;
+    this.loading = true;
+    this.draw();
+    try {
+      const order: string[] = [];
+      const rows = new Map<string, FailedRow>();
+      let after: string | null = null;
+      let ended = false;
+      // as many pages as were read before, at least one
+      const pages = Math.max(1, this.pagesRead);
+      let read = 0;
+      for (let i = 0; i < pages && !ended; i++) {
+        const page = await this.page(after);
+        if (mine !== this.seq) return;
+        read++;
+        if (!page.ids.length) ended = true;
+        else after = page.ids[page.ids.length - 1];
+        for (const r of page.rows) if (!rows.has(r.id)) { rows.set(r.id, r); order.push(r.id); }
+      }
+      const pinned = await this.loadPinned();
+      if (mine !== this.seq) return;
+      await this.loadTemplates([...rows.values(), ...(pinned ? [pinned] : [])]);
+      if (mine !== this.seq) return;
+      Object.assign(this, { order, rows, cursor: after, ended, pinned, pagesRead: read });
+      for (const id of [...this.selected]) if (!rows.has(id) && pinned?.id !== id) this.selected.delete(id);
+      this.failure = null;
+    } catch (e) {
+      if (mine !== this.seq) return;
+      this.failure = e;
+    }
+    this.loading = false;
+    this.draw();
+    if (this.pinned && !this.details.has(this.pinned.id)) void this.loadDetail(this.pinned.id);
+  }
+
+  /** Load the next page. The list ends only with an empty page. */
+  async more(): Promise<void> {
+    if (this.ended || this.loading) return;
+    const mine = ++this.seq;
+    this.loading = true;
+    this.draw();
+    try {
+      const page = await this.page(this.cursor);
+      await this.loadTemplates(page.rows);
+      if (mine !== this.seq) return;
+      this.pagesRead++;
+      if (!page.ids.length) this.ended = true;
+      else this.cursor = page.ids[page.ids.length - 1];
+      for (const r of page.rows) if (!this.rows.has(r.id)) { this.rows.set(r.id, r); this.order.push(r.id); }
+    } catch (e) {
+      if (mine !== this.seq) return;
+      this.failure = e;
+    }
+    this.loading = false;
+    this.draw();
+  }
+
+  /** One page of ids after `after`, with the rows of the documents that are still failed. */
+  private async page(after: string | null): Promise<{ ids: string[]; rows: FailedRow[] }> {
+    const q = `/v1/types/tpl%3ARendering/objects?where=@tpl:failedRenderings&limit=${PAGE}${after ? `&after=${encodeURIComponent(after)}` : ""}`;
+    const list = (await (await this.api(q)).json()) as Array<{ id?: string }>;
+    const ids = (Array.isArray(list) ? list : []).map((x) => text(x.id)).filter(Boolean);
+    const objects = ids.length ? await loadWithReferences(this.api, ids) : [];
+    return { ids, rows: objects.map(failedRow).filter((r) => r.state === "failed") };
+  }
+
+  /** The document of the node the page was opened for, if any. */
+  private async loadPinned(): Promise<FailedRow | null> {
+    this.pinnedMissing = false;
+    const id = this.context?.id;
+    if (!id) return null;
+    const [o] = await loadWithReferences(this.api, [id]);
+    const row = o ? failedRow(o) : null;
+    if (!row || row.state !== "failed") {
+      this.pinnedMissing = true;
+      return null;
+    }
+    this.open.add(row.id);
+    return row;
+  }
+
+  /** Names and statuses of the templates not read yet; one the caller cannot read is null. */
+  private async loadTemplates(rows: FailedRow[]): Promise<void> {
+    const want = [...new Set(rows.map((r) => r.template).filter((t): t is string => !!t && !this.templates.has(t)))];
+    if (!want.length) return;
+    const got = await loadBatches<{ id?: unknown; parts?: unknown }>(this.api, want);
+    for (const id of want) this.templates.set(id, null);
+    for (const o of got) {
+      const r = templateRow(o);
+      this.templates.set(r.id.toLowerCase(), { name: r.name, status: r.status });
+    }
+  }
+
+  /** Open or close a row; opening reads its error text through the node `locate` finds. */
+  async toggle(id: string): Promise<void> {
+    if (this.open.has(id)) {
+      this.open.delete(id);
+      this.draw();
+      return;
+    }
+    this.open.add(id);
+    await this.loadDetail(id);
+  }
+
+  private async loadDetail(id: string): Promise<void> {
+    const d: Detail = this.details.get(id) ?? { node: null, error: null, failure: null, loading: false, downloading: false };
+    this.details.set(id, d);
+    if (d.error != null || d.loading) { this.draw(); return; }
+    d.loading = true;
+    this.draw();
+    try {
+      d.node ??= await locate(this.api, RENDERINGS, id);
+      if (!d.node) throw new Error(this.t("tpl-ui-no-node"));
+      d.error = await (await this.api(`/v1/aspects/${R}/file?node=${encodeURIComponent(d.node)}&name=error.txt`)).text();
+      d.failure = null;
+    } catch (e) {
+      d.failure = e;
+    }
+    d.loading = false;
+    this.draw();
+  }
+
+  /** Download the data of a document through `api`. */
+  async downloadData(id: string): Promise<void> {
+    const d = this.details.get(id);
+    if (!d || d.downloading) return;
+    d.downloading = true;
+    this.draw();
+    try {
+      d.node ??= await locate(this.api, RENDERINGS, id);
+      if (!d.node) throw new Error(this.t("tpl-ui-no-node"));
+      await download(this.api, `/v1/aspects/${R}/file?node=${encodeURIComponent(d.node)}&name=data.json`, `${id}.json`);
+    } catch (e) {
+      d.failure = e;
+    }
+    d.downloading = false;
+    this.draw();
+  }
+
+  /** The selected documents in the order of the list. */
+  chosen(): string[] {
+    const all = [...(this.pinned ? [this.pinned.id] : []), ...this.order];
+    return [...new Set(all)].filter((id) => this.selected.has(id));
+  }
+
+  /** `retry` or `discard` for the selection, 50 per call, one call after the other. */
+  async act(op: "retry" | "discard"): Promise<void> {
+    const ids = this.chosen();
+    if (!ids.length || this.busy) return;
+    this.busy = true;
+    this.asking = false;
+    this.marked = null;
+    this.result = null;
+    this.draw();
+    const out: Outcome = emptyOutcome();
+    let failed: unknown = null;
+    for (const part of chunks(ids, PER_CALL)) {
+      try {
+        addAnswer(out, await operation(this.api, op, { documents: part }));
+        for (const id of part) this.selected.delete(id);
+      } catch (e) {
+        failed = e;
+        this.marked = namedDocument(e);
+        break;
+      }
+    }
+    const label = (id: string) => id.slice(0, 8);
+    this.result = el("div", { class: "tpl-result" },
+      failed ? errorView(failed) : null,
+      failed ? el("p", { class: "tpl-status" }, this.t("tpl-ui-stopped", { count: this.selected.size })) : null,
+      outcomeView(this.t, out, label));
+    this.busy = false;
+    if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: ids });
+    else this.draw();
+  }
+
+  private checkbox(ids: string[], label: string): HTMLElement {
+    const all = ids.length > 0 && ids.every((id) => this.selected.has(id));
+    return el("input", {
+      type: "checkbox", checked: all, "aria-label": label, "data-ids": ids.join(","),
+      onchange: (ev: Event) => {
+        const on = !!(ev.target as HTMLInputElement | null)?.checked;
+        for (const id of ids) {
+          if (on) this.selected.add(id);
+          else this.selected.delete(id);
+        }
+        this.draw();
+      },
+    });
+  }
+
+  private row(r: FailedRow): HTMLElement[] {
+    const t = this.t;
+    const out = [el("tr", { "data-id": r.id, class: r.id === this.marked ? "tpl-row tpl-marked" : "tpl-row" },
+      el("td", {}, this.checkbox([r.id], t("tpl-ui-select-one"))),
+      el("td", {}, r.requestedAt),
+      el("td", {}, r.attempts),
+      el("td", {}, r.errorId),
+      el("td", { class: "tpl-id" }, r.id.slice(0, 8)),
+      el("td", {}, el("button", { type: "button", class: "tpl-details", "aria-expanded": this.open.has(r.id) ? "true" : "false",
+        onclick: () => void this.toggle(r.id) }, t("tpl-ui-details"))))];
+    if (this.open.has(r.id)) out.push(el("tr", { class: "tpl-detail-row", "data-detail": r.id }, el("td", { colspan: "6" }, this.detail(r))));
+    return out;
+  }
+
+  private detail(r: FailedRow): HTMLElement {
+    const t = this.t;
+    const d = this.details.get(r.id);
+    const resolve = document.createElement("tpl-resolve") as HTMLElement & Record<string, unknown>;
+    resolve.setAttribute("document", r.id);
+    resolve.setAttribute("state", r.state);
+    Object.assign(resolve, { api: this.api, t: this.t, lang: this.lang, theme: this.theme, context: null });
+    return el("div", { class: "tpl-detail" },
+      d?.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
+      d?.error != null ? el("pre", { class: "tpl-error-text" }, d.error) : null,
+      d?.failure ? errorView(d.failure) : null,
+      el("button", { type: "button", class: "tpl-download", "aria-busy": d?.downloading ? "true" : "false", disabled: !!d?.downloading,
+        onclick: () => void this.downloadData(r.id) }, t("tpl-ui-download-data")),
+      d?.node ? el("p", { class: "tpl-address" }, t("tpl-ui-address"), " ",
+        el("a", { href: pageHref("tpl", "renderings", { a: RENDERINGS, n: d.node }) }, r.id)) : null,
+      resolve);
+  }
+
+  private groups(): HTMLElement[] {
+    const t = this.t;
+    const byTemplate = new Map<string, FailedRow[]>();
+    for (const id of this.order) {
+      const r = this.rows.get(id);
+      if (!r || r.id === this.pinned?.id) continue;
+      const info = r.template ? this.templates.get(r.template) : null;
+      const key = info ? (r.template as string) : "";
+      (byTemplate.get(key) ?? byTemplate.set(key, []).get(key) ?? []).push(r);
+    }
+    const keys = [...byTemplate.keys()].sort((a, b) => {
+      if (!a) return 1;
+      if (!b) return -1;
+      return (this.templates.get(a)?.name ?? "").localeCompare(this.templates.get(b)?.name ?? "");
+    });
+    return keys.map((key) => {
+      const rows = byTemplate.get(key) ?? [];
+      const info = key ? this.templates.get(key) ?? null : null;
+      const head = info
+        ? el("div", { class: "tpl-group-head" },
+          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group")),
+          el("button", { type: "button", class: "tpl-link tpl-template-link", onclick: () => void goToNode(this.api, "tpl:templates", key) }, info.name || key),
+          " ", stateView(t, "tpl:Template", "status", info.status),
+          ` (${rows.length})`,
+          info.status !== "active" ? el("p", { class: "tpl-hint" }, t("tpl-ui-template-not-active")) : null)
+        : el("div", { class: "tpl-group-head" },
+          this.checkbox(rows.map((r) => r.id), t("tpl-ui-select-group")),
+          el("span", { class: "tpl-unreadable" }, t("tpl-ui-template-unreadable")), ` (${rows.length})`);
+      const byError = new Map<string, FailedRow[]>();
+      for (const r of rows) (byError.get(r.errorId) ?? byError.set(r.errorId, []).get(r.errorId) ?? []).push(r);
+      return el("section", { class: "tpl-group", "data-template": key },
+        head,
+        [...byError.entries()].map(([errorId, rs]) => el("div", { class: "tpl-error-group", "data-error": errorId },
+          el("h4", {}, errorId || t("tpl-ui-no-error-id"), ` (${rs.length})`),
+          el("table", { class: "tpl-rows" },
+            el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, t("tpl-renderings--label-requested")),
+              el("th", {}, t("tpl-renderings--label-attempts")), el("th", {}, t("tpl-renderings--label-error")),
+              el("th", {}, t("tpl-ui-id")), el("th", {}, ""))),
+            el("tbody", {}, rs.flatMap((r) => this.row(r)))))));
+    });
+  }
+
+  draw(): void {
+    const t = this.t;
+    const n = this.chosen().length;
+    const listed = [...(this.pinned ? [this.pinned.id] : []), ...this.order.filter((id) => id !== this.pinned?.id)];
+    const actions = el("div", { class: "tpl-actions" },
+      this.checkbox(listed, t("tpl-ui-select-all")), " ", t("tpl-ui-selected", { count: n }), " ",
+      el("button", { type: "button", class: "tpl-retry-selected", disabled: this.busy || !n, onclick: () => void this.act("retry") }, t("tpl-ui-retry")),
+      el("button", { type: "button", class: "tpl-discard-selected", disabled: this.busy || !n,
+        onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.draw(); } } }, t("tpl-ui-discard")),
+      this.asking ? question(t, t("tpl-ui-discard-question", { count: n }), () => void this.act("discard"), () => { this.asking = false; this.draw(); }) : null,
+      this.busy ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-sending")) : null,
+      this.result);
+    const pinned = this.pinned
+      ? el("section", { class: "tpl-pinned" }, el("h4", {}, t("tpl-ui-pinned")),
+        el("table", { class: "tpl-rows" }, el("tbody", {}, this.row(this.pinned))))
+      : this.pinnedMissing ? el("p", { class: "tpl-status tpl-pinned-missing" }, t("tpl-ui-pinned-missing")) : null;
+    const empty = !this.loading && !this.failure && !this.order.length && !this.pinned
+      ? el("p", { class: "tpl-empty" }, t("tpl-ui-failed-empty")) : null;
+    const more = !this.ended
+      ? el("button", { type: "button", class: "tpl-more", disabled: this.loading, onclick: () => void this.more() }, t("tpl-ui-load-more"))
+      : null;
+    const parts: Array<HTMLElement | null> = [
+      actions,
+      this.failure ? errorView(this.failure) : null,
+      pinned,
+      ...this.groups(),
+      empty,
+      this.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
+      more,
+    ];
+    this.replaceChildren(...parts.filter((x): x is HTMLElement => x != null));
+  }
+}

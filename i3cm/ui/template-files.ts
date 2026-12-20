@@ -1,0 +1,236 @@
+import { ApiError, I3cmElement, el, type Api } from "@i3cm/ui";
+import { errorView, locate, newKey, postJson } from "./common.ts";
+
+/** Media type and engine per extension of a template file; another extension is not sent. */
+export const TEMPLATE_FILES: Record<string, { mediaType: string; engine: string }> = {
+  typ: { mediaType: "text/x-typst", engine: "typst" },
+  docx: { mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", engine: "docx" },
+  odt: { mediaType: "application/vnd.oasis.opendocument.text", engine: "odt" },
+  tex: { mediaType: "application/x-tex", engine: "latex" },
+};
+
+/** The fixed names of the texts of a template in the aspect. */
+export const SAMPLE = "sample.json";
+export const DESCRIPTION = "description.md";
+
+/** A file the browser picked: the part of `File` the component uses. */
+export interface Picked { name: string; size: number; text(): Promise<string> }
+
+const ext = (name: string): string => {
+  const i = name.lastIndexOf(".");
+  return i < 0 ? "" : name.slice(i + 1).toLowerCase();
+};
+
+type Kind = "template" | "sample" | "description" | "asset";
+interface Pending { kind: Kind; file: Picked }
+
+const ASPECT = "tpl:templates";
+const A = encodeURIComponent(ASPECT);
+
+/**
+ * Upload a file with an upload token and attach it as the content of an object in one order
+ * (`content` with `ticket`, `filename`, `mediaType`, against the version read). A ticket the order
+ * did not use is released.
+ */
+export async function uploadContent(api: Api, id: string, version: number | null, file: Picked, mediaType: string): Promise<void> {
+  const tok = (await (await api("/v1/upload-tokens", { method: "POST" })).json()) as { token?: string; url?: string };
+  if (!tok.token || !tok.url) throw new Error("upload token without token or url");
+  const up = (await (await api(`${tok.url}?single=1&mediaType=${encodeURIComponent(mediaType)}`, {
+    method: "POST",
+    headers: { Authorization: `Upload ${tok.token}`, "X-Filename": encodeURIComponent(file.name) },
+    body: file as unknown as BodyInit,
+  })).json()) as { ticket?: string };
+  if (!up.ticket) throw new Error("upload without ticket");
+  const order: Record<string, unknown> = { ops: [{ op: "content", id, mediaType, filename: file.name, ticket: up.ticket }] };
+  if (version != null) order.expectVersions = { [id]: version };
+  try {
+    await postJson(api, "/v1/orders", order);
+  } catch (e) {
+    try {
+      await postJson(api, "/v1/tickets/release", { ticket: up.ticket });
+    } catch {
+      // the ticket expires on its own
+    }
+    throw e;
+  }
+}
+
+/**
+ * `<tpl-template-files>`, in the node of a template: sets or replaces the template file (upload
+ * and `content` in one order, which sets the file name and media type too), replaces the sample
+ * data and the description, and adds assets into the folder `assets`. Every call runs with the
+ * caller's rights; a refusal of the kernel is shown as it is.
+ */
+export class TemplateFilesElement extends I3cmElement {
+  node: string | null = null;
+  files: string[] = [];
+  content: { filename?: string; mediaType?: string } | null = null;
+  engine = "";
+  version: number | null = null;
+  pending: Pending | null = null;
+  message: HTMLElement | null = null;
+  /** The hint that the picked file does not fit `engine`; stays until the next pick. */
+  notice: HTMLElement | null = null;
+  busy = false;
+  private loadedFor: string | null = null;
+
+  override update(): void {
+    const id = this.context?.id ?? null;
+    if (!this.api || !id) return;
+    if (this.loadedFor !== id) {
+      this.loadedFor = id;
+      void this.load();
+    }
+  }
+
+  /** The node id: from the node the component stands in, else located. */
+  private async nodeId(): Promise<string | null> {
+    const n = this.context?.node?.node;
+    if (typeof n === "string" && n) return n;
+    const id = this.context?.id;
+    return id ? locate(this.api, this.context?.aspect || ASPECT, id) : null;
+  }
+
+  /** Read the node's files and the template's content, engine and version. */
+  async load(): Promise<void> {
+    const id = this.context?.id;
+    if (!id) return;
+    try {
+      this.node = await this.nodeId();
+      if (this.node) {
+        const d = (await (await this.api(`/v1/aspects/${A}/node?node=${encodeURIComponent(this.node)}`)).json()) as { files?: unknown };
+        this.files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === "string") : [];
+      }
+      const o = (await (await this.api(`/v1/objects/${encodeURIComponent(id)}`)).json()) as {
+        _version?: number; content?: { filename?: string; mediaType?: string } | null; parts?: Array<{ type?: string; attributes?: Record<string, unknown> }>;
+      };
+      this.version = typeof o._version === "number" ? o._version : null;
+      this.content = o.content ?? null;
+      const engine = o.parts?.find((p) => p.type === "tpl:Template")?.attributes?.engine;
+      this.engine = typeof engine === "string" ? engine : String(this.context?.attrs?.engine ?? "");
+      this.draw();
+    } catch (e) {
+      this.message = errorView(e);
+      this.draw();
+    }
+  }
+
+  /** Whether the node already has the file a pick would write. */
+  private exists(kind: Kind): boolean {
+    if (kind === "template") return !!this.content;
+    if (kind === "sample") return this.files.includes(SAMPLE);
+    if (kind === "description") return this.files.includes(DESCRIPTION);
+    return false;
+  }
+
+  /** A file was picked: check it, then ask where a file is replaced, else send it. */
+  async pick(kind: Kind, file: Picked | null | undefined): Promise<void> {
+    if (!file || this.busy) return;
+    this.message = null;
+    this.notice = null;
+    if (kind === "template") {
+      const known = TEMPLATE_FILES[ext(file.name)];
+      if (!known) {
+        this.pending = null;
+        this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-file-unknown-extension", { name: file.name }));
+        this.draw();
+        return;
+      }
+      if (this.engine && known.engine !== this.engine)
+        this.notice = el("p", { class: "tpl-hint tpl-engine-mismatch" }, this.t("tpl-ui-engine-mismatch", { engine: this.engine, file: known.engine }));
+    }
+    if (kind === "sample") {
+      try {
+        JSON.parse(await file.text());
+      } catch {
+        this.pending = null;
+        this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-sample-invalid"));
+        this.draw();
+        return;
+      }
+    }
+    this.pending = { kind, file };
+    if (this.exists(kind)) this.draw();
+    else await this.send();
+  }
+
+  /** Send the pending file. */
+  async send(): Promise<void> {
+    const p = this.pending;
+    const id = this.context?.id;
+    if (!p || !id || this.busy) return;
+    this.busy = true;
+    this.draw();
+    try {
+      if (p.kind === "template") {
+        await uploadContent(this.api, id, this.version, p.file, TEMPLATE_FILES[ext(p.file.name)].mediaType);
+      } else if (p.kind === "asset") {
+        const folder = await this.assetsFolder();
+        await this.api(`/v1/aspects/${A}/drop?node=${encodeURIComponent(folder)}&name=${encodeURIComponent(p.file.name)}`, {
+          method: "POST", headers: { "Idempotency-Key": newKey() }, body: p.file as unknown as BodyInit,
+        });
+      } else {
+        const name = p.kind === "sample" ? SAMPLE : DESCRIPTION;
+        if (!this.node) throw new Error(this.t("tpl-ui-no-node"));
+        await this.api(`/v1/aspects/${A}/file?node=${encodeURIComponent(this.node)}&name=${encodeURIComponent(name)}`, {
+          method: "PUT", headers: { "Idempotency-Key": newKey() }, body: p.file as unknown as BodyInit,
+        });
+      }
+      this.pending = null;
+      this.message = el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
+      this.busy = false;
+      this.changed();
+      await this.load();
+    } catch (e) {
+      this.busy = false;
+      this.pending = null;
+      this.message = errorView(e);
+      this.draw();
+    }
+  }
+
+  /** The node of the folder `assets` below the template: the child that is neither file nor object. */
+  private async assetsFolder(): Promise<string> {
+    if (!this.node) throw new Error(this.t("tpl-ui-no-node"));
+    const kids = (await (await this.api(`/v1/aspects/${A}/children?node=${encodeURIComponent(this.node)}`)).json()) as Array<{ node?: string; file?: boolean; id?: string | null }>;
+    const f = Array.isArray(kids) ? kids.find((k) => k && k.file === false && !k.id && typeof k.node === "string") : undefined;
+    if (!f?.node) throw new ApiError(404, { error_id: "aspect.no_folder", description: this.t("tpl-ui-no-assets-folder") });
+    return f.node;
+  }
+
+  private picker(kind: Kind, label: string, accept: string | null): HTMLElement {
+    return el("label", { class: "tpl-pick" }, label, " ",
+      el("input", { type: "file", accept, disabled: this.busy, "data-kind": kind,
+        onchange: (ev: Event) => {
+          const input = ev.target as HTMLInputElement | null;
+          void this.pick(kind, input?.files?.[0] as unknown as Picked | undefined);
+          if (input) input.value = "";
+        } }));
+  }
+
+  draw(): void {
+    const t = this.t;
+    const current = this.content?.filename
+      ? el("p", {}, t("tpl-ui-template-file", { name: this.content.filename }))
+      : el("p", { class: "tpl-status" }, t("tpl-ui-template-file-none"));
+    const pending = this.pending
+      ? el("div", { class: "tpl-pending" },
+        el("p", {}, t("tpl-ui-picked", { name: this.pending.file.name, size: this.pending.file.size })),
+        this.busy
+          ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-sending"))
+          : el("div", { class: "tpl-question", role: "group" },
+            el("span", {}, t("tpl-ui-replace-question")),
+            el("button", { type: "button", class: "tpl-yes", onclick: () => void this.send() }, t("tpl-ui-yes")),
+            el("button", { type: "button", class: "tpl-no", onclick: () => { this.pending = null; this.draw(); } }, t("tpl-ui-no"))))
+      : null;
+    this.replaceChildren(el("div", { class: "tpl-files" },
+      current,
+      this.picker("template", t("tpl-ui-pick-template"), ".typ,.docx,.odt,.tex"),
+      this.picker("sample", t("tpl-ui-pick-sample"), ".json,application/json"),
+      this.picker("description", t("tpl-ui-pick-description"), ".md,text/markdown"),
+      this.picker("asset", t("tpl-ui-pick-asset"), null),
+      pending,
+      this.notice,
+      this.message));
+  }
+}
