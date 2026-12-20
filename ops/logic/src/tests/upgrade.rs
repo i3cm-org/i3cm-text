@@ -1,14 +1,16 @@
-//! `upgradeStock` against the stateful test host: who may call it, a mixed stock, frozen objects,
-//! a failing write, its mark, a failing mark and `retryFailed`.
+//! `upgradeStock` against the stateful test host: who may call it, the settings, the runs of 0.1,
+//! the jobs of 0.2, the marks, a failing write, its mark, a failing mark and `retryFailed`.
+//!
+//! The case names U01 and on are local to this file; they only name the cases.
 
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::rooms::{
-    Setup, err, ok, old, request, requester_count, setup, the_room, total, upgrade_all,
-};
+use super::rooms::{Setup, err, ok, setup, the_room};
 use super::world::World;
-use crate::{ASSET, DOCUMENT, GENERATED, Host, JOB, RUN, SETTINGS, TEMPLATE, UPGRADE_FAILURE};
+use crate::{
+    ASSET, CONFIG, DOCUMENT, Host, JOB, RENDERING, RUN, SETTINGS, TASK, TEMPLATE, UPGRADE_FAILURE,
+};
 
 fn marks(w: &World) -> Vec<(String, String, Option<String>)> {
     let tpl = w.room("tpl");
@@ -29,11 +31,76 @@ fn call(w: &World, params: Value) -> Result<Value, String> {
     w.call("A", "upgradeStock", params)
 }
 
+/// `upgradeStock` as the administrator `A`, call after call until the answer has no `more`;
+/// returns the answers.
+pub(super) fn upgrade_all(w: &World, first: Value) -> Vec<Value> {
+    let mut params = first;
+    let mut answers = vec![];
+    loop {
+        let r = ok(w.call("A", "upgradeStock", params.clone()));
+        answers.push(r.clone());
+        if r.get("more").is_none() {
+            return answers;
+        }
+        assert!(answers.len() < 80, "upgradeStock does not end");
+        let limit = params.get("limit").cloned();
+        params = json!({ "next": r["next"] });
+        if let Some(l) = limit {
+            params["limit"] = l;
+        }
+    }
+}
+
+/// The sum of one counter over all answers, e.g. `"jobs.converted"` or `"jobs.dropped.failed"`.
+pub(super) fn total(answers: &[Value], path: &str) -> u64 {
+    answers
+        .iter()
+        .map(|a| path.split('.').fold(a, |v, k| &v[k]).as_u64().unwrap_or(0))
+        .sum()
+}
+
+/// A run of 0.1: in the room `tpl`.
+pub(super) fn old_run(w: &World, by: &str) -> String {
+    let tpl = w.room("tpl");
+    let id = w.object(&[(RUN, json!({ "filter": "@x:all", "total": 1 }))], &[&tpl]);
+    w.link(&id, "requestedBy", by);
+    id
+}
+
+/// A job of 0.2 as `request` left it, with its data; `state` open, done or failed.
+pub(super) fn job(s: &Setup, state: &str, by: &str) -> String {
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let id = w.object(
+        &[(
+            JOB,
+            json!({ "state": state, "worker": "templates", "requestedAt": "2026-11-01T09:00:00Z",
+                "documentDate": "2026-11-02", "templateHash": "sha256:t", "dataHash": "sha256:d",
+                "attempts": 1, "title": "Old letter", "targetRoom": s.docs }),
+        )],
+        &[&tpl],
+    );
+    w.link(&id, "template", &s.t);
+    w.link(&id, "requestedBy", by);
+    w.link(&id, "subjects", &s.doc);
+    w.set_text(&id, "tpl:data", r#"{"number":"1"}"#);
+    id
+}
+
+/// The documents waiting for their rendering in a room.
+fn waiting(w: &World, room: &str) -> Vec<String> {
+    w.in_room(room, RENDERING)
+}
+
+fn jobs_left(w: &World) -> usize {
+    w.in_room(&w.room("tpl"), JOB).len()
+}
+
 #[test]
-fn only_module_administrators_call_it() {
+fn u11_only_module_administrators_call_it() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    old(w, JOB, "done", "N");
+    job(&s, "done", "N");
     w.account("AU");
     w.assign("AU", "tpl:author", None);
     let before = w.snapshot_ids();
@@ -84,78 +151,160 @@ fn a_missing_module_room() {
     assert_eq!(e["params"]["room"], "tpl/requests");
 }
 
+pub(super) fn u01(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let j = job(&s, "open", "N");
+    w.set_text(&j, "tpl:error", "worker.budget: too slow");
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "jobs.converted"), 1);
+    assert!(w.obj(&j).is_none(), "the job is gone");
+    let docs = waiting(w, &s.docs);
+    assert_eq!(docs.len(), 1);
+    let d = w.obj(&docs[0]).unwrap();
+    assert_eq!(
+        d.parts[DOCUMENT],
+        json!({ "title": "Old letter", "documentDate": "2026-11-02" })
+            .as_object()
+            .unwrap()
+            .clone()
+    );
+    let r = &d.parts[RENDERING];
+    assert_eq!(r["state"], "open");
+    assert_eq!(r["templateHash"], "sha256:t");
+    assert_eq!(r["dataHash"], "sha256:d");
+    assert_eq!(r["attempts"], 1);
+    assert_eq!(d.texts["tpl:renderingData"], r#"{"number":"1"}"#);
+    assert_eq!(d.texts["tpl:renderingError"], "worker.budget: too slow");
+    assert_eq!(d.ends("concerns"), vec![s.doc.clone()]);
+    assert_eq!(d.ends("template"), vec![s.t.clone()]);
+    assert_eq!(d.ends("requestedBy"), vec!["N".to_string()]);
+    assert!(d.content.is_null());
+    // a drone takes it like a new one
+    assert!(
+        w.handle("tpl:system")
+            .query(RENDERING, &json!({ "where": "@tpl:openRenderings" }))
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == json!(docs[0]))
+    );
+}
+
 #[test]
-fn a_mixed_stock() {
+fn u01_an_open_job_becomes_a_document_waiting_for_its_rendering() {
+    u01(&Catalog::load());
+}
+
+pub(super) fn u02(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let req = w.add_room("N", &w.room("tpl/requests"));
+    let run = w.object(&[(RUN, json!({ "filter": "@x:all", "total": 2 }))], &[&req]);
+    let made: Vec<String> = (0..2)
+        .map(|i| {
+            let d = w.object(
+                &[(DOCUMENT, json!({ "title": format!("made {i}") }))],
+                &[&s.docs],
+            );
+            let j = job(&s, "done", "N");
+            w.link(&j, "result", &d);
+            w.link(&j, "run", &run);
+            (d, j)
+        })
+        .map(|(d, _)| d)
+        .collect();
+    // the second document is frozen: the link lies at the run, so it still works
+    w.freeze(&made[1]);
+    let versions: Vec<i64> = made.iter().map(|d| w.obj(d).unwrap().version).collect();
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "jobs.finished"), 2);
+    assert_eq!(answers.last().unwrap()["failed"], 0);
+    assert!(marks(w).is_empty());
+    assert_eq!(jobs_left(w), 0);
+    assert_eq!(w.obj(&run).unwrap().ends("documents"), made);
+    for (d, v) in made.iter().zip(versions) {
+        assert_eq!(w.obj(d).unwrap().version, v, "the document is unchanged");
+    }
+}
+
+#[test]
+fn u02_a_done_job_links_its_document_to_its_run() {
+    u02(&Catalog::load());
+}
+
+#[test]
+fn u03_u16_failed_and_incomplete_jobs_are_deleted() {
     let s = setup(&Catalog::load());
     let w = &s.w;
+    job(&s, "failed", "N");
+    let no_data = job(&s, "open", "N");
+    w.set_text(&no_data, "tpl:data", "not json");
+    // a job whose template is gone: built without the link
     let tpl = w.room("tpl");
-    // N asked for a document under 0.2.0 already: its room and assignment exist
-    ok(request(&s, "N", &s.doc));
-    let n_room = the_room(w, "N");
-    assert_eq!(requester_count(w, "N"), 1);
-    // the stock of 0.1.9: jobs and runs, a frozen job, an orphan, settings, a draft template and
-    // a document made from a template (filed in tpl because its job concerned no object)
-    let j1 = old(w, JOB, "done", "N");
-    let frozen = old(w, JOB, "done", "M");
-    w.freeze(&frozen);
-    let orphan = old(w, RUN, "", "GONE");
-    let r1 = old(w, RUN, "", "M");
-    let settings = w.object(&[(SETTINGS, json!({}))], &[&tpl]);
-    let draft = w.object(&[(TEMPLATE, json!({ "status": "draft" }))], &[&tpl]);
-    let generated = w.object(
-        &[(DOCUMENT, json!({ "title": "x" })), (GENERATED, json!({}))],
-        &[&tpl],
-    );
+    let bare = w.object(&[(JOB, json!({ "state": "open" }))], &[&tpl]);
+    w.set_text(&bare, "tpl:data", "{}");
     let answers = upgrade_all(w, json!({}));
-    assert_eq!(total(&answers, "jobs", "moved"), 2);
-    assert_eq!(total(&answers, "jobs", "frozen"), 1);
-    assert_eq!(total(&answers, "runs", "moved"), 1);
-    assert_eq!(total(&answers, "runs", "orphans"), 1);
-    let last = answers.last().unwrap();
-    assert_eq!(last["failed"], 0);
-    assert!(last.get("failedIds").is_none());
-    // N's old job went into its existing room: still one room and one assignment
-    assert_eq!(the_room(w, "N"), n_room);
-    assert!(w.in_room(&n_room, JOB).contains(&j1));
-    assert_eq!(requester_count(w, "N"), 1);
-    // M gets a room, without an assignment; the frozen job moved too
-    let m_room = the_room(w, "M");
-    assert_eq!(requester_count(w, "M"), 0);
-    assert!(w.in_room(&m_room, JOB).contains(&frozen));
-    assert!(w.in_room(&m_room, RUN).contains(&r1));
-    assert!(w.obj(&frozen).unwrap().frozen);
-    // what stays in tpl
-    for id in [&settings, &draft, &generated, &orphan, &s.t] {
-        assert!(w.obj(id).unwrap().rooms.contains(&tpl), "{id} stays in tpl");
+    assert_eq!(total(&answers, "jobs.dropped.failed"), 1);
+    assert_eq!(total(&answers, "jobs.dropped.incomplete"), 2);
+    assert_eq!(total(&answers, "jobs.converted"), 0);
+    assert_eq!(jobs_left(w), 0);
+}
+
+#[test]
+fn u04_a_second_run_writes_nothing() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    job(&s, "open", "N");
+    job(&s, "done", "N");
+    old_run(w, "M");
+    w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["sales:invoiceData"] }))],
+        &[&w.room("tpl")],
+    );
+    upgrade_all(w, json!({}));
+    let before = w.snapshot_ids();
+    w.clear_calls();
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(w.snapshot_ids(), before);
+    assert!(
+        !w.calls().iter().any(|c| c.contains(" order ")),
+        "no order: {:?}",
+        w.calls()
+    );
+    for path in [
+        "config.merged",
+        "runs.moved",
+        "jobs.converted",
+        "jobs.finished",
+        "marks.tasked",
+    ] {
+        assert_eq!(total(&answers, path), 0, "{path}");
     }
-    assert!(w.in_room(&tpl, JOB).is_empty());
-    // M reads its job only after its next request
-    assert!(w.handle("M").get(&frozen).is_err());
-    ok(request(&s, "M", &s.doc));
-    assert!(w.handle("M").get(&frozen).is_ok());
 }
 
 #[test]
 fn the_report_reads_in_a_call_of_its_own() {
     let s = setup(&Catalog::load());
-    old(&s.w, JOB, "done", "N");
+    job(&s, "done", "N");
     let answers = upgrade_all(&s.w, json!({}));
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[0]["next"]["step"], "report");
-    assert_eq!(answers[1]["jobs"]["moved"], 0);
-    // with nothing to move, one call does it all
+    assert_eq!(answers[1]["jobs"]["finished"], 0);
+    // with nothing to do, one call does it all
     let answers = upgrade_all(&s.w, json!({}));
     assert_eq!(answers.len(), 1);
 }
 
-/// A failing write, its mark, passing over in later runs and `retryFailed`. Also a case of the
-/// check that every keeper row is needed (K10 writes the mark).
+/// U05, U06: a failing write, its mark with its task, passing over in later runs and
+/// `retryFailed`.
 pub(super) fn marks_case(cat: &Catalog) {
     let s: Setup = setup(cat);
     let w = &s.w;
-    let a = old(w, JOB, "done", "N");
-    let locked = old(w, JOB, "open", "N");
-    let c = old(w, JOB, "done", "M");
+    let a = job(&s, "done", "N");
+    let locked = job(&s, "open", "N");
+    let c = job(&s, "done", "M");
     w.fail_write(&locked, Some("lock.held"));
     let before = w.snapshot_ids();
     // (1) the write fails: nothing of the call is written, `next` names the object in `skip`
@@ -174,14 +323,11 @@ pub(super) fn marks_case(cat: &Catalog) {
             .collect::<Vec<_>>(),
         vec!["description", "error_id"]
     );
-    assert_eq!(
-        e["params"]["next"],
-        json!({ "step": "jobs", "after": null, "skip": [{ "step": "jobs", "id": locked, "cause": "lock.held" }] })
-    );
+    assert_eq!(e["params"]["next"]["skip"][0]["id"], locked);
     assert_eq!(w.snapshot_ids(), before, "nothing written");
-    // (2) with that next: the object is passed over and marked, the others move
+    // (2) with that next: the object is passed over and marked, with a task for tpl:admin
     let r = ok(call(w, json!({ "next": e["params"]["next"] })));
-    assert_eq!(r["jobs"]["moved"], 2);
+    assert_eq!(r["jobs"]["finished"], 2);
     assert_eq!(r["failed"], 1);
     assert_eq!(r["failedIds"], json!([locked]));
     assert_eq!(r["failures"]["marked"], 1);
@@ -189,8 +335,13 @@ pub(super) fn marks_case(cat: &Catalog) {
         marks(w),
         vec![(locked.clone(), "jobs".into(), Some("lock.held".into()))]
     );
-    assert!(w.in_room(&the_room(w, "N"), JOB).contains(&a));
-    assert!(w.in_room(&the_room(w, "M"), JOB).contains(&c));
+    let mark = w.in_room(&w.room("tpl"), UPGRADE_FAILURE)[0].clone();
+    let task = w.obj(&mark).unwrap().parts[TASK].clone();
+    assert_eq!(task["role"], "tpl:admin");
+    assert_eq!(task["status"], "open");
+    assert!(w.obj(&a).is_none() && w.obj(&c).is_none());
+    // the administrator sees the mark and its task
+    assert!(w.handle("A").get(&mark).is_ok());
     // the last answer counts the marks
     let last = upgrade_all(w, json!({ "next": r["next"] }));
     let last = last.last().unwrap();
@@ -198,23 +349,22 @@ pub(super) fn marks_case(cat: &Catalog) {
     assert_eq!(last["failedIds"], json!([locked]));
     // (3) a later run passes the marked object over without trying it, and marks it once
     let again = upgrade_all(w, json!({}));
-    assert_eq!(total(&again, "jobs", "moved"), 0);
-    assert_eq!(again[0]["failed"], 1);
+    assert_eq!(total(&again, "jobs.converted"), 0);
     assert_eq!(again.last().unwrap()["failed"], 1);
     assert_eq!(marks(w).len(), 1);
-    assert!(w.in_room(&w.room("tpl"), JOB).contains(&locked));
-    // (4) the lock is gone; retryFailed deletes the mark and moves the job
+    assert!(w.obj(&locked).is_some());
+    // (4) the lock is gone; retryFailed deletes the mark with its task and converts the job
     w.fail_write(&locked, None);
     let retry = upgrade_all(w, json!({ "retryFailed": true }));
     assert_eq!(retry[0]["failures"]["cleared"], 1);
-    assert_eq!(total(&retry, "jobs", "moved"), 1);
+    assert_eq!(total(&retry, "jobs.converted"), 1);
     assert_eq!(retry.last().unwrap()["failed"], 0);
     assert!(marks(w).is_empty());
-    assert!(w.in_room(&the_room(w, "N"), JOB).contains(&locked));
+    assert!(w.obj(&locked).is_none());
 }
 
 #[test]
-fn a_failing_object_is_marked_and_passed_over() {
+fn u05_u06_a_failing_object_is_marked_and_passed_over() {
     marks_case(&Catalog::load());
 }
 
@@ -222,8 +372,8 @@ fn a_failing_object_is_marked_and_passed_over() {
 fn a_failing_mark() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let locked = old(w, JOB, "done", "N");
-    let other = old(w, JOB, "done", "M");
+    let locked = job(&s, "done", "N");
+    let other = job(&s, "done", "M");
     w.fail_write(&locked, Some("lock.held"));
     let e = err(call(w, json!({})));
     w.fail_create(UPGRADE_FAILURE, Some("integrity.violated"));
@@ -239,23 +389,24 @@ fn a_failing_mark() {
     assert_eq!(r["failures"]["unmarked"], 1);
     assert_eq!(r["unmarkedIds"], json!([locked]));
     assert_eq!(r["failed"], 1);
-    assert_eq!(r["jobs"]["moved"], 1);
+    assert_eq!(r["jobs"]["finished"], 1);
     assert!(marks(w).is_empty());
-    assert!(w.in_room(&the_room(w, "M"), JOB).contains(&other));
+    assert!(w.obj(&other).is_none());
     // without a mark, the next run tries it again
     w.fail_create(UPGRADE_FAILURE, None);
     w.fail_write(&locked, None);
     let again = upgrade_all(w, json!({}));
-    assert_eq!(total(&again, "jobs", "moved"), 1);
-    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+    assert_eq!(total(&again, "jobs.finished"), 1);
+    assert_eq!(jobs_left(w), 0);
 }
 
 #[test]
 fn two_failures_in_one_call() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let first = old(w, JOB, "done", "N");
-    let second = old(w, RUN, "", "M");
+    // runs come before jobs
+    let first = old_run(w, "M");
+    let second = job(&s, "done", "N");
     w.fail_write(&first, Some("lock.held"));
     w.fail_write(&second, Some("lock.held"));
     let e = err(call(w, json!({})));
@@ -263,7 +414,7 @@ fn two_failures_in_one_call() {
     // the call after marks the first and fails at the second: nothing written, both in skip
     let e = err(call(w, json!({ "next": e["params"]["next"] })));
     assert_eq!(e["params"]["id"], second);
-    assert_eq!(e["params"]["step"], "runs");
+    assert_eq!(e["params"]["step"], "jobs");
     assert!(marks(w).is_empty());
     let skip = e["params"]["next"]["skip"].as_array().unwrap().clone();
     assert_eq!(skip.len(), 2);
@@ -276,23 +427,23 @@ fn two_failures_in_one_call() {
 fn budget_and_paging() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    for i in 0..230 {
-        old(w, JOB, "done", if i % 3 == 0 { "N" } else { "M" });
+    for i in 0..130 {
+        job(&s, "done", if i % 3 == 0 { "N" } else { "M" });
     }
     for _ in 0..30 {
-        old(w, RUN, "", "N");
+        old_run(w, "N");
     }
     w.short_pages(7);
     let answers = upgrade_all(w, json!({}));
     for a in &answers {
-        let n = a["jobs"]["moved"].as_u64().unwrap() + a["runs"]["moved"].as_u64().unwrap();
+        let n = a["jobs"]["finished"].as_u64().unwrap() + a["runs"]["moved"].as_u64().unwrap();
         assert!(n <= crate::upgrade::OBJECTS_PER_CALL as u64);
     }
-    assert_eq!(total(&answers, "jobs", "moved"), 230);
-    assert_eq!(total(&answers, "runs", "moved"), 30);
-    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+    assert_eq!(total(&answers, "jobs.finished"), 130);
+    assert_eq!(total(&answers, "runs.moved"), 30);
+    assert_eq!(jobs_left(w), 0);
     assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
-    // the next of every answer but the last names a step and a position
+    assert_eq!(w.in_room(&the_room(w, "N"), RUN).len(), 30);
     for a in &answers[..answers.len() - 1] {
         assert!(a["next"]["step"].is_string());
     }
@@ -302,15 +453,14 @@ fn budget_and_paging() {
 fn a_transient_error_is_passed_on() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let job = old(w, JOB, "done", "N");
-    w.fail_write(&job, Some("order.retry"));
+    let j = job(&s, "done", "N");
+    w.fail_write(&j, Some("order.retry"));
     let e = err(call(w, json!({})));
     assert_eq!(e["error_id"], "order.retry");
     assert!(e.get("params").and_then(|p| p.get("next")).is_none());
-    // repeated unchanged once the lock is free: moved, nothing marked
-    w.fail_write(&job, None);
+    w.fail_write(&j, None);
     let answers = upgrade_all(w, json!({}));
-    assert_eq!(total(&answers, "jobs", "moved"), 1);
+    assert_eq!(total(&answers, "jobs.finished"), 1);
     assert!(marks(w).is_empty());
 }
 
@@ -322,11 +472,12 @@ fn systemic_errors_are_passed_on_and_never_marked() {
         "room.unknown",
         "module.upgrade_pending",
         "grant.beyond_own",
+        "config.exists",
     ] {
         let s = setup(&Catalog::load());
         let w = &s.w;
-        let job = old(w, JOB, "done", "N");
-        w.fail_write(&job, Some(id));
+        let j = job(&s, "done", "N");
+        w.fail_write(&j, Some(id));
         let e = err(call(w, json!({})));
         assert_eq!(e["error_id"], id);
         assert!(marks(w).is_empty());
@@ -334,10 +485,10 @@ fn systemic_errors_are_passed_on_and_never_marked() {
 }
 
 #[test]
-fn the_same_error_three_times_stops_the_run() {
+fn u07_the_same_error_three_times_stops_the_run() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let jobs: Vec<String> = (0..4).map(|_| old(w, JOB, "done", "N")).collect();
+    let jobs: Vec<String> = (0..4).map(|_| job(&s, "done", "N")).collect();
     for j in &jobs {
         w.fail_write(j, Some("version.changed"));
     }
@@ -353,14 +504,12 @@ fn the_same_error_three_times_stops_the_run() {
     assert_eq!(e["params"]["cause"]["error_id"], "version.changed");
     assert_eq!(e["params"]["count"], 3);
     assert!(e["params"].get("next").is_none());
-    assert!(e["hint"].as_str().unwrap().contains("without retryFailed"));
     assert_eq!(w.snapshot_ids(), before, "nothing written");
-    // the cause fixed: a new run without next and without retryFailed moves them all
     for j in &jobs {
         w.fail_write(j, None);
     }
     let answers = upgrade_all(w, json!({}));
-    assert_eq!(total(&answers, "jobs", "moved"), 4);
+    assert_eq!(total(&answers, "jobs.finished"), 4);
     assert_eq!(answers.last().unwrap()["failed"], 0);
 }
 
@@ -368,7 +517,7 @@ fn the_same_error_three_times_stops_the_run() {
 fn held_locks_never_stop_the_run() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let jobs: Vec<String> = (0..4).map(|_| old(w, JOB, "open", "N")).collect();
+    let jobs: Vec<String> = (0..4).map(|_| job(&s, "open", "N")).collect();
     for j in &jobs {
         w.fail_write(j, Some("lock.held"));
     }
@@ -379,25 +528,237 @@ fn held_locks_never_stop_the_run() {
         assert!(e["params"]["next"].get("causes").is_none());
         next = e["params"]["next"].clone();
     }
-    // the fifth call marks all four and goes on
     let answers = upgrade_all(w, json!({ "next": next }));
     assert_eq!(marks(w).len(), 4);
     assert_eq!(answers.last().unwrap()["failed"], 4);
 }
 
+pub(super) fn u08(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let s1 = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["sales:invoiceData"] }))],
+        &[&tpl],
+    );
+    let s2 = w.object(
+        &[(
+            SETTINGS,
+            json!({ "dataOperations": ["crm:contactData", "sales:invoiceData"] }),
+        )],
+        &[&tpl],
+    );
+    // the operations of the settings count before the step ...
+    let allowed = || crate::request::allowed_operations(&w.handle("tpl:system")).unwrap();
+    assert_eq!(allowed().len(), 3);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "config.merged"), 2);
+    assert_eq!(total(&answers, "config.removed"), 2);
+    assert!(w.obj(&s1).is_none() && w.obj(&s2).is_none());
+    let cfg = w.in_room(&tpl, CONFIG);
+    assert_eq!(cfg.len(), 1);
+    assert_eq!(
+        w.obj(&cfg[0]).unwrap().parts[CONFIG]["dataOperations"],
+        json!(["sales:invoiceData", "crm:contactData"])
+    );
+    // ... and those of the configuration after it
+    let mut after = allowed();
+    after.sort();
+    assert_eq!(after, ["crm:contactData", "sales:invoiceData"]);
+    // settings found later are merged into the configuration that exists
+    w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["fibu:entryData"] }))],
+        &[&tpl],
+    );
+    upgrade_all(w, json!({}));
+    assert_eq!(w.in_room(&tpl, CONFIG), cfg);
+    assert_eq!(
+        w.obj(&cfg[0]).unwrap().parts[CONFIG]["dataOperations"],
+        json!(["sales:invoiceData", "crm:contactData", "fibu:entryData"])
+    );
+}
+
 #[test]
-fn limit_lowers_the_objects_per_call() {
+fn u08_the_settings_become_the_configuration() {
+    u08(&Catalog::load());
+}
+
+#[test]
+fn u08_a_configuration_made_at_the_same_time_fails_the_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let set = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["sales:invoiceData"] }))],
+        &[&tpl],
+    );
+    w.fail_create(CONFIG, Some("config.exists"));
+    let before = w.snapshot_ids();
+    let e = err(call(w, json!({})));
+    assert_eq!(e["error_id"], "config.exists");
+    assert_eq!(w.snapshot_ids(), before, "nothing written");
+    w.fail_create(CONFIG, None);
+    upgrade_all(w, json!({}));
+    assert!(w.obj(&set).is_none());
+    assert_eq!(w.in_room(&tpl, CONFIG).len(), 1);
+}
+
+pub(super) fn u09(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    // a mark of 0.2: no task yet
+    let mark = w.object(
+        &[(
+            UPGRADE_FAILURE,
+            json!({ "objectId": "gone", "step": "jobs", "cause": "lock.held" }),
+        )],
+        &[&tpl],
+    );
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "marks.tasked"), 1);
+    let task = w.obj(&mark).unwrap().parts[TASK].clone();
+    assert_eq!(task["role"], "tpl:admin");
+    assert_eq!(task["subject"], "upgradeStock: jobs \u{2013} lock.held");
+    // a person takes the task and gives it a deadline
+    w.account("W");
+    w.assign("W", "tasks:worker", None);
+    w.assign("W", "tpl:admin", None);
+    ok(w.order_as(
+        "W",
+        json!([
+            { "op": "link", "reference": "tasks:Task.assignees", "from": mark, "to": "W" },
+            { "op": "attach", "id": mark, "type": "tasks:Deadline", "values": { "due": "2026-12-31" } }
+        ]),
+    ));
+    // a second run does not task it again; retryFailed deletes it with task and deadline
+    let again = upgrade_all(w, json!({}));
+    assert_eq!(total(&again, "marks.tasked"), 0);
+    let retry = upgrade_all(w, json!({ "retryFailed": true }));
+    assert_eq!(retry[0]["failures"]["cleared"], 1);
+    assert!(w.obj(&mark).is_none());
+}
+
+#[test]
+fn u09_marks_of_earlier_versions_get_their_task() {
+    u09(&Catalog::load());
+}
+
+#[test]
+fn u10_limit_lowers_the_objects_per_call() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     for _ in 0..60 {
-        old(w, JOB, "done", "N");
+        job(&s, "done", "N");
     }
     // default 50
     let first = ok(call(w, json!({})));
-    assert_eq!(first["jobs"]["moved"], 50);
+    assert_eq!(first["jobs"]["finished"], 50);
     let answers = upgrade_all(w, json!({ "limit": 3 }));
-    assert_eq!(answers[0]["jobs"]["moved"], 3);
-    assert_eq!(total(&answers, "jobs", "moved"), 10);
+    assert_eq!(answers[0]["jobs"]["finished"], 3);
+    assert_eq!(total(&answers, "jobs.finished"), 10);
+}
+
+#[test]
+fn u10_the_data_of_one_call_are_bounded() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let big = format!(r#"{{"blob":"{}"}}"#, "x".repeat(5 << 20));
+    for _ in 0..3 {
+        let j = job(&s, "open", "N");
+        w.set_text(&j, "tpl:data", &big);
+    }
+    let first = ok(call(w, json!({})));
+    assert_eq!(
+        first["jobs"]["converted"], 2,
+        "the second starts below 8 MiB"
+    );
+    assert_eq!(first["more"], true);
+    let rest = upgrade_all(w, json!({ "next": first["next"] }));
+    assert_eq!(total(&rest, "jobs.converted"), 1);
+    assert_eq!(jobs_left(w), 0);
+}
+
+#[test]
+fn u10_a_call_stops_after_its_time() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for _ in 0..30 {
+        job(&s, "done", "N");
+    }
+    // each reading of the clock moves it on by one second: a few objects per call
+    w.tick_ms(1_000);
+    let answers = upgrade_all(w, json!({}));
+    assert!(answers.len() > 3, "{}", answers.len());
+    for a in &answers {
+        assert!(a["jobs"]["finished"].as_u64().unwrap() <= 6);
+    }
+    assert_eq!(total(&answers, "jobs.finished"), 30);
+}
+
+#[test]
+fn u12_u14_u15_conversion_without_account_title_or_room() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    // U12: an account that cannot be read
+    job(&s, "open", "GONE");
+    // U14: no title
+    let b = job(&s, "open", "N");
+    w.set_attr(&b, JOB, "title", Value::Null);
+    // U15: the target room is gone
+    let gone = w.add_room("old", super::world::ROOT);
+    let c = job(&s, "open", "N");
+    w.set_attr(&c, JOB, "targetRoom", json!(gone));
+    w.delete_room(&gone);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "jobs.converted"), 3);
+    assert_eq!(total(&answers, "jobs.rehomed"), 1);
+    assert_eq!(answers[0]["rehomedIds"], json!([c]));
+    let docs = waiting(w, &s.docs);
+    assert_eq!(docs.len(), 2);
+    let titles: Vec<(Value, usize)> = docs
+        .iter()
+        .map(|d| {
+            let o = w.obj(d).unwrap();
+            (
+                o.parts[DOCUMENT]["title"].clone(),
+                o.ends("requestedBy").len(),
+            )
+        })
+        .collect();
+    assert!(titles.contains(&(json!("Old letter"), 0)), "{titles:?}");
+    assert!(titles.contains(&(json!("Letter"), 1)), "{titles:?}");
+    let rehomed = waiting(w, &w.room("tpl"));
+    assert_eq!(rehomed.len(), 1);
+}
+
+#[test]
+fn u13_two_open_jobs_in_one_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    job(&s, "open", "N");
+    job(&s, "open", "M");
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["jobs"]["converted"], 2);
+    assert_eq!(waiting(w, &s.docs).len(), 2);
+}
+
+pub(super) fn runs_case(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let r1 = old_run(w, "M");
+    let orphan = old_run(w, "GONE");
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "runs.moved"), 1);
+    assert_eq!(total(&answers, "runs.orphans"), 1);
+    let room = the_room(w, "M");
+    assert!(w.in_room(&room, RUN).contains(&r1));
+    assert!(w.obj(&orphan).unwrap().rooms.contains(&w.room("tpl")));
+}
+
+#[test]
+fn the_runs_of_0_1_move_into_request_rooms() {
+    runs_case(&Catalog::load());
 }
 
 #[test]
@@ -407,11 +768,11 @@ fn one_call_creates_the_rooms_of_several_accounts() {
     let w = &s.w;
     for a in ["A1", "A2", "A3"] {
         w.account(a);
-        old(w, JOB, "done", a);
+        old_run(w, a);
     }
     let first = ok(call(w, json!({})));
-    assert_eq!(first["jobs"]["moved"], 3);
-    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+    assert_eq!(first["runs"]["moved"], 3);
+    assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
 }
 
 #[test]
@@ -421,35 +782,41 @@ fn at_most_twenty_request_rooms_per_call() {
     for i in 0..25 {
         let a = format!("P{i:02}");
         w.account(&a);
-        old(w, JOB, "done", &a);
+        old_run(w, &a);
     }
     let first = ok(call(w, json!({})));
-    assert_eq!(first["jobs"]["moved"], 20);
+    assert_eq!(first["runs"]["moved"], 20);
     assert_eq!(first["more"], true);
     let rest = upgrade_all(w, json!({ "next": first["next"] }));
-    assert_eq!(total(&rest, "jobs", "moved"), 5);
-    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
+    assert_eq!(total(&rest, "runs.moved"), 5);
+    assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
 }
 
 #[test]
-fn a_call_stops_after_its_time() {
+fn seen_stays_within_one_page_over_many_stops() {
     let s = setup(&Catalog::load());
     let w = &s.w;
-    let orphan = old(w, JOB, "done", "GONE");
-    for _ in 0..30 {
-        old(w, JOB, "done", "N");
+    for _ in 0..130 {
+        old_run(w, "N");
     }
-    // each reading of the clock moves it on by one second: a few objects per call
+    // five objects per call, all in the first page of 100: many stops within one page
     w.tick_ms(1_000);
-    let answers = upgrade_all(w, json!({}));
-    assert!(answers.len() > 3, "{}", answers.len());
-    for a in &answers {
-        assert!(a["jobs"]["moved"].as_u64().unwrap() <= 6);
+    let mut params = json!({ "limit": 100 });
+    let mut calls = 0;
+    loop {
+        let r = ok(call(w, params.clone()));
+        calls += 1;
+        let Some(next) = r.get("next") else { break };
+        let seen = next
+            .get("seen")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        assert!(seen <= 100, "seen {seen} after call {calls}");
+        params = json!({ "next": next, "limit": 100 });
+        assert!(calls < 60);
     }
-    assert_eq!(total(&answers, "jobs", "moved"), 30);
-    // the orphan stays and is counted once, although calls stopped within its page
-    assert_eq!(total(&answers, "jobs", "orphans"), 1);
-    assert_eq!(w.in_room(&w.room("tpl"), JOB), vec![orphan]);
+    assert!(calls > 21, "{calls}");
+    assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
 }
 
 /// The stock of 0.1.9 as the kernel's rules run finds it after the upgrade: templates in every
@@ -525,31 +892,4 @@ fn an_active_template_with_a_type_of_another_module_holds_the_rules_run() {
     assert_eq!(e["error_id"], "placement.denied");
     // nothing of the run is kept
     assert!(w.in_room(&w.room("tpl/active"), TEMPLATE).is_empty());
-}
-
-#[test]
-fn seen_stays_within_one_page_over_many_stops() {
-    let s = setup(&Catalog::load());
-    let w = &s.w;
-    for _ in 0..130 {
-        old(w, JOB, "done", "N");
-    }
-    // five objects per call, all in the first page of 100: many stops within one page
-    w.tick_ms(1_000);
-    let mut params = json!({ "limit": 100 });
-    let mut calls = 0;
-    loop {
-        let r = ok(call(w, params.clone()));
-        calls += 1;
-        let Some(next) = r.get("next") else { break };
-        let seen = next
-            .get("seen")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        assert!(seen <= 100, "seen {seen} after call {calls}");
-        params = json!({ "next": next, "limit": 100 });
-        assert!(calls < 60);
-    }
-    assert!(calls > 21, "{calls}");
-    assert!(w.in_room(&w.room("tpl"), JOB).is_empty());
 }

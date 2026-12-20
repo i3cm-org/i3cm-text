@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, invoice, job, template, with_hash};
+use super::fake::{Fake, invoice, rendering, template, with_hash};
 use crate::data::{Rule, parse_rule, template_hash, title};
-use crate::{fail, job_input, request, start_run, store};
+use crate::{fail, render_input, request, start_run, store};
 
 const NOW: &str = "2026-11-29T10:00:00Z";
 
@@ -33,7 +33,7 @@ fn caller() -> Fake {
 fn system() -> Fake {
     let mut s = Fake::default()
         .me("SYS")
-        .creating(json!({ "job": "J", "doc": "D", "run": "RUN", "job0": "J0", "job1": "J1" }));
+        .creating(json!({ "doc": "D", "run": "RUN", "doc0": "D0", "doc1": "D1" }));
     s = s
         .rooms3()
         .with(
@@ -50,24 +50,31 @@ fn system() -> Fake {
 fn request_reads_data_with_the_callers_rights() {
     let (c, s) = (caller(), system());
     let r = request(&c, &s, &json!({ "template": "T", "object": "I" }), NOW).unwrap();
-    assert_eq!(r["job"], "J");
+    assert_eq!(r["document"], "D");
+    assert_eq!(r["state"], "open");
     assert_eq!(r["title"], "Rechnung R-1");
     let ops = s.ops();
     let create = &ops[0];
     assert_eq!(create["op"], "create");
-    assert_eq!(create["room"], "R_REQ");
-    let values = &create["types"]["tpl:Job"];
+    // the document lies where it goes from the request on
+    assert_eq!(create["room"], "R_SALES");
+    assert_eq!(
+        create["types"]["dms:Document"],
+        json!({ "title": "Rechnung R-1", "documentDate": "2026-11-29" })
+    );
+    let values = &create["types"]["tpl:Rendering"];
     assert_eq!(values["state"], "open");
-    assert_eq!(values["documentDate"], "2026-11-29");
+    assert_eq!(values["attempts"], 0);
     assert!(
         values["templateHash"]
             .as_str()
             .unwrap()
             .starts_with("sha256:")
     );
-    assert_eq!(values["targetRoom"], "R_SALES");
     assert!(values["dataHash"].as_str().unwrap().starts_with("sha256:"));
+    assert!(create["types"].get("tasks:Task").is_none());
     let text = ops.iter().find(|o| o["op"] == "text").unwrap();
+    assert_eq!(text["textType"], "tpl:renderingData");
     let data: Value = serde_json::from_str(text["content"].as_str().unwrap()).unwrap();
     assert_eq!(data["number"], "R-1", "first part wins");
     assert_eq!(data["note"], "x");
@@ -78,12 +85,12 @@ fn request_reads_data_with_the_callers_rights() {
     assert!(
         links
             .iter()
-            .any(|l| l["reference"] == "tpl:Job.requestedBy" && l["to"] == "U")
+            .any(|l| l["reference"] == "tpl:Rendering.requestedBy" && l["to"] == "U")
     );
     assert!(
         links
             .iter()
-            .any(|l| l["reference"] == "tpl:Job.subjects" && l["to"] == "I")
+            .any(|l| l["reference"] == "dms:Document.concerns" && l["to"] == "I")
     );
 }
 
@@ -210,22 +217,41 @@ fn titles() {
 }
 
 fn drone() -> Fake {
-    with_hash(Fake::default()
+    Fake::default()
         .me("DRONE")
-        .with("J", job("open", 0, None))
+        .with("J", rendering("open", 0))
+        .may("J", "create@tpl:Attempt")
+}
+
+fn asset(id: &str, name: &str) -> Value {
+    json!({ "id": id, "parts": [{ "type": "tpl:Asset", "attributes": { "name": name } }] })
+}
+
+/// The carrier's host with the document `J` waiting for its rendering, its template and data.
+fn sys_with(state: &str, attempts: i64) -> Fake {
+    let mut s = system()
         .with("T", template("active", None))
-        .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
-        .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] }))
-        .text("J", "tpl:data", r#"{"number":"R-1"}"#)
-        .may("J", "create@tpl:Attempt"))
+        .with("A1", asset("A1", "logo.png"))
+        .with("A2", asset("A2", "fonts/Brand.otf"))
+        .text("J", "tpl:renderingData", r#"{"number":"R-1"}"#);
+    s.views.insert("J".into(), rendering(state, attempts));
+    with_hash(s)
+}
+
+/// The same, with the template changed after the request.
+fn changed(f: impl Fn(&mut Value)) -> Fake {
+    let mut s = sys_with("open", 0);
+    f(s.views.get_mut("T").unwrap());
+    s
 }
 
 #[test]
-fn job_input_is_stable_and_complete() {
-    let d = drone();
-    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
-    assert_eq!(a, job_input(&d, &json!({ "id": "J" })).unwrap());
+fn render_input_is_stable_and_complete() {
+    let (d, s) = (drone(), sys_with("open", 0));
+    let a = render_input(&d, &s, &json!({ "id": "J" })).unwrap();
+    assert_eq!(a, render_input(&d, &s, &json!({ "id": "J" })).unwrap());
     assert_eq!(a["worker"], "templates");
+    // name and day come from the document, which the drone does not read
     assert_eq!(
         a["task"],
         json!({ "engine": "typst", "output": "pdf", "data": { "number": "R-1" }, "locale": "de-DE",
@@ -235,93 +261,83 @@ fn job_input_is_stable_and_complete() {
         a["inputs"],
         json!([{ "name": "template", "object": "T", "sha256": null }, { "name": "fonts/Brand.otf", "object": "A2", "sha256": null }, { "name": "logo.png", "object": "A1", "sha256": null }])
     );
-    let d = drone().with("J", job("done", 0, None));
+    assert!(s.ops().is_empty());
     assert_eq!(
-        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
-        "tpl.job_closed"
+        err_id(&render_input(&d, &sys_with("failed", 3), &json!({ "id": "J" })).unwrap_err()),
+        "tpl.rendering_closed"
     );
-}
-
-fn sys_with_job(state: &str, run: Option<&str>) -> Fake {
-    let mut s = with_hash(
-        system()
-            .with("J", job(state, 0, run))
-            .with("T", template("active", None))
-            .with("A1", json!({ "id": "A1", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "logo.png" } }] }))
-            .with("A2", json!({ "id": "A2", "parts": [{ "type": "tpl:Asset", "attributes": { "name": "fonts/Brand.otf" } }] })),
-    );
-    if state == "done" {
-        s.views.get_mut("J").unwrap()["references"]["result"] = json!(["D0"]);
-    }
-    s
 }
 
 #[test]
-fn store_files_the_document_and_is_idempotent() {
-    let mut d = drone();
-    d.uploads.insert("upl_d".into(), b"%PDF-1.7".to_vec());
-    let s = sys_with_job("open", None);
+fn store_sets_the_content_and_takes_the_part_off() {
+    let s = sys_with("open", 0);
     let r = store(
-        &d,
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf",
         "toolVersion": "templates@0.1.0", "metrics": { "pages": 1 } }),
     )
     .unwrap();
-    assert_eq!(
-        r,
-        json!({ "job": "J", "document": "D", "metrics": { "pages": 1 } })
-    );
-    assert_eq!(s.put.borrow()[0], b"%PDF-1.7");
+    assert_eq!(r, json!({ "document": "J", "metrics": { "pages": 1 } }));
     let ops = s.ops();
-    assert_eq!(ops[0]["room"], "R_SALES");
+    // the drone's ticket goes into the order unchanged
     assert_eq!(
-        ops[0]["types"]["dms:Document"],
-        json!({ "title": "Rechnung R-1", "documentDate": "2026-11-29" })
-    );
-    assert_eq!(
-        ops[1],
-        json!({ "op": "content", "id": "doc", "mediaType": "application/pdf", "filename": "Rechnung R-1.pdf", "ticket": "upl_sys_1" })
-    );
-    assert_eq!(
-        ops[2]["values"],
-        json!({ "templateHash": s.views["J"]["parts"][0]["attributes"]["templateHash"], "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
+        ops[0],
+        json!({ "op": "content", "id": "J", "mediaType": "application/pdf", "filename": "Rechnung R-1.pdf", "ticket": "upl_d" })
     );
     assert_eq!(s.orders.borrow()[0]["expectVersions"], json!({ "J": 12 }));
-    assert!(
-        ops.iter()
-            .any(|o| o["reference"] == "dms:Document.concerns" && o["to"] == "I")
+    let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
+    // texts before the part goes, the links of the part with their reference, the new link last
+    assert_eq!(
+        kinds,
+        [
+            "content", "text", "unlink", "unlink", "detach", "attach", "link"
+        ]
     );
+    assert_eq!(ops[1]["textType"], "tpl:renderingData");
+    assert!(ops[1]["content"].is_null());
+    assert_eq!(ops[2]["reference"], "tpl:Rendering.template");
+    assert_eq!(ops[3]["reference"], "tpl:Rendering.requestedBy");
+    assert_eq!(ops[4]["type"], "tpl:Rendering");
+    assert_eq!(
+        ops[5]["values"],
+        json!({ "templateHash": s.views["J"]["parts"][1]["attributes"]["templateHash"], "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
+    );
+    assert_eq!(ops[6]["reference"], "tpl:Generated.template");
+    // the objects it concerns stay
     assert!(
-        ops.iter()
-            .any(|o| o["op"] == "update" && o["types"]["tpl:Job"]["state"] == "done")
+        !ops.iter()
+            .any(|o| o["reference"] == "dms:Document.concerns")
     );
 
-    // a second call for the done job answers the same document and writes nothing
-    let s = sys_with_job("done", None);
-    let r = store(
-        &d,
+    // a second call finds no rendering: not found, nothing written
+    let mut s = sys_with("open", 0);
+    s.views.get_mut("J").unwrap()["types"] = json!([{ "type": "dms:Document" }]);
+    s.views.get_mut("J").unwrap()["parts"] =
+        json!([{ "type": "dms:Document", "attributes": { "title": "Rechnung R-1" } }]);
+    let e = store(
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" }),
     )
-    .unwrap();
-    assert_eq!(r, json!({ "job": "J", "document": "D0" }));
+    .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.not_found");
     assert!(s.ops().is_empty());
-    // failed job, wrong status
-    let s = sys_with_job("failed", None);
+    // a failed one, a wrong status
+    let s = sys_with("failed", 3);
     assert_eq!(
         err_id(
             &store(
-                &d,
+                &drone(),
                 &s,
                 &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" })
             )
             .unwrap_err()
         ),
-        "tpl.job_closed"
+        "tpl.rendering_closed"
     );
     assert_eq!(
-        err_id(&store(&d, &s, &json!({ "id": "J", "status": "failed" })).unwrap_err()),
+        err_id(&store(&drone(), &s, &json!({ "id": "J", "status": "failed" })).unwrap_err()),
         "tpl.bad_params"
     );
 }
@@ -329,22 +345,38 @@ fn store_files_the_document_and_is_idempotent() {
 #[test]
 fn fail_retries_until_the_third_attempt() {
     let d = drone();
-    let s = sys_with_job("open", None);
+    let s = sys_with("open", 0);
     let r = fail(&d, &s, &json!({ "id": "J", "status": "retry", "errorId": "worker.budget", "description": "too slow" })).unwrap();
-    assert_eq!(r, json!({ "job": "J", "state": "open", "attempts": 1 }));
-    let mut s = sys_with_job("open", None);
-    s.views.get_mut("J").unwrap()["parts"][0]["attributes"]["attempts"] = json!(2);
+    assert_eq!(
+        r,
+        json!({ "document": "J", "state": "open", "attempts": 1 })
+    );
+    assert!(!s.ops().iter().any(|o| o["type"] == "tasks:Task"));
+    let s = sys_with("open", 2);
     let r = fail(&d, &s, &json!({ "id": "J", "status": "retry", "errorId": "worker.budget", "description": "too slow" })).unwrap();
     assert_eq!(r["state"], "failed");
-    let s = sys_with_job("open", None);
+    let task = s
+        .ops()
+        .into_iter()
+        .find(|o| o["type"] == "tasks:Task")
+        .unwrap();
+    // the template's name and the error, not the document's title
+    assert_eq!(
+        task["values"],
+        json!({ "subject": "Rechnung: worker.budget", "status": "open", "role": "tpl:steward" })
+    );
+    let s = sys_with("open", 0);
     let r = fail(&d, &s, &json!({ "id": "J", "status": "failed", "errorId": "template.compile_failed", "description": "main.typ:3:1: unknown variable", "hint": "fix line 3" })).unwrap();
     assert_eq!(r["state"], "failed");
     let text = s.ops().into_iter().find(|o| o["op"] == "text").unwrap();
+    assert_eq!(text["textType"], "tpl:renderingError");
     assert_eq!(
         text["content"],
         "template.compile_failed: main.typ:3:1: unknown variable\nfix line 3"
     );
-    let s = sys_with_job("done", None);
+    // the data stay, for retry
+    assert!(!s.ops().iter().any(|o| o["textType"] == "tpl:renderingData"));
+    let s = sys_with("failed", 3);
     assert_eq!(
         err_id(
             &fail(
@@ -354,7 +386,7 @@ fn fail_retries_until_the_third_attempt() {
             )
             .unwrap_err()
         ),
-        "tpl.job_closed"
+        "tpl.rendering_closed"
     );
     assert_eq!(
         err_id(
@@ -370,19 +402,15 @@ fn fail_retries_until_the_third_attempt() {
 }
 
 #[test]
-fn reports_are_guarded_by_the_job_version() {
-    let d = drone();
-    let s = sys_with_job("open", Some("RUN"));
+fn reports_are_guarded_by_the_document_version() {
+    let s = sys_with("open", 0);
     fail(
-        &d,
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
     )
     .unwrap();
-    let order = &s.orders.borrow()[0];
-    assert_eq!(order["expectVersions"], json!({ "J": 12 }));
-    // the run keeps no counters: nothing is written to it
-    assert!(!s.ops().iter().any(|o| o["id"] == "RUN"));
+    assert_eq!(s.orders.borrow()[0]["expectVersions"], json!({ "J": 12 }));
 }
 
 #[test]
@@ -425,7 +453,8 @@ fn start_run_opens_one_job_per_readable_object() {
     )
     .unwrap();
     assert_eq!(r["run"], "RUN");
-    assert_eq!(r["jobs"], json!(["J0"]));
+    assert_eq!(r["documents"], json!(["D0"]));
+    assert_eq!(r["failed"], json!([]));
     assert_eq!(
         r["skipped"],
         json!([{ "object": "I2", "errorId": "tpl.no_target_rights" }])
@@ -433,8 +462,9 @@ fn start_run_opens_one_job_per_readable_object() {
     let ops = s.ops();
     assert_eq!(ops[0]["types"]["tpl:Run"]["filter"], "@sales:overdue");
     assert!(
-        ops.iter()
-            .any(|o| o["reference"] == "tpl:Job.run" && o["from"] == "job0" && o["to"] == "run")
+        ops.iter().any(|o| o["reference"] == "tpl:Run.documents"
+            && o["from"] == "run"
+            && o["to"] == "doc0")
     );
     assert_eq!(ops.last().unwrap()["types"]["tpl:Run"]["total"], 1);
     assert_eq!(
@@ -453,10 +483,9 @@ fn start_run_opens_one_job_per_readable_object() {
 
 #[test]
 fn only_the_drone_may_report() {
-    // the requester can read the job, but holds no right on tpl:Attempt
-    let mut requester = Fake::default().me("U").with("J", job("open", 0, None));
-    requester.uploads.insert("u".into(), b"forged".to_vec());
-    let s = sys_with_job("open", None);
+    // the requester can read the document, but holds no right on tpl:Attempt
+    let requester = Fake::default().me("U").with("J", rendering("open", 0));
+    let s = sys_with("open", 0);
     let e = store(
         &requester,
         &s,
@@ -470,6 +499,8 @@ fn only_the_drone_may_report() {
         &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
     )
     .unwrap_err();
+    assert_eq!(err_id(&e), "tpl.not_a_renderer");
+    let e = render_input(&requester, &s, &json!({ "id": "J" })).unwrap_err();
     assert_eq!(err_id(&e), "tpl.not_a_renderer");
     assert!(s.ops().is_empty());
 }
@@ -561,24 +592,13 @@ fn object_list_limit_counts_the_single_object_too() {
 
 #[test]
 fn a_template_changed_since_the_request_is_refused() {
-    let d = drone().with("T", {
-        let mut t = template("active", None);
-        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
-        t
-    });
+    let s = changed(|t| t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b"));
     assert_eq!(
-        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
+        err_id(&render_input(&drone(), &s, &json!({ "id": "J" })).unwrap_err()),
         "tpl.template_changed"
     );
-    let mut d = drone();
-    d.uploads.insert("u".into(), b"x".to_vec());
-    let s = sys_with_job("open", None).with("T", {
-        let mut t = template("active", None);
-        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
-        t
-    });
     let e = store(
-        &d,
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
     )
@@ -612,16 +632,15 @@ fn empty_for_type_means_any() {
 }
 
 #[test]
-fn linking_jobs_to_a_template_does_not_count_as_a_change() {
-    // the kernel moves the template's version when a job is linked to it
-    let mut d = drone();
-    d.views.get_mut("T").unwrap()["_version"] = json!(99);
-    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
+fn linking_documents_to_a_template_does_not_count_as_a_change() {
+    // the kernel moves the template's version when a document is linked to it
+    let s = changed(|t| t["_version"] = json!(99));
+    assert!(render_input(&drone(), &s, &json!({ "id": "J" })).is_ok());
     // a new file of an asset does count
-    let mut d = drone();
-    d.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "other" });
+    let mut s = sys_with("open", 0);
+    s.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "other" });
     assert_eq!(
-        err_id(&job_input(&d, &json!({ "id": "J" })).unwrap_err()),
+        err_id(&render_input(&drone(), &s, &json!({ "id": "J" })).unwrap_err()),
         "tpl.template_changed"
     );
 }
@@ -655,7 +674,7 @@ fn review_round_three() {
     let s = system();
     let r = start_run(&c, &s, &json!({ "template": "T", "type": "sales:Invoice", "filter": "sales:overdue", "run": "RUN" }), NOW).unwrap();
     assert_eq!(r["run"], "RUN");
-    // no job, only the cursor moves on
+    // no document, only the cursor moves on
     let ops = s.ops();
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0]["id"], "RUN");
@@ -676,7 +695,7 @@ fn the_worker_is_chosen_at_request() {
             NOW,
         )
         .unwrap();
-        s.ops()[0]["types"]["tpl:Job"]["worker"].clone()
+        s.ops()[0]["types"]["tpl:Rendering"]["worker"].clone()
     };
     assert_eq!(worker_of(json!({})), "templates");
     assert_eq!(worker_of(json!({ "engine": "latex" })), "templates-latex");
@@ -694,11 +713,11 @@ fn the_worker_is_chosen_at_request() {
         ),
         "templates"
     );
-    // jobInput names the job's worker
-    let mut d = drone();
-    d.views.get_mut("J").unwrap()["parts"][0]["attributes"]["worker"] = json!("templates-office");
+    // renderInput names the document's worker
+    let mut s = sys_with("open", 0);
+    s.views.get_mut("J").unwrap()["parts"][1]["attributes"]["worker"] = json!("templates-office");
     assert_eq!(
-        job_input(&d, &json!({ "id": "J" })).unwrap()["worker"],
+        render_input(&drone(), &s, &json!({ "id": "J" })).unwrap()["worker"],
         "templates-office"
     );
 }
@@ -793,7 +812,10 @@ fn document_date_can_be_given() {
         NOW,
     )
     .unwrap();
-    assert_eq!(s.ops()[0]["types"]["tpl:Job"]["documentDate"], "2026-12-01");
+    assert_eq!(
+        s.ops()[0]["types"]["dms:Document"]["documentDate"],
+        "2026-12-01"
+    );
     let e = request(
         &caller(),
         &system(),
@@ -824,18 +846,28 @@ fn templates_must_have_a_possible_engine_and_output() {
 
 #[test]
 fn store_checks_the_media_type_and_clears_the_data() {
-    let mut d = drone();
-    d.uploads.insert("u".into(), b"x".to_vec());
-    let s = sys_with_job("open", None);
+    let s = sys_with("open", 0);
     let e = store(
-        &d,
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.bad_params");
     store(
-        &d,
+        &drone(),
+        &s,
+        &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+    )
+    .unwrap();
+    assert!(s.ops().iter().any(|o| o["op"] == "text"
+        && o["textType"] == "tpl:renderingData"
+        && o["content"].is_null()));
+    // the error text too, where there is one
+    let mut s = sys_with("open", 1);
+    s.views.get_mut("J").unwrap()["texts"] = json!(["tpl:renderingData", "tpl:renderingError"]);
+    store(
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
     )
@@ -843,38 +875,17 @@ fn store_checks_the_media_type_and_clears_the_data() {
     assert!(
         s.ops()
             .iter()
-            .any(|o| o["op"] == "text" && o["textType"] == "tpl:data" && o["content"].is_null())
-    );
-    // a final failure clears them too, a retry keeps them
-    let s = sys_with_job("open", None);
-    fail(
-        &d,
-        &s,
-        &json!({ "id": "J", "status": "retry", "errorId": "x", "description": "y" }),
-    )
-    .unwrap();
-    assert!(!s.ops().iter().any(|o| o["textType"] == "tpl:data"));
-    let s = sys_with_job("open", None);
-    fail(
-        &d,
-        &s,
-        &json!({ "id": "J", "status": "failed", "errorId": "x", "description": "y" }),
-    )
-    .unwrap();
-    assert!(
-        s.ops()
-            .iter()
-            .any(|o| o["textType"] == "tpl:data" && o["content"].is_null())
+            .any(|o| o["textType"] == "tpl:renderingError" && o["content"].is_null())
     );
 }
 
 #[test]
-fn job_input_names_the_sha256_of_each_input() {
-    let mut d = drone();
-    d.views.get_mut("T").unwrap()["content"]["sha256"] = json!("aa");
-    d.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "bb" });
-    let d = with_hash(d);
-    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+fn render_input_names_the_sha256_of_each_input() {
+    let mut s = sys_with("open", 0);
+    s.views.get_mut("T").unwrap()["content"]["sha256"] = json!("aa");
+    s.views.get_mut("A1").unwrap()["content"] = json!({ "sha256": "bb" });
+    let s = with_hash(s);
+    let a = render_input(&drone(), &s, &json!({ "id": "J" })).unwrap();
     assert_eq!(a["inputs"][0]["sha256"], "aa");
     assert!(
         a["inputs"]
@@ -887,10 +898,11 @@ fn job_input_names_the_sha256_of_each_input() {
 
 #[test]
 fn renaming_or_retiring_a_template_does_not_change_its_state() {
-    let mut d = drone();
-    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["name"] = json!("Neu");
-    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["status"] = json!("retired");
-    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
+    let s = changed(|t| {
+        t["parts"][0]["attributes"]["name"] = json!("Neu");
+        t["parts"][0]["attributes"]["status"] = json!("retired");
+    });
+    assert!(render_input(&drone(), &s, &json!({ "id": "J" })).is_ok());
 }
 
 #[test]
@@ -938,9 +950,8 @@ fn a_complete_run_cannot_start_over() {
 
 #[test]
 fn setting_a_default_does_not_change_the_template_state() {
-    let mut d = drone();
-    d.views.get_mut("T").unwrap()["parts"][0]["attributes"]["pdfRoute"] = json!("office");
-    assert!(job_input(&d, &json!({ "id": "J" })).is_ok());
+    let s = changed(|t| t["parts"][0]["attributes"]["pdfRoute"] = json!("office"));
+    assert!(render_input(&drone(), &s, &json!({ "id": "J" })).is_ok());
 }
 
 #[test]
@@ -975,15 +986,9 @@ fn pdf_standards_must_fit_the_route() {
 
 #[test]
 fn a_changed_template_wins_over_a_wrong_media_type() {
-    let mut d = drone();
-    d.uploads.insert("u".into(), b"x".to_vec());
-    let s = sys_with_job("open", None).with("T", {
-        let mut t = template("active", None);
-        t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b");
-        t
-    });
+    let s = changed(|t| t["parts"][0]["attributes"]["pdfStandard"] = json!("a-2b"));
     let e = store(
-        &d,
+        &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
     )
@@ -1017,10 +1022,10 @@ fn docx_to_pdf_in_the_worker_writes_only_a_2b() {
 
 #[test]
 fn a_blank_pdf_standard_is_not_sent() {
-    let mut t = template("active", None);
-    t["parts"][0]["attributes"]["pdfStandard"] = json!(" ");
-    let d = with_hash(drone().with("T", t));
-    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    let s = with_hash(changed(|t| {
+        t["parts"][0]["attributes"]["pdfStandard"] = json!(" ")
+    }));
+    let a = render_input(&drone(), &s, &json!({ "id": "J" })).unwrap();
     assert!(a["task"].get("pdfStandard").is_none());
 }
 
@@ -1060,16 +1065,16 @@ fn e_invoices_need_typst_pdf_and_pdf_a_3b() {
 
 #[test]
 fn the_e_invoice_profile_reaches_the_worker_and_the_hash() {
-    let d = drone();
-    let plain = job_input(&d, &json!({ "id": "J" })).unwrap();
+    let s = sys_with("open", 0);
+    let plain = render_input(&drone(), &s, &json!({ "id": "J" })).unwrap();
     assert!(plain["task"].get("eInvoice").is_none());
     let mut t = template("active", None);
     t["parts"][0]["attributes"]["eInvoice"] = json!("factur-x-basic");
-    let before = template_hash(&d, &d.views["T"]).unwrap();
-    let after = template_hash(&d, &t).unwrap();
+    let before = template_hash(&s, &s.views["T"]).unwrap();
+    let after = template_hash(&s, &t).unwrap();
     assert_ne!(before, after);
-    let d = with_hash(drone().with("T", t));
-    let a = job_input(&d, &json!({ "id": "J" })).unwrap();
+    let s = with_hash(changed(|x| *x = t.clone()));
+    let a = render_input(&drone(), &s, &json!({ "id": "J" })).unwrap();
     assert_eq!(a["task"]["eInvoice"], "factur-x-basic");
 }
 

@@ -22,8 +22,6 @@ pub struct Fake {
     pub rooms: Value,
     /// `id art` pairs `may` answers true for.
     pub may: Vec<String>,
-    pub uploads: HashMap<String, Vec<u8>>,
-    pub put: RefCell<Vec<Vec<u8>>>,
 }
 
 impl Fake {
@@ -122,16 +120,6 @@ impl Host for Fake {
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         Ok(self.may.iter().any(|a| *a == format!("{id} {art}")))
     }
-    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
-        self.uploads
-            .get(handle)
-            .cloned()
-            .ok_or_else(|| format!("upload.not_found {handle}"))
-    }
-    fn put_upload(&self, data: &[u8]) -> Result<String, String> {
-        self.put.borrow_mut().push(data.to_vec());
-        Ok(format!("upl_sys_{}", self.put.borrow().len()))
-    }
 }
 
 pub fn template(status: &str, rule: Option<&str>) -> Value {
@@ -152,22 +140,24 @@ pub fn invoice() -> Value {
         "references": { "customer": ["C"], "items": ["L1", "L2", "L3"] } })
 }
 
-pub fn job(state: &str, attempts: i64, run: Option<&str>) -> Value {
-    let mut refs = json!({ "template": ["T"], "subjects": ["I"], "requestedBy": ["U"] });
-    if let Some(r) = run {
-        refs["run"] = json!([r]);
-    }
-    json!({ "id": "J", "room": "R_TPL", "rooms": ["R_TPL"], "parts": [{ "type": "tpl:Job", "attributes": {
-        "state": state, "attempts": attempts, "title": "Rechnung R-1", "documentDate": "2026-11-29",
-        "templateHash": "set by with_hash", "dataHash": "sha256:ab", "targetRoom": "R_SALES" } }], "references": refs, "_version": 12 })
+/// A document `J` waiting for its rendering, as the module's carrier reads it.
+pub fn rendering(state: &str, attempts: i64) -> Value {
+    json!({ "id": "J", "room": "R_SALES", "rooms": ["R_SALES"],
+        "types": [{ "type": "dms:Document" }, { "type": "tpl:Rendering" }],
+        "parts": [
+            { "type": "dms:Document", "attributes": { "title": "Rechnung R-1", "documentDate": "2026-11-29" } },
+            { "type": "tpl:Rendering", "attributes": { "state": state, "worker": "templates", "attempts": attempts,
+                "requestedAt": "2026-11-29T10:00:00Z", "templateHash": "set by with_hash", "dataHash": "sha256:ab" } } ],
+        "references": { "template": ["T"], "requestedBy": ["U"], "concerns": ["I"] },
+        "texts": ["tpl:renderingData"], "content": null, "_version": 12 })
 }
 
-/// Sets the job's `templateHash` to that of the template `T` as this host reads it.
+/// Sets the rendering's `templateHash` to that of the template `T` as this host reads it.
 pub fn with_hash(mut f: Fake) -> Fake {
     let t = f.views.get("T").cloned().expect("template T");
     let h = crate::data::template_hash(&f, &t).expect("hash");
     if let Some(j) = f.views.get_mut("J") {
-        j["parts"][0]["attributes"]["templateHash"] = serde_json::json!(h);
+        j["parts"][1]["attributes"]["templateHash"] = serde_json::json!(h);
     }
     f
 }

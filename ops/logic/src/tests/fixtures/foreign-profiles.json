@@ -4,22 +4,145 @@
       "name": "dms:reader",
       "includes": [],
       "rights": [
-        { "sign": "+", "art": ["read"], "types": ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], "room": "root" }
+        {
+          "sign": "+",
+          "art": [
+            "read"
+          ],
+          "types": [
+            "dms:Document",
+            "dms:Image",
+            "dms:ScanSource",
+            "dms:Binder"
+          ],
+          "room": "root"
+        }
       ]
     },
     {
       "name": "dms:clerk",
-      "includes": ["dms:reader"],
+      "includes": [
+        "dms:reader"
+      ],
       "rights": [
-        { "sign": "+", "art": ["write", "create", "delete"], "types": ["dms:Document", "dms:Image", "dms:Binder"], "room": "root" },
-        { "sign": "+", "art": ["place", "remove"], "types": ["dms:Document", "dms:Image", "dms:Binder"], "room": "root" }
+        {
+          "sign": "+",
+          "art": [
+            "write",
+            "create",
+            "delete"
+          ],
+          "types": [
+            "dms:Document",
+            "dms:Image",
+            "dms:Binder"
+          ],
+          "room": "root"
+        },
+        {
+          "sign": "+",
+          "art": [
+            "place",
+            "remove"
+          ],
+          "types": [
+            "dms:Document",
+            "dms:Image",
+            "dms:Binder"
+          ],
+          "room": "root"
+        }
       ]
     },
     {
       "name": "test:roomReader",
       "includes": [],
       "rights": [
-        { "sign": "+", "art": ["read"], "types": ["base:Room"], "room": "root" }
+        {
+          "sign": "+",
+          "art": [
+            "read"
+          ],
+          "types": [
+            "base:Room"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
+      "name": "tasks:reader",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read"
+          ],
+          "types": [
+            "tasks:Task",
+            "tasks:Deadline"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
+      "name": "tasks:worker",
+      "includes": [
+        "tasks:reader"
+      ],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "write",
+            "create",
+            "delete"
+          ],
+          "types": [
+            "tasks:Task",
+            "tasks:Deadline"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
+      "name": "test:filer",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read",
+            "create"
+          ],
+          "types": [
+            "dms:Document"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
+      "name": "test:everything",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read",
+            "write",
+            "create",
+            "delete",
+            "freeze"
+          ],
+          "types": [
+            "*"
+          ],
+          "room": "root"
+        }
       ]
     }
   ]

@@ -56,7 +56,7 @@ pub(crate) struct TemplateInfo {
 
 /// The data operations the tenant allows in data rules: `dataOperations` of `tpl:Config` and,
 /// until `upgradeStock` has moved them there, of the `tpl:Settings` of earlier versions.
-fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
+pub(crate) fn allowed_operations(system: &dyn Host) -> Result<Vec<String>, String> {
     let mut out = vec![];
     for type_ in [CONFIG, SETTINGS] {
         out.extend(data_operations(system, type_)?);
