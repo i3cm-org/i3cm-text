@@ -22,14 +22,15 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       cargo-dir: ops
-      # The kernel the module is built against: the tag of release 0.12.4
-      # (WIT i3cm:module@0.11.0).
-      kernel-ref: v0.12.4
+      # The kernel the module is built against: the tag of release 0.12.7, the module's minKernel
+      # (the component still uses WIT i3cm:module@0.11.0, which that kernel runs).
+      kernel-ref: v0.12.7
       typecat: true
-      # tpl requires dms: typecat checks against its published package, and the package of tpl
-      # names it.
+      # tpl requires dms and tasks: typecat checks against their published packages, and the
+      # package of tpl names them.
       module-deps: |
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.5.1/dms-0.5.1.tar.gz 493bff7211608267c1cd130e8b903d652a5ec13151611b52838b83ebea33096f
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.2/dms-0.6.0-alpha.2.tar.gz 40bdabcd92a79eea13a55d42e3ee44767712369528d584ffbe7af7da14aac6c7
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.2/tasks-0.7.0-alpha.2.tar.gz 5bde1e5d039d561bfb415b4164bfa0ec39be9207ca9f1dd070a19638a9c7de2d
       module-wasm: tpl_ops.wasm
       lint-command: >-
         for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done
