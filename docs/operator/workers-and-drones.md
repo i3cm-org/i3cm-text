@@ -64,8 +64,10 @@ document any more. So:
 | other errors of the kernel (`lock.held`, `order.retry`, `version.changed`, `object.not_found`, 5xx) | not a failure of the document | releases the lock and tries again later; no `fail` |
 
 A document can vanish under a drone (`tpl:discard`, or a delete by someone who may delete every
-type of it); the next call then answers `tpl.not_found`. A drone never attaches `tpl:Attempt`,
-never sets a content itself and never touches the task of a failed document.
+type of it); the next call then answers `tpl.not_found`. `fail` may answer `state` `released`:
+someone put a file into the document, and the module took its parts off; the drone drops it. A
+drone never attaches `tpl:Attempt`, never sets a content itself and never touches the task of a
+failed document.
 
 ## Worker `templates`
 

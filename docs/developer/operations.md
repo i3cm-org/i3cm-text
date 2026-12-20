@@ -38,12 +38,12 @@ Rules that hold for every operation except the hook:
 - **Taking a part type off is a fixed sequence in one order.** For `tpl:Rendering`: end its texts
   (only those that exist), unlink its ends `template` and `requestedBy` by their full reference
   names, take off a `tpl:Attempt` or `tpl:Resolve` attached by mistake, then detach. For a
-  `tasks:Task` the module attached: unlink the ends a person may have set and that the task
-  holds (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take
-  off a `tasks:Deadline`, then detach. Should other tasks link to it (`subtasks`, `occurrences`,
+  `tasks:Task` the module attached: unlink the ends a person may have set and that the task holds
+  (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take off a
+  `tasks:Deadline`, then detach. Should other tasks link to it (`subtasks`, `occurrences`,
   `currentOf` are not empty; `tasks` refuses sub-tasks of a task with a role, so in practice a
-  series), those links lie at objects the module does not change, and `tasks` closes no task
-  with a role: the task is left as it is and the rest of the order goes on. The kernel checks an order
+  series), those links lie at objects the module does not change, and `tasks` closes no task with
+  a role: the task is left as it is and the rest of the order goes on. The kernel checks an order
   on its end state and refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
@@ -242,11 +242,13 @@ carrier reads the rest: the drone does not read the part `dms:Document`.
   linked to the template. Module code never reads the file: there is no size limit of the module.
   The content triggers the processing of `dms` in the same order.
 - `fail {id, status: "failed" | "retry", errorId, description, hint?}` answers
-  `{document, state, attempts}`. It adds one to `attempts` on every call, stores `errorId` and
+  `{document, state, attempts}`. On a document that holds a file from elsewhere it records
+  nothing: one order takes off `tpl:Rendering` (see the sequence above) and the module's own
+  task, and the answer has `state` `released`. Otherwise it adds one to `attempts` on every call, stores `errorId` and
   writes the text `tpl:renderingError`. `retry` keeps the document open until 3 attempts are
-  reached. A final failure sets `state` `failed` and attaches a `tasks:Task` (`subject`
-  `<template name>: <errorId>`, `role` `tpl:steward`), unless the document carries a task
-  already. The data text stays.
+  reached. A final failure sets `state` `failed` and attaches a `tasks:Task`
+  (`subject` `<template name>: <errorId>`, `role` `tpl:steward`), unless the document carries a
+  task already. The data text stays.
 
 A second `store` or `fail` for the same document without the same `Idempotency-Key` answers
 `tpl.not_found` once the rendering part is gone; drones send the header with both.

@@ -31,8 +31,8 @@ may not read otherwise.
    leaves it as it is, and a new final failure gives it the new subject. On a released document
    such a task stays without any type of the module beside it.
 5. The data of a failed document stay, so that `retry` can make it again from the same data.
-6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off or
-   closed it, every operation still works, and the failed document is still in the filter
+6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off,
+   every operation still works, and the failed document is still in the filter
    `@tpl:failedRenderings`. If the document carries a task of someone else already, the module
    attaches none and later takes none off; it knows its own by the role.
 7. The profile `tpl:steward` names no fixed room for `tpl:Rendering`, `tasks:Task` and

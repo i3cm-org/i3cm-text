@@ -4,11 +4,11 @@
 
 For kernel 0.12.7 or later (`minKernel`; the component still uses the module interface
 `i3cm:module@0.11.0`). Requires `base`, `dms` and `tasks`; built against `dms` 0.6.0-alpha.2 and
-`tasks` 0.7.0-alpha.7 (and fit for 0.7.0-alpha.8). A pre-release: the new flow is covered by the native tests and not yet
-tested end to end against a running kernel with drones. After the upgrade, stop the drones,
-call `tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`,
-check the assignment of `tpl:renderer` and start the drones with their new configuration
-([MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
+`tasks` 0.7.0-alpha.8 (and fit for 0.7.0-alpha.9). A pre-release: the new flow is covered by the
+native tests and not yet tested end to end against a running kernel with drones. After the
+upgrade, stop the drones, call `tpl:upgradeStock` in each tenant until an answer has no `more`,
+assign `tpl:steward`, check the assignment of `tpl:renderer` and start the drones with their new
+configuration ([MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
 
 **A part type on the document instead of a job queue**
 ([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
