@@ -78,8 +78,8 @@ need no new version. The order:
    brought over.
 2. **Install** kernel 0.12.7 or later, `dms` 0.6.0-alpha.2 or later and `tasks` 0.7.0-alpha.2 or later, then
    `tpl` 0.3.x. `tasks` must be active in every tenant that uses `tpl`.
-3. **In each tenant,** an account with `tpl:admin` at the room `tpl` (or a tenant administrator)
-   calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each
+3. **In each tenant,** an account with `tpl:admin`, assigned as usual with the profile's
+   rooms (or a tenant administrator), calls `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each
    answer, **until an answer has no `more`**. If the last answer has `failed` above 0, clear the
    cause and run again with `{"retryFailed": true}`.
 4. **The tenant administrator assigns `tpl:steward`** in the rooms where documents are made (see

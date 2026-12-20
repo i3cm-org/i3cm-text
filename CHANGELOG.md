@@ -36,9 +36,16 @@ check the assignment of `tpl:renderer` and start the drones with their new confi
   ([MODULE.md, Assigning `tpl:steward`](MODULE.md#assigning-tplsteward)).
 - Marker types: `tpl:Attempt` now requires `tpl:Rendering`; new `tpl:Resolve` marks who may
   `retry` and `discard`
-  ([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)).
+  ([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)). New hook
+  `guardMarker` (`before` on `create`, also run on attach): neither type is ever created or
+  attached (`tpl.marker_type`, 409).
 - New hook `guardFreeze` (`before` on `freeze` for `tpl:Rendering`): a document cannot be frozen
-  while it waits for its rendering or has failed (`tpl.rendering_open`, 409).
+  while it waits for its rendering or has failed (`tpl.rendering_pending`, 409).
+- A file someone puts into a waiting document ends its rendering: the drone reports it as
+  failed without a task, and `discard` takes off only the module's parts and leaves the
+  document (`released` in its answer).
+- The module's task is taken off with every end a person may set on it; where other tasks link
+  to it, it is set `done` instead. A new final failure opens it again with the new subject.
 - A run holds its documents: new end `tpl:Run.documents`, kept at the run
   ([decision 0027](docs/decisions/0027-a-run-holds-its-documents.md)). The aspect `runs` shows
   no counters any more; `runState` counts.
@@ -71,8 +78,8 @@ check the assignment of `tpl:renderer` and start the drones with their new confi
   no work.
 - **Error ids gone:** `tpl.job_closed` (now `tpl.rendering_closed`), `tpl.broken_job` (now
   `tpl.broken_rendering`), `tpl.job_open`, `tpl.result_too_large`, `tpl.no_upload`. New:
-  `tpl.rendering_open`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`,
-  `tpl.no_data`.
+  `tpl.rendering_open`, `tpl.rendering_pending`, `tpl.marker_type`, `tpl.content_present`,
+  `tpl.document_frozen`, `tpl.foreign_type`, `tpl.no_data`.
 - **No 16 MiB limit for a result.** `store` passes the drone's ticket into the order unchanged
   and never reads the file; the only bound is the kernel's limit for an upload.
 - **A repeated `store`** without the `Idempotency-Key` of the first answers `tpl.not_found`,

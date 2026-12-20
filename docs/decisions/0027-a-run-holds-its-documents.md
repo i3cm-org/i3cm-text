@@ -1,6 +1,6 @@
 # 0027 — A run holds its documents
 
-- Status: accepted (implemented on `main`, `tpl` 0.3.0-alpha.1)
+- Status: accepted (`tpl` 0.3.0-alpha.1)
 - Date: 2026-12-20
 
 ## Context

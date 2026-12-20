@@ -27,8 +27,8 @@ This page describes version 0.3.x, for kernel 0.12.7 or later. Since 0.3 there i
 request creates the `dms:Document` at once, without content, and a drone sets the content later
 ([0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
 
-**After an upgrade from 0.2.x**, bring the stock over once: as `tpl:admin` at the room `tpl` (or
-as tenant administrator) call `upgradeStock` until an answer has no `more`:
+**After an upgrade from 0.2.x**, bring the stock over once: as `tpl:admin`, assigned as usual
+with the profile's rooms (or as tenant administrator), call `upgradeStock` until an answer has no `more`:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -170,7 +170,7 @@ Three rules follow from how the kernel treats objects with several types:
 - **Fix first, then move.** A failed document carries a task, and moving it needs rights on the
   task as well. Besides, a failed document moved to a room where no steward is assigned drops out
   of every steward's view. Retry or discard it first, or assign a steward in the target room.
-- **A waiting or failed document cannot be frozen** (`tpl.rendering_open`, 409): a frozen
+- **A waiting or failed document cannot be frozen** (`tpl.rendering_pending`, 409): a frozen
   document takes no content. Freeze it once it is made.
 - **Delete a waiting or failed document with `tpl:discard`.** A direct delete needs `delete` on
   every type of the object, also on `tpl:Rendering`, which no profile for people gives. If a

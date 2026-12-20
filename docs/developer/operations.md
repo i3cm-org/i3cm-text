@@ -38,8 +38,11 @@ Rules that hold for every operation except the hook:
 - **Taking a part type off is a fixed sequence in one order.** For `tpl:Rendering`: end its texts
   (only those that exist), unlink its ends `template` and `requestedBy` by their full reference
   names, take off a `tpl:Attempt` or `tpl:Resolve` attached by mistake, then detach. For a
-  `tasks:Task` the module attached: unlink the ends a person may have set (`assignees`, `editor`,
-  `escalateTo`, `concerns`), take off a `tasks:Deadline`, then detach. The kernel checks an order
+  `tasks:Task` the module attached: unlink the ends a person may have set and that the task
+  holds (`assignees`, `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`), take
+  off a `tasks:Deadline`, then detach. Where other tasks link to it (`subtasks`, `occurrences`,
+  `currentOf` are not empty), those links lie at objects the module does not change: the task
+  is set `done` instead and stays. The kernel checks an order
   on its end state and refuses a link or a type left without its part.
 - **Ends by their full name.** `dms:Document` and `tasks:Task` both have an end `concerns`, and
   `tpl:Rendering` and `tpl:Generated` both an end `template`.
@@ -176,6 +179,9 @@ creates a second document: send an `Idempotency-Key`.
   `null` at the end; the caller adds the pages up.
 - `total` is the run's attribute. `gone` is in the last answer only: documents the run counted
   that are linked no more (discarded or deleted).
+- The pages are positions in the run's end `documents`. A document deleted between two calls
+  moves the later ones up, so a page may count one twice or miss one; the counts are exact only
+  while nothing of the run is deleted.
 
 ## `retry` and `discard`
 
@@ -192,9 +198,9 @@ first and write after that. `refused` names what a check refused:
 
 | Check | `errorId` |
 |---|---|
-| the caller may create `tpl:Resolve` on the document (the role `tpl:steward` in its room); this is false as well for a document without `tpl:Rendering` or with a `tpl:Resolve` attached. `discard` also accepts the account in `requestedBy`, if it reads the part `dms:Document` | `tpl.not_found` |
+| the caller may create `tpl:Resolve` on the document (the role `tpl:steward` in its room); this is false as well for a document without `tpl:Rendering`. `discard` also accepts the account in `requestedBy`, if it reads the part `dms:Document`. An error of the kernel's `may` (an id it cannot read) counts as "no" | `tpl.not_found` |
 | the document is not frozen | `tpl.document_frozen` |
-| the document has no content | `tpl.content_present` |
+| `retry`: the document has no content | `tpl.content_present` |
 | `retry`: the state is `failed` | `tpl.rendering_open` |
 | `retry`: the data text exists | `tpl.no_data` |
 | `retry`: the template is usable and active, checked as the carrier | the id of that check |
@@ -204,7 +210,9 @@ first and write after that. `refused` names what a check refused:
   and `worker` of the template as it is now; the error text ended; the module's task taken off.
   The data stay those of the request. The steward need not read the template.
 - `discard` deletes the document, in the state `open` or `failed`. With it end the rendering and
-  the task. The delete ends the link from a run, so the run gets a new version: a `startRun` of
+  the task. A document someone put a file into is not deleted: one order takes off the texts and
+  links of `tpl:Rendering`, marker types, `tpl:Rendering` and the module's own task, and the
+  document is listed in `released`. The delete ends the link from a run, so the run gets a new version: a `startRun` of
   that run at the same moment answers `version.changed` and is repeated.
 - A kernel error in the write phase (`lock.held` for a document a drone holds, `version.changed`)
   fails the whole call and nothing is written. Repeat it, if needed without that document. There
@@ -294,11 +302,13 @@ Details: [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock). Why an opera
 
 ## Hooks
 
-The module declares one hook, its handler marked `hookOnly`, and no lifecycle hook:
+The module declares three hooks with two handlers, both marked `hookOnly`, and no lifecycle
+hook:
 
 | Hook | Handler | Does |
 |---|---|---|
-| `before` `freeze` on `tpl:Rendering` | `guardFreeze` | refuses the freeze with `tpl.rendering_open` (409) while the document carries `tpl:Rendering`; for everyone |
+| `before` `freeze` on `tpl:Rendering` | `guardFreeze` | refuses the freeze with `tpl.rendering_pending` (409) while the document carries `tpl:Rendering`; for everyone |
+| `before` `create` on `tpl:Attempt` and on `tpl:Resolve` | `guardMarker` | refuses to create or attach a marker type with `tpl.marker_type` (409); for everyone. The kernel runs a type's `create` hooks on attach as well; `may` does not ask hooks, so the right still marks its holder |
 
 A frozen document takes no content, so one frozen while it waits could never be made nor ended.
 Once the document is made or discarded, nothing holds it. A document frozen all the same (before

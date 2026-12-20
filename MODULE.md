@@ -199,16 +199,16 @@ Because both require `tpl:Rendering`, the kernel answers "may not" as soon as th
 taken off. After a `store` the drone can no longer prove its role on that document; see
 [Repeating a call](#repeating-a-call) for what that means for a repeated `store`.
 
-Caveat: whoever may create a marker type can really attach it. A drone must not do that, and
-neither should a steward.
+Neither type is ever attached: the hook [`guardMarker`](#guardmarker) refuses to create or
+attach either (`tpl.marker_type`). A hook does not change what the kernel answers to "may
+create", so the right still marks drone and steward. Should a marker type be attached all the
+same (by a path of the kernel that runs no hooks), every order of the module that takes
+`tpl:Rendering` off takes it off first.
 
-- An attached `tpl:Attempt` makes the kernel answer "may not create" to every drone: the
-  document is blocked (`tpl.not_a_renderer`). On a failed document `retry` or a new `request`
-  for the document takes it off; on an open one only `discard` helps.
-- An attached `tpl:Resolve` does not block drones, but a steward can then no longer `retry`
-  or `discard` the document (`tpl.not_found`); a new `request` for the document takes it off.
-- Every order of the module that takes `tpl:Rendering` off takes attached marker types off
-  first, so a `store` never fails because of one.
+The same right lets its holder lock a document without writing it: a steward can lock the
+documents with `tpl:Rendering` in its rooms, open ones too, and drones then get `lock.held`;
+a drone can lock a failed document, and `retry` or `discard` then get `lock.held`. Neither
+gains a right by it; the lock runs out.
 
 ### `tpl:Run`
 
@@ -303,6 +303,7 @@ creates them any more, and 0.4 removes them.
 |---|---|---|
 | waiting | `tpl:Rendering` with `state` `open`, no content | `store`: made. `fail`: stays waiting (the counter goes up) or fails. `discard`: deleted |
 | failed | `tpl:Rendering` with `state` `failed`, no content, as a rule a `tasks:Task` | `request` with `document` or `retry`: waiting again. `discard`: deleted |
+| filled from elsewhere | `tpl:Rendering`, and a content someone else put in | `discard`: the module's parts taken off, the document stays |
 | made | content, `tpl:Generated`, no `tpl:Rendering` | nothing; it is a document like any other |
 
 A document fails for good when a drone reports `failed`, when a third attempt fails, or when a
@@ -322,11 +323,14 @@ What follows from the document existing before its content:
   refused. `discard` deletes a waiting or failed document as the carrier.
 - **Freezing is refused.** A frozen document takes no content. The hook
   [`guardFreeze`](#guardfreeze) refuses to freeze a document while it carries `tpl:Rendering`
-  (`tpl.rendering_open`). The module itself never freezes.
-- **A content from someone else stays.** If someone uploads a file into a waiting document,
-  `renderInput` and `store` answer `tpl.content_present` and the drone reports the document as
-  failed. The module never overwrites a content. `retry`, `discard` and a new `request` refuse
-  such a document as well (see [Known limitations](#known-limitations)).
+  (`tpl.rendering_pending`). The module itself never freezes.
+- **A file from someone else ends the rendering.** Whoever puts a file into a waiting document
+  ends its rendering; the file wins and the module steps back. `renderInput` and `store` answer
+  `tpl.content_present`, the drone reports the document as failed, and `fail` attaches no task
+  then, since there is nothing left to fix. The module never overwrites a content. `retry` and
+  a new `request` refuse such a document; `discard` takes off only the module's parts
+  (`tpl:Rendering` with its texts, links and marker types, and the module's own task) and
+  leaves the document with its file.
 - **The task is not the state.** Someone with rights on tasks can take the task of a failed
   document off or set it done. The state of the module hangs on `tpl:Rendering` alone: every
   operation works on a failed document without a task, and the filter
@@ -564,17 +568,24 @@ characters. A failure that `fail` reports with `retry` below the third attempt i
   tasks in a room reads the subject, also on documents they may not read; a title can name a
   person, and a description can quote values of the data. The details are in the text
   `tpl:renderingError`, which only the steward and the drone read.
-- The task ends only by being taken off: `retry` and a new `request` for the document take it
-  off, `discard` deletes it with the document. The module never sets it done or cancelled.
+- The task ends by being taken off: `retry` and a new `request` for the document take it
+  off, `discard` deletes it with the document (or takes it off, for a document someone put a
+  file into).
 - People may work on the task in the meantime, as the profiles of `tasks` allow: assign
-  themselves, set an editor or an escalation, link it to other objects, attach a deadline. The
-  module clears that away when it takes the task off: it unlinks the ends `assignees`,
-  `editor`, `escalateTo` and `concerns` of the task, takes a `tasks:Deadline` off, then the
-  task.
+  themselves, set an editor or an escalation, link it to other objects, make it part of
+  another task or of a series, attach a deadline. The module clears that away when it takes
+  the task off: it unlinks the ends `assignees`, `editor`, `parent`, `series`, `current`,
+  `escalateTo` and `concerns` of the task, takes a `tasks:Deadline` off, then the task.
+- Links that other tasks hold to it (its sub-tasks, the occurrences of a series it heads)
+  lie at objects the module does not change. Taking the task off would leave them without
+  their type, so the module then sets the task `done` instead and leaves it on the document.
+- A later final failure of the same document opens the module's task again with the new
+  subject, also when a new `request` for the document fails at a limit.
 - If the document carries a task of someone else already, the module attaches none and later
   takes none off. It recognises its own task by `role` `tpl:steward`.
-- If someone takes the module's task off or sets it done, the module does not attach it again;
-  the document stays `failed` and in `@tpl:failedRenderings`.
+- If someone takes the module's task off or sets it done, the document stays `failed` and in
+  `@tpl:failedRenderings`; the module attaches or opens the task again only at a new final
+  failure.
 
 **A mark of `upgradeStock`.** A `tpl:UpgradeFailure` is created together with a `tasks:Task`:
 `subject` `upgradeStock: <step> – <cause>`, `status` `open`, `role` `tpl:admin`, in the room
@@ -588,21 +599,34 @@ aspect `renderings` and the operations.
 
 ## Hooks
 
-The module has one hook. Its handler is marked `hookOnly`: the kernel refuses a direct call
-with `module.hook_only`. It runs without impersonating. The module has no lifecycle hook
+The module has three hooks with two handlers, all `before` hooks that refuse every time they
+run. The handlers are marked `hookOnly`: the kernel refuses a direct call with
+`module.hook_only`. They run without impersonating. The module has no lifecycle hook
 (`activate`, `upgrade`): nothing holds a new version back in a tenant, and the stock of
 earlier versions is brought over by the operation [`upgradeStock`](#upgradestock).
 
 ### `guardFreeze`
 
 A `before` hook on freezing an object that carries `tpl:Rendering`, in the identity of the
-order that freezes. It refuses the whole order with `tpl.rendering_open` (409); `params.id`
+order that freezes. It refuses the whole order with `tpl.rendering_pending` (409); `params.id`
 names the document. The kernel runs it only for objects that carry the part, so it refuses
 every time it runs.
 
 A frozen document takes no content. One frozen while it waits could never be made, and nobody
 could end it. The hook applies to everyone, administrators and the carrier included. Once the
 document is made (`tpl:Generated`) or discarded, nothing holds a freeze back.
+
+### `guardMarker`
+
+A `before` hook on `create` for `tpl:Attempt` and for `tpl:Resolve`. The kernel runs a type's
+`create` hooks when an object is created with the type and when the type is attached to an
+existing object. The hook refuses the whole order with `tpl.marker_type` (409); `params.type`
+names the type.
+
+The two types only mark a right (see [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)).
+Attached, a marker type would make the kernel answer "may not create" on that document to
+every drone or steward. The hook keeps them from being attached and leaves the right, and what
+`may` answers, as it is. It applies to everyone, administrators and the carrier included.
 
 A document that was frozen anyway (before this version, or by a path of the kernel that runs
 no hooks) is still handled: `store` and `fail` answer `tpl.document_frozen` and the drone
@@ -669,8 +693,8 @@ Changes against 0.2.x that callers and drones must follow:
 7. `store` no longer reads the file: the limit of 16 MiB and `tpl.result_too_large` are gone.
 8. Error ids gone: `tpl.job_closed` (now `tpl.rendering_closed`), `tpl.broken_job` (now
    `tpl.broken_rendering`), `tpl.job_open`, `tpl.result_too_large`, `tpl.no_upload`. New:
-   `tpl.rendering_open`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`,
-   `tpl.no_data`.
+   `tpl.rendering_open`, `tpl.rendering_pending`, `tpl.marker_type`, `tpl.content_present`,
+   `tpl.document_frozen`, `tpl.foreign_type`, `tpl.no_data`.
 9. `tpl:requester` no longer deletes jobs, and the hook `guardJobDelete` is gone: only
    `upgradeStock` takes the jobs of the stock apart.
 10. The data of a finally failed document stay, so that `retry` can repeat it. In 0.2 a final
@@ -1185,7 +1209,8 @@ with data read anew. `template` is then optional (default: the template of the r
 `object`, `objects`, `title` and `documentDate` as usual. Checked, in this order:
 
 1. The caller reads the document, and it carries `tpl:Rendering`. Otherwise `tpl.not_found`.
-2. The caller may create a `dms:Document` in a room of the document and may write this
+2. The caller may create a `dms:Document` in a room of the document (in any of its rooms, if
+   it lies in several) and may write this
    document (`write` on its part `dms:Document`). Otherwise `tpl.no_target_rights`. The call
    rewrites title, date, objects and data of an existing document; the right to file in the
    room alone would let anyone take over the failed document of someone else. The role
@@ -1379,6 +1404,12 @@ One call counts at most 500 documents of the run. If the run has more, `next` is
 again with `{"run": …, "after": <next>}` and add the numbers up. `after` must be the `next` of
 the previous answer (`tpl.bad_params` otherwise).
 
+`next` is a position in the run's list of documents. Pages are counted exactly only while no
+document of the run is deleted between two calls: a document deleted in between (by `discard`,
+for example) moves the later ones up, so one of them may be counted twice or not at all. For
+exact numbers count again from the start once nothing is being deleted; `gone` counts deleted
+documents in any case.
+
 The operation is for whoever reads the run; otherwise it answers `tpl.not_found`. The carrier
 counts, because the owner of a run does not read the part `tpl:Rendering` of its documents.
 
@@ -1405,7 +1436,8 @@ At least one document must be given, at most 50 (`tpl.too_many_objects`).
 { "retried": ["D1", "D3"], "refused": [ { "document": "D2", "errorId": "tpl.no_data" } ] }
 ```
 
-`discard` answers `{discarded, refused}` in the same form.
+`discard` answers `{discarded, released, refused}` in the same form; `released` lists the
+documents someone put a file into, which stay (see below).
 
 Both check every document first and write after that. `refused` names what a check refused;
 the other documents are handled. If a write then fails at the kernel (for example
@@ -1418,7 +1450,7 @@ Checks for both, per document:
 |---|---|
 | The caller may create `tpl:Resolve` on the document (the role `tpl:steward` in its room). The kernel answers "may not" as well when the document carries no `tpl:Rendering`, so a made document or one the steward does not reach is refused the same way. `discard` also accepts the account that asked for the document (`requestedBy`), if it reads the part `dms:Document` | `tpl.not_found` |
 | The document is not frozen | `tpl.document_frozen` |
-| The document has no content | `tpl.content_present` |
+| `retry` only: the document has no content | `tpl.content_present` |
 
 `retry`, in addition:
 
@@ -1430,9 +1462,16 @@ Checks for both, per document:
 
 It then writes, one order per document: `templateHash` and `worker` of the template as it is
 now, `state` `open`, `attempts` `0`, no `errorId`; the error text ended; marker types attached
-by mistake taken off; the module's task taken off. The data stay those of the request.
+by mistake taken off; the module's task taken off (or set `done`, where other tasks link to it,
+see [Tasks](#tasks)). The data stay those of the request.
 
-`discard`, in addition: the carrier may delete the object with all its types. A document that
+`discard`, in addition: a document someone put a file into is not deleted. The file ended its
+rendering; the document is theirs now. `discard` takes off only the module's parts, in one
+order: the texts of `tpl:Rendering`, its links `template` and `requestedBy`, marker types
+attached by mistake, `tpl:Rendering`, and the module's own task. A task of someone else stays.
+The document is listed in `released`.
+
+Any other document: the carrier may delete the object with all its types. A document that
 carries an explicit type of another module the carrier holds no `delete` on is refused with
 `tpl.foreign_type`. It then deletes the document; the rendering and the module's task end
 with it.
@@ -1809,7 +1848,9 @@ without it, a `retry` repeated after a lost answer uses up two of the three atte
   `open` and remains in its work list. No task is attached.
 
 When the state becomes `failed`, the same order attaches the `tasks:Task` for the role
-`tpl:steward` (see [Tasks](#tasks)), unless the document carries a task already. **The data
+`tpl:steward` (see [Tasks](#tasks)), unless the document carries a task already (the module's
+own task is opened again with the new subject), and unless someone put a file into the
+document: that ended its rendering, and nothing is left to fix. **The data
 stay**, so that `retry` can put the document back without reading the objects again. They end
 when the document is made, discarded or asked for again.
 
@@ -1889,7 +1930,9 @@ and statuses and are not in this table.
 | `tpl.not_found` | 404 | A template, object, document or run does not exist, cannot be read, or is not what the operation works on (for the drone and for `retry` and `discard`: a document without `tpl:Rendering`) |
 | `tpl.no_module_room` | 404 | One of the rooms `tpl`, `tpl/active`, `tpl/requests` is missing in the tenant; `params.room` names it |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`, `fail`: the rendering has failed already |
-| `tpl.rendering_open` | 409 | `request` with `document` or `retry`: the document still waits for its rendering. Also the answer of the hook `guardFreeze`: a document that carries `tpl:Rendering` cannot be frozen |
+| `tpl.rendering_open` | 409 | `request` with `document` or `retry`: the document still waits for its rendering |
+| `tpl.rendering_pending` | 409 | The hook `guardFreeze`: a document that carries `tpl:Rendering`, waiting or failed, cannot be frozen |
+| `tpl.marker_type` | 409 | The hook `guardMarker`: `tpl:Attempt` and `tpl:Resolve` are never created or attached; `params.type` names the type |
 | `tpl.content_present` | 409 | The document has a content already; the module never overwrites one |
 | `tpl.document_frozen` | 409 | The document is frozen and cannot be changed |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type the carrier may not delete |
@@ -1906,7 +1949,7 @@ and statuses and are not in this table.
 | `tpl.bad_template` | 422 | The template's `engine` cannot write its `output`, `odt` to `pdf` is asked with `pdfRoute` `worker`, its `pdfStandard` cannot be written on its route, or its `eInvoice` is unknown or set without `typst`, `pdf` and an empty or `a-3b` `pdfStandard` |
 | `tpl.no_data` | 422 | `retry`: the document holds no data, because it failed at the request |
 | `tpl.data_too_large` | 422 | The data text is larger than 4 MiB. Not a refusal: the `errorId` of a document that failed at the request, also in `failed` of `startRun` |
-| `tpl.too_many_objects` | 422 | More than 50 ids in one call of `request`, `retry` or `discard`: refused. More than 100 objects at a followed reference end: not a refusal, the `errorId` of a document that failed at the request |
+| `tpl.too_many_objects` | 422 | More than 50 ids in one call of `request`, `retry` or `discard`: refused, `params.param` names the parameter. More than 100 objects at a followed reference end: not a refusal, the `errorId` of a document that failed at the request |
 | `tpl.no_target_rights` | 422 | The caller may not create a `dms:Document` where the document would go; `request` with `document`: or may not write the document |
 | `tpl.wrong_type` | 422 | An object does not carry the template's `forType` |
 | `tpl.target_ambiguous` | 422 | The first object lies in several rooms, and not exactly one of them is read by the caller and allows filing a `dms:Document`; `params.rooms`, `params.count` |
@@ -2022,12 +2065,14 @@ kernel is still to come; see [Known limitations](#known-limitations).
   while it carried `tpl:Rendering`, can be neither made nor ended: every operation refuses it
   with `tpl.document_frozen`, and `state` reports `frozen: true`. The hook `guardFreeze` keeps
   new ones from arising.
-- **A waiting document into which someone uploaded a file** fails at the drone with
-  `tpl.content_present` and is then refused by `retry`, `discard` and `request` alike. The
-  module offers no way to end it; someone who holds the rights on every type of the object
-  cleans it up.
-- **A marker type that is really attached** blocks: a `tpl:Attempt` every drone, a
-  `tpl:Resolve` the steward's `retry` and `discard` (see
+- **A file put into a waiting document ends its rendering.** The module does not refuse it
+  (the person filing could not fix the reason); the drone reports the document as failed
+  without a task, and `discard` takes off the module's parts and leaves the document with its
+  file. Until then the document shows as failed in `@tpl:failedRenderings`.
+- **The module's task where other tasks link to it** (a person made sub-tasks of it, or made
+  it head of a series) cannot be taken off without breaking their links. The module sets it
+  `done` instead, and it stays on the document until someone with rights on tasks removes it.
+- **The marker types also let their holder lock a document** (see
   [`tpl:Attempt` and `tpl:Resolve`](#tplattempt-and-tplresolve)). The kernel offers no right
   to lock without a type to create.
 - **Documents that wait or have failed show in the lists of `dms`** with a title and without

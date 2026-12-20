@@ -1,6 +1,6 @@
 # 0025 — Marker types for locking and resolving
 
-- Status: accepted for now (implemented on `main`, `tpl` 0.3.0-alpha.1; open to revision when the kernel offers a right of its own for locking)
+- Status: accepted (`tpl` 0.3.0-alpha.1; open to revision when the kernel offers a right of its own for locking)
 - Date: 2026-12-20
 
 ## Context
@@ -22,7 +22,9 @@ In 0.2 the type `tpl:Attempt` served the drone this way, on jobs.
 2. `tpl:Resolve` is new, also requiring `tpl:Rendering`. The profile `tpl:steward` may create it;
    `retry` and `discard` accept such a caller. `discard` also accepts the account that asked for
    the document.
-3. Neither type is ever attached by the module, and no object of either exists.
+3. Neither type is ever attached, and no object of either exists: a `before` hook on `create`
+   (`guardMarker`), which the kernel runs on attach as well, refuses both for everyone. Hooks do
+   not change what `may` answers, so the right still marks its holder.
 4. Every order that takes `tpl:Rendering` off first takes off a marker type that someone attached
    all the same. `retry` and `request` with `document` do the same.
 
@@ -43,9 +45,9 @@ In 0.2 the type `tpl:Attempt` served the drone this way, on jobs.
 - Because both types require `tpl:Rendering`, the answer to "may create" is no once the part is
   taken off. After `store` a drone can no longer identify itself on the document; a repeated call
   is answered by the kernel's `Idempotency-Key`, and without it by `tpl.not_found`.
-- Whoever may create a marker type can also really attach it. An attached `tpl:Attempt` blocks
-  the document for every drone (`tpl.not_a_renderer`). On a failed document `retry` or `request`
-  with `document` takes it off; on an open one only `discard` helps. An attached `tpl:Resolve`
-  makes `retry` and `discard` answer `tpl.not_found` for stewards; `request` with `document`
-  takes it off.
+- Attached, a marker type would block the document: a `tpl:Attempt` for every drone, a
+  `tpl:Resolve` for every steward. The hook keeps them off; one attached all the same by a path
+  of the kernel that runs no hooks is taken off with `tpl:Rendering`.
+- The right to create a marker type also lets its holder lock the document: a steward can hold
+  up drones in its rooms, a drone can hold up `retry` and `discard`, until the lock runs out.
 - The types show in the catalog although no object carries them.

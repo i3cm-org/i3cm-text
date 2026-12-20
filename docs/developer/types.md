@@ -120,11 +120,11 @@ type on the document:
 - `tpl:Resolve`: the profile `tpl:steward` may create it. `retry` and `discard` accept such a
   caller.
 
-Because both require `tpl:Rendering`, the answer is "no" as soon as the part is taken off. Whoever
-may create a marker type could also really attach it. An attached `tpl:Attempt` blocks the
-document for drones (`tpl.not_a_renderer`). Every order of the module that takes `tpl:Rendering`
-off, and `retry` and `request` with `document`, take attached marker types off first; a document
-that is still open is freed with `discard`
+Because both require `tpl:Rendering`, the answer is "no" as soon as the part is taken off. The hook
+`guardMarker` (`before` on `create`, which the kernel also runs on attach) refuses to create or
+attach either type, for everyone (`tpl.marker_type`); `may` does not ask hooks, so the right
+stays. A marker type attached all the same, by a path that runs no hooks, is taken off by every
+order of the module that takes `tpl:Rendering` off, and by `retry` and `request` with `document`
 ([0025](../decisions/0025-marker-types-for-locking-and-resolving.md)).
 
 ## `tpl:Run`
@@ -174,7 +174,7 @@ The module attaches `tasks:Task` (module `tasks`) in two places and nowhere else
 
 | Where | `subject` | `role` | Ends by |
 |---|---|---|---|
-| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off), `discard` (document deleted) |
+| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off, or set `done` where other tasks link to it), `discard` (document deleted, or task taken off) |
 | a mark of `upgradeStock` | `upgradeStock: <step> – <cause>` | `tpl:admin` | `upgradeStock` with `retryFailed` (mark deleted) |
 
 The subject never holds the document's title or the worker's description: whoever reads tasks

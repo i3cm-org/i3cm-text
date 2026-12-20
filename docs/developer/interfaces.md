@@ -81,7 +81,7 @@ Parameters, answers and errors in full:
 | `state {document}` | `{state, attempts?, requestedAt?, errorId?, template?, frozen}` | whoever reads the part `dms:Document` |
 | `runState {run, after?}` | `{total, open, failed, done, gone?, next}` | whoever reads the run |
 | `retry {document? \| documents?}` | `{retried, refused}` | `tpl:steward` in the document's room |
-| `discard {document? \| documents?}` | `{discarded, refused}` | `tpl:steward` in the document's room, or whoever asked for the document |
+| `discard {document? \| documents?}` | `{discarded, released, refused}` | `tpl:steward` in the document's room, or whoever asked for the document |
 
 What a caller can rely on:
 
@@ -99,10 +99,11 @@ What a caller can rely on:
   only. The caller adds the numbers of the pages up.
 - **A failed document ends in one of three ways:** `retry` (same data, the template as it is
   now), `request` with `document` (data read anew; also another template, other objects), or
-  `discard` (the document is deleted). `retry` and `discard` take at most 50 documents and check
+  `discard` (the document is deleted; one someone put a file into stays, without the module's
+  parts, and is listed in `released`). `retry` and `discard` take at most 50 documents and check
   all of them before they write: `refused` lists `{document, errorId}` for what a check refused; a
   kernel error such as `lock.held` fails the whole call and nothing is written.
-- **A document that waits or has failed cannot be frozen** (`tpl.rendering_open`, 409) and is
+- **A document that waits or has failed cannot be frozen** (`tpl.rendering_pending`, 409) and is
   deleted through `discard`: a direct delete needs the right to delete `tpl:Rendering` too, which
   no profile for people gives.
 - **Repeats:** `request` and a first `startRun` create anew when repeated; send an
@@ -260,7 +261,7 @@ unchanged.
 ### Module (`tpl.…`)
 
 New in version 0.3.0: `tpl.rendering_closed` (replaces `tpl.job_closed`), `tpl.rendering_open`,
-`tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.no_data` and
+`tpl.rendering_pending`, `tpl.marker_type`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.no_data` and
 `tpl.broken_rendering` (replaces `tpl.broken_job`). Gone: `tpl.job_open`, `tpl.job_closed`,
 `tpl.broken_job`, `tpl.result_too_large` and `tpl.no_upload`. `tpl.data_too_large` and
 `tpl.too_many_objects` at a followed end no longer refuse a request; they are the `errorId` of a
@@ -272,7 +273,9 @@ document created in the failed state.
 | `tpl.not_found` | 404 | template, object, document or run does not exist or cannot be read; for a drone also: the document carries no `tpl:Rendering` (any more) |
 | `tpl.no_module_room` | 404 | the room `tpl`, `tpl/active` or `tpl/requests` is missing |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`, `fail`: the document has failed already |
-| `tpl.rendering_open` | 409 | `request` with `document` or `retry` on a document still waiting; also the answer of the hook `guardFreeze` to freezing a document that carries `tpl:Rendering` |
+| `tpl.rendering_open` | 409 | `request` with `document` or `retry` on a document still waiting |
+| `tpl.rendering_pending` | 409 | the hook `guardFreeze`: a document that carries `tpl:Rendering`, waiting or failed, cannot be frozen |
+| `tpl.marker_type` | 409 | the hook `guardMarker`: `tpl:Attempt` and `tpl:Resolve` are never created or attached |
 | `tpl.content_present` | 409 | the document has a content already; the module never overwrites one |
 | `tpl.document_frozen` | 409 | the document is frozen and cannot be changed |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type the module's carrier may not delete |
@@ -290,7 +293,7 @@ document created in the failed state.
 | `tpl.target_ambiguous` | 422 | the first object lies in several rooms and not exactly one is readable and allows filing; `params.rooms`, `params.count` |
 | `tpl.no_data` | 422 | `retry`: the failed document holds no data (it failed at a limit of the request); use `request` with `document` |
 | `tpl.data_too_large` | 422 | data text over 4 MiB; not a refusal of `request` or `startRun` but the `errorId` of the failed document |
-| `tpl.too_many_objects` | 422 | more than 50 objects or documents in one call (refused); more than 100 at a followed end (the `errorId` of the failed document) |
+| `tpl.too_many_objects` | 422 | more than 50 objects or documents in one call (refused, `params.param` names the parameter); more than 100 at a followed end (the `errorId` of the failed document) |
 | `tpl.no_target_rights` | 422 | the caller may not create a document in the target room; `request` with `document`: or may not write the document |
 | `tpl.wrong_type` | 422 | an object lacks the template's `forType` |
 | `tpl.bad_asset` | 422 | asset unreadable, unnamed, duplicate or called `template` |

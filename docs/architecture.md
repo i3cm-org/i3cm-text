@@ -84,7 +84,7 @@ The module brings templates into an i3cm tenant. It consists of:
   `tpl:Config`, `tpl:Generated` and `tpl:UpgradeFailure` (and `tpl:Job` and `tpl:Settings` of
   0.2, kept until 0.4 for the stock); the rooms `tpl`, `tpl/active` and `tpl/requests`; the
   placement rule `activeTemplate`; the profiles `user`, `requester`, `author`, `admin`, `steward`,
-  `renderer` and `keeper`, all without conditions; the carrier `system`; the hook `guardFreeze`;
+  `renderer` and `keeper`, all without conditions; the carrier `system`; the hooks `guardFreeze` and `guardMarker`;
   the operation `upgradeStock` for the stock of earlier versions; five named filters; three
   aspects ([0021](decisions/0021-rights-through-rooms-without-conditions.md),
   [0022](decisions/0022-the-stock-moves-by-an-operation.md),
@@ -127,7 +127,8 @@ processing (data over 4 MiB, more than 100 objects at a followed reference end) 
 the request: the document is created in the failed state, with the error and the task. Refused
 are only rights, target and form. Callers ask how far a document or a run is with `tpl:state` and
 `tpl:runState`; they do not read `tpl:Rendering`. A hook (`guardFreeze`) refuses to freeze a
-document while it carries `tpl:Rendering`.
+document while it carries `tpl:Rendering`; another (`guardMarker`) keeps the marker types
+`tpl:Attempt` and `tpl:Resolve` from ever being attached.
 
 The module itself never renders ([0013](decisions/0013-module-does-not-render.md)). A document
 has content only after a drone has done its work; an instance without the drone for a worker

@@ -42,6 +42,6 @@ New records start from [the template](0000-template.md).
 | [0022](0022-the-stock-moves-by-an-operation.md) | The stock of earlier versions moves by a repeatable operation, not a lifecycle hook | accepted |
 | [0023](0023-part-type-on-the-document-instead-of-a-job-queue.md) | A part type on the document instead of a job queue (`tpl` 0.3.0) | accepted (implemented) |
 | [0024](0024-tasks-only-for-final-failures.md) | Tasks only for final failures | accepted (implemented) |
-| [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted for now |
+| [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted |
 | [0026](0026-configuration-type-replaces-settings.md) | Configuration type replaces settings | accepted (implemented) |
 | [0027](0027-a-run-holds-its-documents.md) | A run holds its documents | accepted (implemented) |

@@ -403,8 +403,9 @@ happen only inside the module's operations, as its carrier `tpl:system`. What pr
 | Asking again for a failed document (`request` with `document`) needs the right to create documents in its room and to write this document | `request_again` in `ops/logic/src/request.rs` | `t17_t18_asking_again` |
 | `retry` is for `tpl:steward` only; `discard` for `tpl:steward` and for the account that asked for the document, if it still reads it. Both answer `tpl.not_found` for anything else, also for a document that exists | `ops/logic/src/manage.rs` | `t21_t22_who_ends_what` |
 | `renderInput`, `store` and `fail` accept only a caller that reads the part `tpl:Rendering` and may create `tpl:Attempt` on the document | `drone_view` in `ops/logic/src/drone.rs` | `t08_t09_render_input`, `only_the_drone_may_report` |
-| The module never overwrites a content: a document that got a file from someone else answers `tpl.content_present` | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `t11_t13_what_store_refuses` |
+| The module never overwrites a content: a document that got a file from someone else answers `tpl.content_present`; `discard` then takes off only the module's parts and leaves the document | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `t11_t13_what_store_refuses`, `t34_a_file_from_elsewhere_ends_the_rendering` |
 | A document cannot be frozen while it carries `tpl:Rendering` | `ops/logic/src/hooks.rs` (`guardFreeze`) | `t32_frozen_documents_and_the_freeze_guard` |
+| `tpl:Attempt` and `tpl:Resolve` are never created or attached, by anyone | `ops/logic/src/hooks.rs` (`guardMarker`) | `t10d_t17c_t33_marker_types` |
 | An account reads only its own runs: they lie in its request room, and `tpl:requester` is assigned only there, by the module's carrier | `ops/logic/src/rooms.rs` | `r01_a_first_run_makes_the_room_and_the_assignment`, `r02_later_runs_reuse_room_and_assignment`, `r03_one_room_per_account` |
 | Only module administrators bring the stock over; the operation writes as the carrier only after that check | `ops/logic/src/upgrade.rs` | `u11_only_module_administrators_call_it` |
 | The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `t30_every_keeper_row_is_needed`, `the_carrier_must_hold_what_it_grants` |
@@ -462,25 +463,18 @@ role `tpl:steward`.
 
 `tpl:Attempt` and `tpl:Resolve` exist only for a right: the right to create one on a document
 with `tpl:Rendering` marks the drone (`tpl:Attempt`, which also lets it lock the document
-without writing it) or the steward (`tpl:Resolve`). They are made never to be attached
-([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)). **Nothing
-stops their holder from really attaching one:**
-
-- An attached `tpl:Attempt` blocks the document for every drone: `renderInput`, `store` and
-  `fail` answer `tpl.not_a_renderer`. On a failed document `retry` or `request` with `document`
-  takes it off; on an open one only `discard` helps.
-- An attached `tpl:Resolve` makes `retry` and the steward's `discard` answer `tpl.not_found` for
-  that document; `request` with `document` takes it off, and so does `store`.
-- Every order of the module that takes `tpl:Rendering` off takes attached marker types off
-  first, so they never keep a document from being made.
-
-A drone must never attach `tpl:Attempt`. A drone account that does so can hold up documents, not
-read or change more than its profile allows.
+without writing it) or the steward (`tpl:Resolve`)
+([decision 0025](docs/decisions/0025-marker-types-for-locking-and-resolving.md)). Attached,
+one would block the document for every drone or steward, so a `before` hook on `create`
+(`guardMarker`, which also runs on attach) refuses them for everyone with `tpl.marker_type`.
+Hooks do not change what `may` answers, so the right still marks its holder. A marker type
+attached all the same, by a path of the kernel that runs no hooks, is taken off by every order
+of the module that takes `tpl:Rendering` off.
 
 ### Freezing
 
 A frozen document takes no content. The module therefore refuses to freeze a document while it
-carries `tpl:Rendering`: a `before` hook on `freeze` (`guardFreeze`) answers `tpl.rendering_open`
+carries `tpl:Rendering`: a `before` hook on `freeze` (`guardFreeze`) answers `tpl.rendering_pending`
 (409). Freeze the document once it is made. A document that was frozen before this version, or
 by a path of the kernel that runs no hooks, is still handled: the drones' work filters leave
 frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, `discard` and
@@ -499,6 +493,13 @@ frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, 
   discard failed documents; nothing ends them by itself.
 - **A document without content is visible** to everyone who reads its room, with its title,
   from the request on.
+- **The marker rights allow locking.** A steward can lock the documents with `tpl:Rendering`
+  in its rooms, open ones too, and drones then get `lock.held`; a drone can lock a failed
+  document, and `retry` or `discard` then get `lock.held`. Neither reads or changes more by it,
+  and the lock runs out.
+- **A file put into a waiting document ends its rendering.** Whoever may write the document
+  can do it; the module then takes off only its own parts when the document is discarded, and
+  the file stays. No data of the rendering are left on it.
 - **The carrier could grant more than `tpl:requester`.** The kernel lets the carrier assign any
   profile whose rights it holds in full at `tpl/requests` (and below). The module's code only
   ever assigns `tpl:requester`, at the account's own request room; nothing else in the module

@@ -108,7 +108,7 @@ How base templates are brought and kept in the next milestone is **open**; see
 | Documents that stay without a file | no drone runs for that worker in the tenant, or the drone account lacks `tpl:renderer` in `root`; check the drone control panel |
 | A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it; a direct delete is refused for people without `delete` on every type |
 | Move a failed document | fix first, then move: retry or discard it, or assign a steward in the target room |
-| Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_open` |
+| Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_pending` |
 | Check a document | `tpl:Generated.dataHash` and `templateHash` say what it was made from; the module does not make a finished document again, because its data end with `store` |
 | A new data operation | add its name to `dataOperations` in `tpl:Config` |
 

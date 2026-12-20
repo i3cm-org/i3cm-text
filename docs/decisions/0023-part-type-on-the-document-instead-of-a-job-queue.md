@@ -1,6 +1,6 @@
 # 0023 — A part type on the document instead of a job queue
 
-- Status: accepted (implemented on `main`, `tpl` 0.3.0-alpha.1, kernel 0.12.7)
+- Status: accepted (`tpl` 0.3.0-alpha.1, kernel 0.12.7)
 - Date: 2026-12-20
 
 ## Context

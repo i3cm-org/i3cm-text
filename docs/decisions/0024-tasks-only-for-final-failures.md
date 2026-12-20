@@ -1,6 +1,6 @@
 # 0024 — Tasks only for final failures
 
-- Status: accepted (implemented on `main`, `tpl` 0.3.0-alpha.1)
+- Status: accepted (`tpl` 0.3.0-alpha.1)
 - Date: 2026-12-20
 
 ## Context
@@ -22,10 +22,12 @@ may not read otherwise.
    `<template name>: <errorId>`, `status` `open`, `role` `tpl:steward`; no assignees, no due date.
 3. The subject holds neither the document's title nor the worker's description. The details are
    in the text `tpl:renderingError`, which only the role reads.
-4. The task ends only by being taken off, never by a status the module sets: `retry` and `request`
-   with `document` take it off, `discard` deletes the document. Before taking it off, the module
-   unlinks the ends a person may have set (`assignees`, `editor`, `escalateTo`, `concerns`) and
-   takes off a deadline.
+4. The task ends by being taken off: `retry` and `request` with `document` take it off, `discard`
+   deletes the document (or takes the task off, where someone put a file into it). Before taking
+   it off, the module unlinks the ends a person may have set and the task holds (`assignees`,
+   `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`) and takes off a deadline.
+   Where other tasks link to it (sub-tasks, a series), taking it off would break their links; the
+   module then sets it `done`, the only status it sets, and a new final failure opens it again.
 5. The data of a failed document stay, so that `retry` can make it again from the same data.
 6. The state of the module depends on `tpl:Rendering` alone. If someone else took the task off or
    closed it, every operation still works, and the failed document is still in the filter
