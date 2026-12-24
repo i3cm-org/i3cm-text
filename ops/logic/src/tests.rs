@@ -1,4 +1,5 @@
 mod catalog;
+mod editions;
 mod failure_state;
 mod flow;
 mod own_rights;

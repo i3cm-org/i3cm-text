@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::rooms::{KEEPER, Setup, document, err, keeper_row, ok, request, run, user};
 use super::spec::{
-    DRONE, GUARD, STEWARD, TEXT_ERROR, ask, carries, eid, fail, input, refused, rendering, store,
+    DRONE, GUARD, STEWARD, TEXT_REJECTED, ask, carries, eid, fail, input, refused, rendering, store,
     world,
 };
 use super::world::{NOW, ROOT, SYSTEM, World};
@@ -309,7 +309,7 @@ fn a_limit_gives_a_failed_document_of_the_caller_with_the_carriers_task() {
     assert_eq!(ob.created_by, "N");
     assert_eq!(ob.parts[RENDERING]["state"], "failed");
     assert_eq!(ob.parts[TASK]["role"], "tpl:steward");
-    assert!(ob.texts.contains_key(TEXT_ERROR));
+    assert!(ob.texts.contains_key(TEXT_REJECTED));
     assert!(!ob.texts.contains_key(TEXT_DATA));
     // with the mark of a module that asks
     marker(w, "F");
