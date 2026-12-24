@@ -1,5 +1,20 @@
 # Changelog of the module `tpl`
 
+## 0.3.0-alpha.3 (2026-12-24)
+
+Small fixes of the pages; nothing else changes. Same kernel and modules as 0.3.0-alpha.2.
+
+- A question ("Delete …?") takes the focus on "No"; closed, the focus goes back to the button
+  that opened it, in the steward's list and in `<tpl-resolve>`.
+- "Saved." shows once in the node the frame builds again within a few seconds after a save, not
+  on a later visit.
+- In the steward's list, after "Retry" or "Discard" for the selection, the focus goes back to
+  the button; when the buttons stay locked (nothing selected any more), it goes to "Select all".
+  Known limit: when a document leaves the list or `<tpl-resolve>` after its action, the focus is
+  not yet moved to the result.
+- A new asset is checked against the template's asset names as `request` checks them: the
+  attribute `name`, compared exactly (case matters); `template` is not allowed as a name.
+
 ## 0.3.0-alpha.2 (2026-12-20)
 
 Pages for the browser frame; nothing else changes. Same kernel (0.12.7 or later) and modules

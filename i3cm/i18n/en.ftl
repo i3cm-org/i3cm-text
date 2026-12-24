@@ -82,6 +82,7 @@ tpl-ui-engine-mismatch = The file is for the engine { $file }, the template says
 tpl-ui-sample-invalid = The sample data are not valid JSON and were not sent.
 tpl-ui-no-assets-folder = The folder of the files is missing in the view.
 tpl-ui-asset-exists = There is already a file { $name } in the folder; replace or delete it through the API.
+tpl-ui-asset-reserved = An asset may not be called template.
 tpl-ui-failed-empty = No failed documents in your rooms.
 tpl-ui-load-more = Load more
 tpl-ui-select-all = Select all loaded

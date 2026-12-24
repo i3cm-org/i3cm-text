@@ -44,7 +44,10 @@ test("the pages main, renderings and config with level, titleKey and requires", 
     { name: "config", level: "moduleadmin", title: "Template settings", titleKey: "tpl-page-config",
       requires: '{ may: { art: "write", type: "tpl:Config", room: "tpl" } }' },
   ]);
-  assert.match(moduleTs, /version: "0\.3\.0-alpha\.2"/);
+  // the module and its operations crate carry one version
+  const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
+  assert.match(crate, /^0\.3\.0-/);
+  assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
   assert.match(moduleTs, /minKernel: "0\.12\.7"/);
 });
 

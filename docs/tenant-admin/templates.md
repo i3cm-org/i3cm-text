@@ -23,8 +23,8 @@ retired) with a filter over the name. A row opens the template in the tree. Ther
   says so, also later at the template: change `engine` in the form as well;
 - **replace the sample data and the description** (`sample.json`, checked as JSON, and
   `description.md`);
-- **add a file** (asset) under its file name; a name the template's assets have already is not
-  sent.
+- **add a file** (asset) under its file name; a name the template's assets have already (case
+  matters) and the name `template` are not sent.
 
 A file that is there already is replaced only after a question. The page does not edit files in
 the browser, and assets are replaced, deleted and renamed through the API. Every call runs with your

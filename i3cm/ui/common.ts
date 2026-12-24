@@ -84,12 +84,56 @@ export async function download(api: Api, path: string, filename: string): Promis
   saver.save(await r.blob(), filename);
 }
 
-/** A question in the page with "Yes" and "No" (no window.confirm). */
-export function question(t: T, text: string, yes: () => void, no: () => void): HTMLElement {
+/**
+ * A question in the page with "Yes" and "No" (no window.confirm). The buttons carry the focus
+ * keys `<key>:yes` and `<key>:no`; a component puts the focus on "No" when it opens the question.
+ */
+export function question(t: T, text: string, yes: () => void, no: () => void, key = "ask"): HTMLElement {
   return el("div", { class: "tpl-question", role: "group" },
     el("span", {}, text),
-    el("button", { type: "button", class: "tpl-yes", onclick: yes }, t("tpl-ui-yes")),
-    el("button", { type: "button", class: "tpl-no", onclick: no }, t("tpl-ui-no")));
+    el("button", { type: "button", class: "tpl-yes", "data-focus": `${key}:yes`, onclick: yes }, t("tpl-ui-yes")),
+    el("button", { type: "button", class: "tpl-no", "data-focus": `${key}:no`, onclick: no }, t("tpl-ui-no")));
+}
+
+/** The focus key (`data-focus`) of the element below root that has the focus, if any. */
+export function focusKey(root: Element): string | null {
+  let n = (globalThis.document as Document | undefined)?.activeElement as Element | null | undefined;
+  const key = n?.getAttribute?.("data-focus") ?? null;
+  while (n && n !== root) n = n.parentNode as Element | null;
+  return n ? key : null;
+}
+
+/** The element below root with this focus key. */
+export function findFocus(root: Element, key: string): HTMLElement | null {
+  for (const c of Array.from(root.children ?? [])) {
+    if (c.getAttribute?.("data-focus") === key) return c as HTMLElement;
+    const below = findFocus(c, key);
+    if (below) return below;
+  }
+  return null;
+}
+
+/**
+ * Replace root's children and set the focus: on the control with the key `want`, else back on
+ * the one that had it, as the redraw replaces every control. A disabled control takes no focus.
+ * Answers whether the wish was met: the control `want` took the focus, or, without a wish, the
+ * one that had it took it back.
+ */
+export function redraw(root: Element, parts: Array<Node | null>, want: string | null): boolean {
+  const had = focusKey(root);
+  root.replaceChildren(...parts.filter((x): x is Node => x != null));
+  const usable = (key: string | null): HTMLElement | null => {
+    const target = key ? findFocus(root, key) : null;
+    return target && !target.hasAttribute("disabled") ? target : null;
+  };
+  const wanted = usable(want);
+  if (wanted) {
+    wanted.focus();
+    return true;
+  }
+  const back = usable(had);
+  back?.focus();
+  return want == null && back != null;
 }
 
 /** Error ids of `refused` the module has a text for; any other id is shown as it is. */

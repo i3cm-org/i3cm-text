@@ -106,6 +106,7 @@ test("retry for 120 documents: three calls of 50, 50, 20, each with its own key;
   await flush();
   const calls = opCalls(api);
   assert.deepEqual(calls.map((c) => c.body.documents.length), [50, 50, 20]);
+  assert.equal(document.activeElement?.getAttribute("data-focus"), "select:all", "retry done, nothing selected: on Select all");
   assert.ok(calls.every((c) => c.path.endsWith("/retry")));
   const keys = calls.map((c) => c.headers["Idempotency-Key"]);
   assert.equal(new Set(keys).size, 3);
@@ -121,13 +122,17 @@ test("discard asks first; No sends nothing; released is shown on its own", async
   await selectAll(e);
   await click(byClass(e, "tpl-discard-selected")[0]);
   assert.match(textOf(e), /Delete 3 document\(s\)\?/);
+  assert.equal(document.activeElement, byClass(e, "tpl-no")[0], "the question takes the focus on No");
   await click(byClass(e, "tpl-no")[0]);
   assert.equal(opCalls(api).length, 0);
+  assert.equal(document.activeElement, byClass(e, "tpl-discard-selected")[0], "closed: back on its button");
   await click(byClass(e, "tpl-discard-selected")[0]);
   await click(byClass(e, "tpl-yes")[0]);
   assert.deepEqual(opCalls(api).map((c) => c.path), ["/v1/modules/tpl/ops/discard"]);
   assert.match(textOf(e), /2 document\(s\) deleted/);
   assert.match(textOf(e), /1 document\(s\) had a file already and stay/);
+  assert.equal(document.activeElement?.getAttribute("data-focus"), "select:all",
+    "the buttons stay locked with nothing selected: the focus goes to Select all");
 });
 
 test("texts of refusals; no_data does not send the steward to request; unknown ids as they are", async () => {

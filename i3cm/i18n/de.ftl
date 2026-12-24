@@ -82,6 +82,7 @@ tpl-ui-engine-mismatch = Die Datei ist für die Engine { $file }, die Vorlage ne
 tpl-ui-sample-invalid = Die Beispieldaten sind kein gültiges JSON und wurden nicht gesendet.
 tpl-ui-no-assets-folder = Der Ordner der Dateien fehlt in der Sicht.
 tpl-ui-asset-exists = Im Ordner gibt es schon eine Datei { $name }; ersetzen oder löschen Sie sie über die API.
+tpl-ui-asset-reserved = Ein Asset darf nicht template heißen.
 tpl-ui-failed-empty = Keine gescheiterten Dokumente in Ihren Räumen.
 tpl-ui-load-more = Mehr laden
 tpl-ui-select-all = Alle geladenen auswählen

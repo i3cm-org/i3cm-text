@@ -48,3 +48,17 @@ test("in a row of the list, the document comes from the attributes", async () =>
   const e = await mount("tpl-resolve", { api, attrs: { document: uid(7), state: "failed" } });
   assert.equal(byClass(e, "tpl-retry").length, 1);
 });
+
+test("the question takes the focus on No; closed, the focus is back on Discard", async () => {
+  const api = fakeApi((req) => req.path === "/v1/modules/tpl/ops/discard"
+    ? { body: { discarded: [], released: [], refused: [{ document: uid(1), errorId: "tpl.document_frozen" }] } } : undefined);
+  const e = await mount("tpl-resolve", { api, context: ctx("failed") });
+  await click(byClass(e, "tpl-discard")[0]);
+  assert.equal(document.activeElement, byClass(e, "tpl-no")[0]);
+  await click(byClass(e, "tpl-no")[0]);
+  assert.equal(document.activeElement, byClass(e, "tpl-discard")[0]);
+  await click(byClass(e, "tpl-discard")[0]);
+  await click(byClass(e, "tpl-yes")[0]);
+  assert.equal(api.calls.length, 1);
+  assert.equal(document.activeElement, byClass(e, "tpl-discard")[0], "after the answer too");
+});

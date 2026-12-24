@@ -1,6 +1,6 @@
 import { ApiError, I3cmElement, el, loadBatches, pageHref, type Api } from "@i3cm/ui";
 import {
-  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, type Outcome,
+  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, redraw, type Outcome,
 } from "./common.ts";
 import { goToNode, templateRow } from "./template-list.ts";
 import { stateView } from "./state.ts";
@@ -63,24 +63,6 @@ export function localTime(v: string, lang: string): string {
   }
 }
 
-/** The key of the element that has the focus, so that a redraw can give it back. */
-function focusKey(root: Element): string | null {
-  let n = (globalThis.document as Document | undefined)?.activeElement as Element | null | undefined;
-  const key = n?.getAttribute?.("data-focus") ?? null;
-  while (n && n !== root) n = n.parentNode as Element | null;
-  return n ? key : null;
-}
-
-/** The element below root with this focus key. */
-function findFocus(root: Element, key: string): HTMLElement | null {
-  for (const c of Array.from(root.children ?? [])) {
-    if (c.getAttribute?.("data-focus") === key) return c as HTMLElement;
-    const below = findFocus(c, key);
-    if (below) return below;
-  }
-  return null;
-}
-
 const RENDERINGS = "tpl:renderings";
 const R = encodeURIComponent(RENDERINGS);
 
@@ -104,6 +86,8 @@ export class FailedListElement extends I3cmElement {
   marked: string | null = null;
   busy = false;
   asking = false;
+  /** Where the focus goes with the next redraw: "No" of a question just opened, or its trigger. */
+  focusNext: string | null = null;
   loading = false;
   failure: unknown = null;
   result: HTMLElement | null = null;
@@ -439,10 +423,14 @@ export class FailedListElement extends I3cmElement {
     const listed = [...(this.pinned ? [this.pinned.id] : []), ...this.order.filter((id) => id !== this.pinned?.id)];
     const actions = el("div", { class: "tpl-actions" },
       this.checkbox(listed, t("tpl-ui-select-all"), "all"), " ", t("tpl-ui-selected", { count: n }), " ",
-      el("button", { type: "button", class: "tpl-retry-selected", "data-focus": "retry", disabled: this.busy || !n, onclick: () => void this.act("retry") }, t("tpl-ui-retry")),
+      el("button", { type: "button", class: "tpl-retry-selected", "data-focus": "retry", disabled: this.busy || !n, onclick: () => { this.focusNext = "retry"; void this.act("retry"); } }, t("tpl-ui-retry")),
       el("button", { type: "button", class: "tpl-discard-selected", "data-focus": "discard", disabled: this.busy || !n,
-        onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.draw(); } } }, t("tpl-ui-discard")),
-      this.asking ? question(t, t("tpl-ui-discard-question", { count: n }), () => void this.act("discard"), () => { this.asking = false; this.draw(); }) : null,
+        onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.focusNext = "ask:no"; this.draw(); } } }, t("tpl-ui-discard")),
+      this.asking
+        ? question(t, t("tpl-ui-discard-question", { count: n }),
+          () => { this.focusNext = "discard"; void this.act("discard"); },
+          () => { this.asking = false; this.focusNext = "discard"; this.draw(); })
+        : null,
       this.busy ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-sending")) : null,
       this.result);
     const pinned = this.pinned
@@ -463,9 +451,10 @@ export class FailedListElement extends I3cmElement {
       this.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
       more,
     ];
-    // a redraw replaces every control: the one that had the focus gets it back
-    const focus = focusKey(this);
-    this.replaceChildren(...parts.filter((x): x is HTMLElement => x != null));
-    if (focus) findFocus(this, focus)?.focus();
+    // the focus wanted waits while an action runs and its button is locked; once the action is
+    // done and the button stays locked (nothing selected any more), the focus goes to "select all"
+    const want = !this.busy && !n && (this.focusNext === "discard" || this.focusNext === "retry")
+      ? "select:all" : this.focusNext;
+    if (redraw(this, parts, want) || !this.busy) this.focusNext = null;
   }
 }

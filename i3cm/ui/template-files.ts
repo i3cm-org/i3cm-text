@@ -1,4 +1,4 @@
-import { ApiError, I3cmElement, el, type Api } from "@i3cm/ui";
+import { ApiError, I3cmElement, el, loadBatches, type Api } from "@i3cm/ui";
 import { errorView, locate, newKey, postJson } from "./common.ts";
 
 /** Media type and engine per extension of a template file; another extension is not sent. */
@@ -31,12 +31,22 @@ const A = encodeURIComponent(ASPECT);
 export const engineOf = (name: string): string | undefined => TEMPLATE_FILES[ext(name)]?.engine;
 
 /**
- * What was last saved per template id. After a save the component reports a change, and the
- * frame then builds the node again with a new element; the message lives here so that the new
- * element shows it too. It is dropped with the next pick, or after a few minutes.
+ * The last save, per template id: which element saved and when. After a save the component
+ * reports a change, and the frame then builds the node again with a new element: the first other
+ * element that loads the template within a few seconds takes the message over and shows it, once;
+ * a later one does not. The entry holds a token, not the element.
  */
-const saved = new Map<string, number>();
-const SAVED_FOR_MS = 5 * 60 * 1000;
+const saved = new Map<string, { by: object; at: number }>();
+/** How long after a save a new element takes "Saved." over, in milliseconds. */
+const SAVED_FRESH_MS = 10_000;
+
+/**
+ * Whether `request` would refuse an asset of this name next to these: the same rule, names
+ * compared exactly (case matters), none empty, none `template`.
+ */
+export function assetNameTaken(name: string, names: string[]): boolean {
+  return name === "" || name === "template" || names.includes(name);
+}
 
 /**
  * Upload a file with an upload token and attach it as the content of an object in one order
@@ -81,13 +91,22 @@ export class TemplateFilesElement extends I3cmElement {
   pending: Pending | null = null;
   message: HTMLElement | null = null;
   busy = false;
+  /** This element shows "Saved." (it saved, or took the message over) until the next pick. */
+  private savedHere = false;
   private loadedFor: string | null = null;
+  /** Identifies this element in `saved` without holding it. */
+  private readonly token = {};
 
   override update(): void {
     const id = this.context?.id ?? null;
     if (!this.api || !id) return;
     if (this.loadedFor !== id) {
       this.loadedFor = id;
+      const last = saved.get(id);
+      if (last && last.by !== this.token) {
+        saved.delete(id);
+        if (Date.now() - last.at < SAVED_FRESH_MS) this.savedHere = true;
+      }
       void this.load();
     }
   }
@@ -138,6 +157,7 @@ export class TemplateFilesElement extends I3cmElement {
     this.message = null;
     const id = this.context?.id;
     if (id) saved.delete(id);
+    this.savedHere = false;
     if (kind === "template" && !TEMPLATE_FILES[ext(file.name)]) {
       this.pending = null;
       this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-file-unknown-extension", { name: file.name }));
@@ -171,10 +191,10 @@ export class TemplateFilesElement extends I3cmElement {
         await uploadContent(this.api, id, this.version, p.file, TEMPLATE_FILES[ext(p.file.name)].mediaType);
       } else if (p.kind === "asset") {
         const folder = await this.assetsFolder();
-        if (await this.hasAsset(folder, p.file.name)) {
+        if (assetNameTaken(p.file.name, await this.assetNames(id))) {
           this.busy = false;
           this.pending = null;
-          this.message = el("p", { class: "tpl-error", role: "alert" }, this.t("tpl-ui-asset-exists", { name: p.file.name }));
+          this.message = el("p", { class: "tpl-error", role: "alert" }, this.t(p.file.name === "template" || !p.file.name ? "tpl-ui-asset-reserved" : "tpl-ui-asset-exists", { name: p.file.name }));
           this.draw();
           return;
         }
@@ -189,7 +209,8 @@ export class TemplateFilesElement extends I3cmElement {
         });
       }
       this.pending = null;
-      saved.set(id, Date.now());
+      saved.set(id, { by: this.token, at: Date.now() });
+      this.savedHere = true;
       this.busy = false;
       this.changed();
       await this.load();
@@ -214,19 +235,21 @@ export class TemplateFilesElement extends I3cmElement {
     return f.node;
   }
 
-  /** Whether the folder already holds an entry of this name; the listing is read page by page. */
-  private async hasAsset(folder: string, name: string): Promise<boolean> {
-    let after = "";
-    for (let i = 0; i < 100; i++) {
-      const q = `/v1/aspects/${A}/children?node=${encodeURIComponent(folder)}&limit=500${after ? `&after=${encodeURIComponent(after)}` : ""}`;
-      const kids = (await (await this.api(q)).json()) as Array<{ node?: string; name?: string }>;
-      if (!Array.isArray(kids) || kids.length === 0) return false;
-      if (kids.some((k) => k?.name === name)) return true;
-      const last = kids[kids.length - 1]?.node;
-      if (typeof last !== "string" || !last || last === after) return false;
-      after = last;
-    }
-    return false;
+  /**
+   * The names of the template's assets, as `request` reads them: the reference end `assets` of
+   * the template and the attribute `name` of each `tpl:Asset`.
+   */
+  private async assetNames(id: string): Promise<string[]> {
+    const r = await this.api("/v1/objects/batch", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [id], references: true }),
+    });
+    const body = (await r.json()) as { objects?: Array<{ references?: Record<string, unknown> }> };
+    const refs = body.objects?.[0]?.references?.assets;
+    const ids = Array.isArray(refs) ? refs.filter((x): x is string => typeof x === "string") : [];
+    if (!ids.length) return [];
+    const assets = await loadBatches<{ parts?: Array<{ type?: string; attributes?: Record<string, unknown> }> }>(this.api, ids);
+    return assets.map((o) => o.parts?.find((p) => p.type === "tpl:Asset")?.attributes?.name)
+      .filter((n): n is string => typeof n === "string");
   }
 
   /** The hint that the file does not fit the template's `engine`, from what is loaded or picked. */
@@ -273,15 +296,9 @@ export class TemplateFilesElement extends I3cmElement {
       this.message ?? this.savedNote()));
   }
 
-  /** "Saved." while the last save of this template is recent and nothing was picked since. */
+  /** "Saved." after this element saved, or once in the element the frame built after a save. */
   private savedNote(): HTMLElement | null {
-    const id = this.context?.id;
-    const at = id ? saved.get(id) : undefined;
-    if (at === undefined || this.busy || this.pending) return null;
-    if (Date.now() - at > SAVED_FOR_MS) {
-      saved.delete(id!);
-      return null;
-    }
+    if (!this.savedHere || this.busy || this.pending) return null;
     return el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
   }
 }
