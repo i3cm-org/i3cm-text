@@ -8,7 +8,9 @@
 //!   and the template as it is now, for the role `tpl:steward`;
 //! * `discard {document? | documents?} -> {discarded, released, refused}`: deletes documents
 //!   still waiting or failed, for the role `tpl:steward` or whoever asked for them; a document
-//!   someone put a file into stays, without the module's parts (`released`).
+//!   someone put a file into stays, without the module's parts (`released`). The module first
+//!   ends its own link (a run holding the document), then deletes: with its carrier, or, for a
+//!   document with a type the carrier may not delete, with the caller's rights.
 //!
 //! The carrier reads; the callers often read only one part of the document. `retry` and
 //! `discard` check every document first and write after that: the kernel has no savepoints, so
@@ -16,16 +18,23 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{detach_markers, detach_rendering, end_text, release_task, steward_task};
+use crate::parts::{
+    clear_failure_ops, detach_markers, detach_rendering, failed_for_good, failure, release_task,
+    steward_task,
+};
 use crate::request::usable_template;
 use crate::view::{attr, attr_i64, carries, frozen, has_content, has_text, part, refs, version};
 use crate::{
-    DOCUMENT, GENERATED, Host, MAX_OBJECTS, RENDERING, RESOLVE, RUN, TEXT_DATA, TEXT_ERROR, error,
-    error_id, id_list, opt_str, required,
+    DOCUMENT, END_RUN_DOCUMENTS, GENERATED, Host, LINK_RUN_DOCUMENTS, MAX_OBJECTS, RENDERING,
+    RESOLVE, RUN, TEXT_DATA, error, error_id, id_list, opt_str, required,
 };
 
 /// Documents of a run counted in one call of `runState`.
 pub const RUN_STATE_PAGE: u32 = 500;
+/// The end at a document that names the runs holding it.
+const END_RUN_OF_DOCUMENT: &str = "templateRun";
+/// Runs read that may hold one document (one at most, unless set by hand).
+const MAX_RUN_LINKS: u32 = 10;
 
 fn no_document(id: &str) -> String {
     error(
@@ -43,12 +52,13 @@ pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     }
     let view = system.get(id).map_err(|_| no_document(id))?;
     let mut out = if part(&view, RENDERING).is_some() {
+        let f = failure(&view);
         let mut o = json!({
-            "state": attr(&view, RENDERING, "state").unwrap_or("open"),
-            "attempts": attr_i64(&view, RENDERING, "attempts").unwrap_or(0),
+            "state": if f.as_ref().is_some_and(|f| f.final_) { "failed" } else { "open" },
+            "attempts": f.as_ref().map_or(0, |f| f.attempts),
             "requestedAt": attr(&view, RENDERING, "requestedAt"),
         });
-        if let Some(e) = attr(&view, RENDERING, "errorId") {
+        if let Some(e) = f.and_then(|f| f.error_id) {
             o["errorId"] = json!(e);
         }
         o
@@ -142,7 +152,7 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
                 continue;
             }
         };
-        if attr(&view, RENDERING, "state") != Some("failed") {
+        if !failed_for_good(&view) {
             refused.push(json!({ "document": id, "errorId": "tpl.rendering_open" }));
             continue;
         }
@@ -162,10 +172,9 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
                 continue;
             }
         };
-        let mut ops = vec![json!({ "op": "update", "id": id, "types": { RENDERING: {
-            "state": "open", "attempts": 0, "errorId": null,
-            "templateHash": template.hash, "worker": template.worker } } })];
-        ops.extend(end_text(&view, id, TEXT_ERROR));
+        let mut ops = clear_failure_ops(&view, id);
+        ops.push(json!({ "op": "update", "id": id, "types": { RENDERING: {
+            "templateHash": template.hash, "worker": template.worker } } }));
         ops.extend(detach_markers(&view, id));
         if steward_task(&view) {
             ops.extend(release_task(&view, id));
@@ -178,6 +187,15 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         retried.push(id);
     }
     Ok(json!({ "retried": retried, "refused": refused }))
+}
+
+/// A document `discard` deletes: its version, the runs that hold it (with their versions) and who
+/// deletes it.
+struct Doomed {
+    id: String,
+    version: i64,
+    runs: Vec<(String, i64)>,
+    by_carrier: bool,
 }
 
 pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -203,20 +221,65 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
             kept.push((id.clone(), ops, version(&view)));
             continue;
         }
-        // the carrier deletes only what it may delete with all its types
-        // an error of the kernel here is no refusal: it fails the call
-        if !system.may(id, "delete")? {
-            refused.push(json!({ "document": id, "errorId": "tpl.foreign_type" }));
+        // Who deletes is clear before the first write: the carrier where it may delete every type
+        // of the document, else the caller where it may (a document with the mark of a module the
+        // carrier may not delete). An error of the kernel here is no refusal: it fails the call.
+        let by_carrier = system.may(id, "delete")?;
+        if !by_carrier && !caller.may(id, "delete")? {
+            refused.push(json!({ "document": id, "errorId": "tpl.foreign_type",
+                "hint": "the document carries a type the module's carrier may not delete: give the carrier delete on that type, or take the type off first; whoever may delete every type of the document discards it themselves" }));
             continue;
         }
-        doomed.push((id.clone(), version(&view)));
+        // the module's own link first: a run holds the document (the end lies at the run)
+        let mut runs = vec![];
+        for r in system
+            .ends(id, END_RUN_OF_DOCUMENT, 0, MAX_RUN_LINKS)?
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.as_str().or_else(|| i.get("id").and_then(Value::as_str)))
+        {
+            let run = system.get(r)?;
+            runs.push((r.to_string(), version(&run)));
+        }
+        doomed.push(Doomed {
+            id: id.clone(),
+            version: version(&view),
+            runs,
+            by_carrier,
+        });
     }
     let mut discarded = vec![];
-    for (id, v) in doomed {
-        system.order(
-            &json!({ "ops": [{ "op": "delete", "id": id }], "expectVersions": { id.as_str(): v } }),
-        )?;
-        discarded.push(id);
+    for d in doomed {
+        let unlinks: Vec<Value> = d
+            .runs
+            .iter()
+            .map(|(r, _)| {
+                json!({ "op": "unlink", "id": r, "end": END_RUN_DOCUMENTS,
+                    "reference": LINK_RUN_DOCUMENTS, "target": d.id })
+            })
+            .collect();
+        let mut guard = serde_json::Map::new();
+        guard.insert(d.id.clone(), json!(d.version));
+        for (r, v) in &d.runs {
+            guard.insert(r.clone(), json!(v));
+        }
+        let delete = json!({ "op": "delete", "id": d.id });
+        if d.by_carrier {
+            let mut ops = unlinks;
+            ops.push(delete);
+            system.order(&json!({ "ops": ops, "expectVersions": guard }))?;
+        } else {
+            // two orders in one operation: the carrier ends its link, then the caller deletes, at
+            // the version the document has after the first; either failing fails both
+            let mut v = d.version;
+            if !unlinks.is_empty() {
+                system.order(&json!({ "ops": unlinks, "expectVersions": guard }))?;
+                v = version(&system.get(&d.id)?);
+            }
+            caller.order(&json!({ "ops": [delete], "expectVersions": { d.id.as_str(): v } }))?;
+        }
+        discarded.push(d.id);
     }
     let mut released = vec![];
     for (id, ops, v) in kept {
@@ -260,12 +323,17 @@ pub fn run_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result
     let (mut open, mut failed, mut done, mut released) = (0u64, 0u64, 0u64, 0u64);
     for id in &ids {
         let Ok(doc) = system.get(id) else { continue };
-        match attr(&doc, RENDERING, "state") {
-            Some("open") => open += 1,
-            Some("failed") => failed += 1,
-            _ if carries(&doc, GENERATED) => done += 1,
+        if part(&doc, RENDERING).is_some() {
+            if failed_for_good(&doc) {
+                failed += 1;
+            } else {
+                open += 1;
+            }
+        } else if carries(&doc, GENERATED) {
+            done += 1;
+        } else {
             // someone put a file into it: the module took its parts off
-            _ => released += 1,
+            released += 1;
         }
     }
     let total = attr_i64(&view, RUN, "total").unwrap_or(0);

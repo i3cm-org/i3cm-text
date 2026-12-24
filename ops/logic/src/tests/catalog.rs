@@ -1,6 +1,7 @@
 //! The one place that reads the catalog for the stateful test host: the module's entry as the
 //! catalog file names it (`TPL_CATALOG`), and the profiles of other modules from
-//! `fixtures/foreign-profiles.json`. If the kernel's catalog differs in shape, only this file
+//! `fixtures/foreign-profiles.json`, with the mark of a module that asks for documents
+//! (`fibu:Unsent`, its reference and a filter, in the catalog's shape). If the kernel's catalog differs in shape, only this file
 //! changes.
 
 use serde_json::Value;
@@ -181,12 +182,14 @@ impl Catalog {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .chain(foreign["filters"].as_array().into_iter().flatten())
                 .map(|f| (s(f, "name"), s(f, "type"), s(f, "where")))
                 .collect(),
             types: v["types"]
                 .as_array()
                 .into_iter()
                 .flatten()
+                .chain(foreign["types"].as_array().into_iter().flatten())
                 .map(|t| TypeDef {
                     name: s(t, "name"),
                     requires: strings(&t["requires"]["types"]),
@@ -198,6 +201,7 @@ impl Catalog {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .chain(foreign["references"].as_array().into_iter().flatten())
                 .map(|r| {
                     (
                         s(r, "name"),
@@ -210,6 +214,7 @@ impl Catalog {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .chain(foreign["references"].as_array().into_iter().flatten())
                 .map(|r| {
                     (
                         s(r, "name"),

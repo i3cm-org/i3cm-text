@@ -24,10 +24,12 @@ fn caller() -> Fake {
         .with("L1", json!({ "id": "L1", "parts": [{ "type": "sales:Line", "attributes": { "text": "A" } }] }))
         .with("L2", json!({ "id": "L2", "parts": [{ "type": "sales:Line", "attributes": { "text": "B" } }] }))
         // L3 is not readable by the caller
-        .may("R_SALES", "create@dms:Document")
+        .may("R_SALES", "create@dms:Document+tpl:Rendering")
         // the caller holds its assignment at its request room already
         .may("R_REQ", "read")
         .rooms3()
+        // the caller creates the document it asks for
+        .creating(json!({ "doc": "D" }))
 }
 
 fn system() -> Fake {
@@ -53,7 +55,9 @@ fn request_reads_data_with_the_callers_rights() {
     assert_eq!(r["document"], "D");
     assert_eq!(r["state"], "open");
     assert_eq!(r["title"], "Rechnung R-1");
-    let ops = s.ops();
+    // the caller writes, the carrier does not
+    assert!(s.ops().is_empty());
+    let ops = c.ops();
     let create = &ops[0];
     assert_eq!(create["op"], "create");
     // the document lies where it goes from the request on
@@ -276,6 +280,7 @@ fn store_sets_the_content_and_takes_the_part_off() {
         &s,
         &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf",
         "toolVersion": "templates@0.1.0", "metrics": { "pages": 1 } }),
+        NOW,
     )
     .unwrap();
     assert_eq!(r, json!({ "document": "J", "metrics": { "pages": 1 } }));
@@ -301,7 +306,7 @@ fn store_sets_the_content_and_takes_the_part_off() {
     assert_eq!(ops[4]["type"], "tpl:Rendering");
     assert_eq!(
         ops[5]["values"],
-        json!({ "templateHash": s.views["J"]["parts"][1]["attributes"]["templateHash"], "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)" })
+        json!({ "templateHash": s.views["J"]["parts"][1]["attributes"]["templateHash"], "dataHash": "sha256:ab", "engine": "typst (templates@0.1.0)", "generatedAt": NOW })
     );
     assert_eq!(ops[6]["reference"], "tpl:Generated.template");
     // the objects it concerns stay
@@ -319,6 +324,7 @@ fn store_sets_the_content_and_takes_the_part_off() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" }),
+        NOW,
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.not_found");
@@ -330,14 +336,14 @@ fn store_sets_the_content_and_takes_the_part_off() {
             &store(
                 &drone(),
                 &s,
-                &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" })
+                &json!({ "id": "J", "status": "done", "upload": "upl_d", "mediaType": "application/pdf" }), NOW
             )
             .unwrap_err()
         ),
         "tpl.rendering_closed"
     );
     assert_eq!(
-        err_id(&store(&drone(), &s, &json!({ "id": "J", "status": "failed" })).unwrap_err()),
+        err_id(&store(&drone(), &s, &json!({ "id": "J", "status": "failed" }), NOW).unwrap_err()),
         "tpl.bad_params"
     );
 }
@@ -491,6 +497,7 @@ fn only_the_drone_may_report() {
         &requester,
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+        NOW,
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.not_a_renderer");
@@ -602,6 +609,7 @@ fn a_template_changed_since_the_request_is_refused() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+        NOW,
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.template_changed");
@@ -688,15 +696,15 @@ fn the_worker_is_chosen_at_request() {
         for (k, v) in attrs.as_object().unwrap() {
             t["parts"][0]["attributes"][k] = v.clone();
         }
-        let s = system();
+        let c = caller().with("T", t);
         request(
-            &caller().with("T", t),
-            &s,
+            &c,
+            &system(),
             &json!({ "template": "T", "object": "I" }),
             NOW,
         )
         .unwrap();
-        s.ops()[0]["types"]["tpl:Rendering"]["worker"].clone()
+        c.ops()[0]["types"]["tpl:Rendering"]["worker"].clone()
     };
     assert_eq!(worker_of(json!({})), "templates");
     assert_eq!(worker_of(json!({ "engine": "latex" })), "templates-latex");
@@ -714,12 +722,17 @@ fn the_worker_is_chosen_at_request() {
         ),
         "templates"
     );
-    // renderInput names the document's worker
+    // renderInput names the document's worker, and refuses one its template does not give
+    let s = sys_with("open", 0);
+    assert_eq!(
+        render_input(&drone(), &s, &json!({ "id": "J" })).unwrap()["worker"],
+        "templates"
+    );
     let mut s = sys_with("open", 0);
     s.views.get_mut("J").unwrap()["parts"][1]["attributes"]["worker"] = json!("templates-office");
     assert_eq!(
-        render_input(&drone(), &s, &json!({ "id": "J" })).unwrap()["worker"],
-        "templates-office"
+        err_id(&render_input(&drone(), &s, &json!({ "id": "J" })).unwrap_err()),
+        "tpl.broken_rendering"
     );
 }
 
@@ -805,16 +818,16 @@ fn run_pages_are_taken_once() {
 
 #[test]
 fn document_date_can_be_given() {
-    let s = system();
+    let c = caller();
     request(
-        &caller(),
-        &s,
+        &c,
+        &system(),
         &json!({ "template": "T", "object": "I", "documentDate": "2026-12-01" }),
         NOW,
     )
     .unwrap();
     assert_eq!(
-        s.ops()[0]["types"]["dms:Document"]["documentDate"],
+        c.ops()[0]["types"]["dms:Document"]["documentDate"],
         "2026-12-01"
     );
     let e = request(
@@ -852,6 +865,7 @@ fn store_checks_the_media_type_and_clears_the_data() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
+        NOW,
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.bad_params");
@@ -859,6 +873,7 @@ fn store_checks_the_media_type_and_clears_the_data() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+        NOW,
     )
     .unwrap();
     assert!(s.ops().iter().any(|o| o["op"] == "text"
@@ -871,6 +886,7 @@ fn store_checks_the_media_type_and_clears_the_data() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "application/pdf" }),
+        NOW,
     )
     .unwrap();
     assert!(
@@ -992,6 +1008,7 @@ fn a_changed_template_wins_over_a_wrong_media_type() {
         &drone(),
         &s,
         &json!({ "id": "J", "status": "done", "upload": "u", "mediaType": "text/html" }),
+        NOW,
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "tpl.template_changed");
@@ -1110,4 +1127,36 @@ fn latex_templates_go_to_their_worker() {
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn given_data_replace_the_templates_data_rule() {
+    let c = caller().with(
+        "T",
+        template(
+            "active",
+            Some(r#"{"op": "sales:invoiceData", "params": {"invoice": "$id"}}"#),
+        ),
+    );
+    let given = json!({ "number": "G-7", "lines": [1, 2] });
+    let r = request(
+        &c,
+        &system(),
+        &json!({ "template": "T", "object": "I", "data": given }),
+        NOW,
+    )
+    .unwrap();
+    // no data operation ran, the object is what the document concerns
+    assert!(c.calls.borrow().is_empty());
+    assert_eq!(r["title"], "Rechnung G-7");
+    let ops = c.ops();
+    let text = ops.iter().find(|o| o["op"] == "text").unwrap();
+    let data: Value = serde_json::from_str(text["content"].as_str().unwrap()).unwrap();
+    assert_eq!(data, given);
+    let (_, hash) = crate::data::serialize(&given).unwrap();
+    assert_eq!(r["dataHash"], hash);
+    assert!(
+        ops.iter()
+            .any(|l| l["reference"] == "dms:Document.concerns" && l["to"] == "I")
+    );
 }

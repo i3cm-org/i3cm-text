@@ -11,17 +11,19 @@ use super::rooms::{KEEPER, Setup, document, err, ok, request, run, setup, user};
 use super::world::{ROOT, World};
 use crate::{
     ATTEMPT, DOCUMENT, GENERATED, Host, RENDERING, RESOLVE, RUN, TASK, TEMPLATE, TEXT_DATA,
-    TEXT_ERROR,
 };
 
-const DRONE: &str = "DR";
-const STEWARD: &str = "ST";
+/// The error text of a rendering (the module keeps its name private to `parts`).
+pub(super) const TEXT_ERROR: &str = "tpl:renderingError";
+
+pub(super) const DRONE: &str = "DR";
+pub(super) const STEWARD: &str = "ST";
 /// A guardian: writes what no profile may, for test data.
-const GUARD: &str = "G";
+pub(super) const GUARD: &str = "G";
 
 /// The setup of `rooms`, with a drone, a steward for the room `docs`, a worker of the tasks
 /// module and a guardian.
-fn world(cat: &Catalog) -> Setup {
+pub(super) fn world(cat: &Catalog) -> Setup {
     let s = setup(cat);
     let w = &s.w;
     w.account(DRONE);
@@ -39,11 +41,11 @@ fn world(cat: &Catalog) -> Setup {
     s
 }
 
-fn ask(s: &Setup, who: &str, object: &str) -> String {
+pub(super) fn ask(s: &Setup, who: &str, object: &str) -> String {
     document(&ok(request(s, who, object)))
 }
 
-fn store(w: &World, doc: &str) -> Result<Value, String> {
+pub(super) fn store(w: &World, doc: &str) -> Result<Value, String> {
     let ticket = format!("tk-{doc}-{}", w.calls().len());
     w.put_upload(DRONE, &ticket, b"%PDF-1.7".to_vec());
     w.call(
@@ -54,7 +56,7 @@ fn store(w: &World, doc: &str) -> Result<Value, String> {
     )
 }
 
-fn fail(w: &World, doc: &str, status: &str) -> Result<Value, String> {
+pub(super) fn fail(w: &World, doc: &str, status: &str) -> Result<Value, String> {
     w.call(
         DRONE,
         "fail",
@@ -63,30 +65,30 @@ fn fail(w: &World, doc: &str, status: &str) -> Result<Value, String> {
     )
 }
 
-fn input(w: &World, who: &str, doc: &str) -> Result<Value, String> {
+pub(super) fn input(w: &World, who: &str, doc: &str) -> Result<Value, String> {
     w.call(who, "renderInput", json!({ "id": doc }))
 }
 
-fn rendering(w: &World, doc: &str) -> Value {
+pub(super) fn rendering(w: &World, doc: &str) -> Value {
     Value::Object(w.obj(doc).unwrap().parts[RENDERING].clone())
 }
 
-fn carries(w: &World, doc: &str, t: &str) -> bool {
+pub(super) fn carries(w: &World, doc: &str, t: &str) -> bool {
     w.obj(doc).is_some_and(|o| o.carries(t))
 }
 
 /// A failed document: three failures of the drone.
-fn failed(s: &Setup, who: &str, object: &str) -> String {
+pub(super) fn failed(s: &Setup, who: &str, object: &str) -> String {
     let d = ask(s, who, object);
     ok(fail(&s.w, &d, "failed"));
     d
 }
 
-fn eid(v: &Value) -> &str {
+pub(super) fn eid(v: &Value) -> &str {
     v["error_id"].as_str().unwrap_or("")
 }
 
-fn refused(r: &Value) -> Vec<(String, String)> {
+pub(super) fn refused(r: &Value) -> Vec<(String, String)> {
     r["refused"]
         .as_array()
         .unwrap()
@@ -376,24 +378,11 @@ fn t10d(cat: &Catalog) {
     let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
     assert_eq!(r["discarded"], json!([d]));
     assert!(w.obj(&d).is_none());
-    // T17c: asked for again with another template by someone else, with a tpl:Attempt on it
+    // T17c: a failed document with a tpl:Attempt on it is retried: the marker goes
     let d = failed(&s, "N", &s.doc);
     w.attach_raw(&d, ATTEMPT);
-    let t2 = w.object(
-        &[(
-            TEMPLATE,
-            json!({ "name": "Other", "kind": "letter", "engine": "typst", "output": "pdf", "status": "active" }),
-        )],
-        &[&w.room("tpl"), &w.room("tpl/active")],
-    );
-    w.set_content(
-        &t2,
-        json!({ "mediaType": "text/x-typst", "filename": "o.typ" }),
-    );
-    ok(w.call("M", "request", json!({ "template": t2, "document": d })));
+    ok(w.call(STEWARD, "retry", json!({ "document": d })));
     let o = w.obj(&d).unwrap();
-    assert_eq!(o.ends("template"), vec![t2.clone()]);
-    assert_eq!(o.ends("requestedBy"), vec!["M".to_string()]);
     assert!(!o.carries(ATTEMPT));
     assert_eq!(o.parts[RENDERING]["state"], "open");
 }
@@ -448,45 +437,27 @@ fn t14(cat: &Catalog) {
     assert!(carries(w, &d, TASK));
 }
 
-/// T17, T17a, T17b, T18: asking for a failed document again.
+/// `request` does not ask for an existing document again: it points to `retry` and `discard`.
 fn t17(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
-    let d = failed(&s, "N", &s.doc);
-    let r = ok(w.call(
-        "N",
-        "request",
-        json!({ "template": s.t, "document": d, "object": s.doc2 }),
-    ));
-    assert_eq!(r["document"], json!(d));
-    assert_eq!(r["state"], "open");
-    let o = w.obj(&d).unwrap();
-    assert_eq!(o.parts[RENDERING]["state"], "open");
-    assert_eq!(o.parts[RENDERING]["attempts"], 0);
-    assert_eq!(o.parts[DOCUMENT]["title"], "Letter 2");
-    assert!(!o.carries(TASK));
-    assert!(!o.texts.contains_key(TEXT_ERROR));
-    assert_eq!(o.ends("concerns"), vec![s.doc2.clone()]);
-    assert_eq!(o.ends("requestedBy"), vec!["N".to_string()]);
-    // T18: an open one
-    let e = err(w.call("N", "request", json!({ "template": s.t, "document": d })));
-    assert_eq!(eid(&e), "tpl.rendering_open");
-    // T17a: a failed one without its error text
-    let d = failed(&s, "N", &s.doc);
-    ok(w.order_as(
-        GUARD,
-        json!([{ "op": "text", "id": d, "textType": TEXT_ERROR, "content": null }]),
-    ));
-    ok(w.call("N", "request", json!({ "template": s.t, "document": d })));
-    // T17b: may file documents there, may not write this one
-    let d = failed(&s, "N", &s.doc);
-    w.account("F");
-    w.assign("F", "tpl:user", None);
-    w.assign("F", "test:filer", None);
-    let v = w.obj(&d).unwrap().version;
-    let e = err(w.call("F", "request", json!({ "template": s.t, "document": d })));
-    assert_eq!(eid(&e), "tpl.no_target_rights");
-    assert_eq!(w.obj(&d).unwrap().version, v);
+    for d in [failed(&s, "N", &s.doc), ask(&s, "N", &s.doc)] {
+        let v = w.obj(&d).unwrap().version;
+        w.clear_calls();
+        let e = err(w.call("N", "request", json!({ "template": s.t, "document": d })));
+        assert_eq!(eid(&e), "tpl.bad_params");
+        assert_eq!(e["params"]["param"], "document");
+        let hint = e["params"]["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("tpl:retry") && hint.contains("tpl:discard"),
+            "{hint}"
+        );
+        assert_eq!(w.obj(&d).unwrap().version, v);
+        assert!(
+            !w.calls().iter().any(|l| l.contains(" order")),
+            "nothing written"
+        );
+    }
 }
 
 /// T19, T19a, T20: retry.
@@ -615,7 +586,8 @@ fn t23(cat: &Catalog) {
     ok(w.call(STEWARD, "retry", json!({ "document": d })));
     let d = failed(&s, "N", &s.doc);
     ok(w.order_as("W", json!([{ "op": "detach", "id": d, "type": TASK }])));
-    ok(w.call("N", "request", json!({ "template": s.t, "document": d })));
+    ok(w.call("N", "discard", json!({ "document": d })));
+    assert!(w.obj(&d).is_none());
 }
 
 /// T24: state.
@@ -960,23 +932,6 @@ fn t35(cat: &Catalog) {
     let o = w.obj(&d).unwrap();
     assert_eq!(o.parts[RENDERING]["state"], "failed");
     assert_eq!(o.parts[TASK]["subject"], "Letter: template.compile_failed");
-    let big = w.object(
-        &[(
-            DOCUMENT,
-            json!({ "title": "big", "number": "9", "blob": "x".repeat(5 << 20) }),
-        )],
-        &[&s.docs],
-    );
-    let r = ok(w.call(
-        "N",
-        "request",
-        json!({ "template": s.t, "document": d, "object": big }),
-    ));
-    assert_eq!(r["state"], "failed");
-    assert_eq!(
-        w.obj(&d).unwrap().parts[TASK]["subject"],
-        "Letter: template.compile_failed"
-    );
     // the module's own task, not linked so (closed on an earlier version of tasks): a new failure
     // gives it the new subject and opens it, without writing the role
     let d = ask(&s, "N", &s.doc);
@@ -993,15 +948,6 @@ fn t35(cat: &Catalog) {
         "Letter B: template.compile_failed"
     );
     assert_eq!(o.parts[TASK]["role"], "tpl:steward");
-    // asked for again and failing at a limit: the task stays and names the new error
-    let r = ok(w.call(
-        "N",
-        "request",
-        json!({ "template": s.t, "document": d, "object": big }),
-    ));
-    assert_eq!(r["state"], "failed");
-    let o = w.obj(&d).unwrap();
-    assert_eq!(o.parts[TASK]["subject"], "Letter B: tpl.data_too_large");
     // a task left on by retry: store makes one more attempt, and leaves it while the link stays
     let left = |d: &str| {
         let occurrence = task("occurrence");
@@ -1106,8 +1052,6 @@ fn t32(cat: &Catalog) {
             vec![(bad.clone(), "tpl.document_frozen".to_string())]
         );
     }
-    let e = err(w.call("N", "request", json!({ "template": s.t, "document": bad })));
-    assert_eq!(eid(&e), "tpl.document_frozen");
     assert_eq!(
         ok(w.call("N", "state", json!({ "document": open })))["frozen"],
         true
@@ -1200,7 +1144,7 @@ fn t14_t16_failures_and_the_task() {
     t14(&Catalog::load());
 }
 #[test]
-fn t17_t18_asking_again() {
+fn request_does_not_ask_again_for_an_existing_document() {
     t17(&Catalog::load());
 }
 #[test]

@@ -144,6 +144,72 @@
           "room": "root"
         }
       ]
+    },
+    {
+      "name": "test:marker",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read",
+            "write",
+            "create",
+            "delete"
+          ],
+          "types": [
+            "fibu:Unsent"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
+      "name": "test:renderingKeeper",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "write",
+            "delete"
+          ],
+          "types": [
+            "tpl:Rendering"
+          ],
+          "room": "root"
+        }
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "fibu:Unsent",
+      "requires": {
+        "types": [
+          "dms:Document"
+        ]
+      }
+    }
+  ],
+  "references": [
+    {
+      "name": "fibu:Unsent.recipient",
+      "holder": {
+        "type": "fibu:Unsent",
+        "end": "recipient"
+      },
+      "target": {
+        "type": "dms:Document",
+        "end": "unsentFor"
+      }
+    }
+  ],
+  "filters": [
+    {
+      "name": "fibu:unsentMade",
+      "type": "dms:Document",
+      "where": "channel.exists() and generatedAt.exists()"
     }
   ]
 }

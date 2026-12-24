@@ -1,12 +1,18 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.3.0-alpha.3", minKernel: "0.12.7" };
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.4.0-alpha.1", minKernel: "0.12.7" };
 
 /**
  * `tpl` holds templates in every status, their assets, `tpl:Config` and the marks of
  * `upgradeStock`; `tpl/active` holds the active templates in addition (placed by the rule below);
- * `tpl/requests` holds one request room per account that started a run, with its runs. Documents
- * lie where they go: in the room of the first object they concern, from the request on.
+ * `tpl/requests` holds one request room per account that started a run, with its runs (it goes
+ * once runs no longer lie there). Documents lie where they go, from the request on: in the room
+ * the caller names, else in the room of the first object they concern.
+ *
+ * Who writes: the caller creates a document it asks for with its own rights (`dms:Document` and
+ * `tpl:Rendering`, and the mark of a module that asks); the module's carrier `system` creates the
+ * documents of a run, sets the content (`store`), records failures (`fail`), ends failed documents
+ * (`retry`, `discard`) and brings the stock over (`upgradeStock`).
  */
 export const rooms: string[] = ["tpl", "tpl/active", "tpl/requests"];
 
@@ -20,6 +26,24 @@ export const profiles: ProfileDef[] = [
   /** Uses active templates and their assets. */
   { name: "user", rights: [
     { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Asset"], room: "tpl/active" } ] },
+
+  /**
+   * Asks for documents: attaches `tpl:Rendering` to a document it creates. Its right names no room:
+   * the tenant assigns it at the rooms where documents are made, to persons and to accounts that
+   * ask (also to the carrier of a module that asks with its carrier). Whoever asks also needs to
+   * create `dms:Document` there and `tpl:user` for the template. It reads neither the rendering's
+   * data nor `tpl:Generated`; `tpl:state` tells how far a document is.
+   */
+  { name: "issuer", assign: "person", rights: [
+    { sign: "+", art: ["create"], types: ["tpl:Rendering"] } ] },
+
+  /**
+   * Finds documents made from templates: reads `tpl:Generated`, so that the drone of a module that
+   * asked for documents finds its finished ones by its mark and `generatedAt.exists()`. Its right
+   * names no room: the tenant assigns it at the rooms where that module's documents lie.
+   */
+  { name: "generatedReader", assign: "account", rights: [
+    { sign: "+", art: ["read"], types: ["tpl:Generated"] } ] },
 
   /**
    * Own runs (and the jobs of 0.2 until they are brought over). Only the module's carrier assigns
@@ -65,8 +89,9 @@ export const profiles: ProfileDef[] = [
   { name: "keeper", assign: "account", rights: [
     // K1 reads everything: templates, documents, the objects a request concerns, room objects
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
-    // K2 creates documents without content where the caller may file them, sets their content
-    // and attaches tpl:Generated
+    // K2 creates the documents of a run (and of the jobs of 0.2) without content where the caller
+    // may file them, sets their content and attaches tpl:Generated; `request` no longer creates
+    // through the carrier
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Document", "tpl:Generated"], room: "root" },
     // K3 attaches, writes and takes off tpl:Rendering
     { sign: "+", art: ["create", "write", "delete"], types: ["tpl:Rendering"], room: "root" },
@@ -75,11 +100,11 @@ export const profiles: ProfileDef[] = [
     // K4 the placement rule activeTemplate: the carrier needs `place` in the target room for the
     // template's types; the rule takes its own placement back without `remove`
     { sign: "+", art: ["place"], types: ["tpl:Template"], room: "tpl/active" },
-    // K5 creates request rooms and deletes an empty one of its own
+    // K5 creates request rooms and deletes an empty one (also upgradeStock, step requestRooms)
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
-    // K6 assigns `requester` at a request room
+    // K6 assigns `requester` at a request room, and ends the assignments of an empty one
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl/requests" },
-    // K7 runs, with the end `renderedDocuments`
+    // K7 runs, with the end `renderedDocuments` (`discard` unlinks a document from its run)
     { sign: "+", art: ["write", "create"], types: ["tpl:Run"], room: "tpl" },
     // K8 attaches the task of a final failure and takes it off: the ends a person set on it are
     // unlinked first (write), a deadline taken off before the task
@@ -103,9 +128,10 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
 /**
  * Code in `ops/` (WebAssembly component); MODULE.md describes parameters, answers and errors.
  * For callers:
- * - `request {template, object?, objects?, title?, documentDate?, document?}` reads the data with
- *   the caller's rights and creates the document without content, with `tpl:Rendering`; answers
- *   `{document, title, dataHash, state}`; with `document` a failed document is asked for again;
+ * - `request {template, object?, objects?, data?, room?, title?, documentDate?, mark?}` reads the
+ *   data with the caller's rights (or takes `data`) and creates the document without content, with
+ *   `tpl:Rendering` and the mark of the module that asks, in one order of the caller; answers
+ *   `{document, title, dataHash, state}`;
  * - `startRun {template, type, filter? | where?, after?, limit?, run?, documentDate?}` does the
  *   same for each object the caller may read (at most 50 per call; continue with `after` and
  *   `run`); answers `{run, documents, failed, skipped, next}`;
@@ -123,7 +149,12 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  * Hook only:
  * - `guardFreeze` refuses to freeze a document while it carries `tpl:Rendering`;
  * - `guardMarker` refuses to create or attach `tpl:Attempt` or `tpl:Resolve`, which only mark a
- *   right that `may` asks for.
+ *   right that `may` asks for;
+ * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
+ *   identity may not write, or that has content or `tpl:Generated`;
+ * - `checkRendering` checks, at the end of the order, every document `tpl:Rendering` was created
+ *   or attached on by someone else than the module's carrier: template, its state, worker,
+ *   requester and data.
  */
 export const operations: OperationDef[] = [
   { name: "request", impersonates: ["system"] },
@@ -138,14 +169,21 @@ export const operations: OperationDef[] = [
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "guardFreeze", hookOnly: true },
   { name: "guardMarker", hookOnly: true },
+  { name: "guardRendering", hookOnly: true, impersonates: ["system"] },
+  { name: "checkRendering", hookOnly: true, impersonates: ["system"] },
 ];
 
 /** No lifecycle hook: nothing holds a new version back in a tenant; the stock moves through
- *  `upgradeStock`. A document waiting for its rendering is not frozen. */
+ *  `upgradeStock`. A document waiting for its rendering is not frozen. Attaching
+ *  `tpl:Rendering` is checked twice: before (`guardRendering`, the document) and at the end of the
+ *  order (`checkRendering`, what the part says), so that a document made past `tpl:request` is
+ *  held to the same rules. */
 export const hooks: HookDef[] = [
   { type: "tpl:Rendering", on: "freeze", phase: "before", op: "guardFreeze" },
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },
   { type: "tpl:Resolve", on: "create", phase: "before", op: "guardMarker" },
+  { type: "tpl:Rendering", on: "create", phase: "before", op: "guardRendering" },
+  { type: "tpl:Rendering", on: "create", phase: "commit", op: "checkRendering" },
 ];
 
 export const filters: Record<string, FilterDef> = {
