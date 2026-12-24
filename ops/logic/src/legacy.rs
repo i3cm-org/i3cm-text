@@ -25,7 +25,7 @@ const ATTEMPTS: &str = "attempts";
 const ERROR_ID: &str = "errorId";
 const TEMPLATE_HASH: &str = "templateHash";
 /// The error text of a rendering of 0.4.
-const TEXT_ERROR: &str = "tpl:renderingError";
+pub(crate) const TEXT_ERROR: &str = "tpl:renderingError";
 const CURSOR: &str = "cursor";
 /// The end of a run of 0.4 that holds its documents.
 pub(crate) const END_RUN_DOCUMENTS: &str = "renderedDocuments";

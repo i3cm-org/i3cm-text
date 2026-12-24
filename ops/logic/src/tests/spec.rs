@@ -656,6 +656,50 @@ fn failure_list(cat: &Catalog) {
     assert!(o.texts.is_empty() || !o.texts.contains_key(TEXT_DATA));
 }
 
+/// A tenant administrator (a guardian, who passes every right) asks for a document and changes
+/// the document's own parts; the rendering stays the module's. A drone changes nothing of it.
+fn guardian_writes(cat: &Catalog) {
+    let s = world(cat);
+    let w = &s.w;
+    // a person, so that the document can name who asked
+    w.account(GUARD);
+    let d = ask(&s, GUARD, &s.doc);
+    assert!(w.obj(&d).unwrap().carries(RENDERING));
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "update", "id": d, "types": { DOCUMENT: { "title": "Renamed" } } }]),
+    ));
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": "x:Tag", "values": {} }]),
+    ));
+    for (who, op) in [
+        (
+            GUARD,
+            json!({ "op": "update", "id": d, "types": { RENDERING: { "worker": "templates-latex" } } }),
+        ),
+        (
+            GUARD,
+            json!({ "op": "text", "id": d, "textType": TEXT_DATA, "content": "{}" }),
+        ),
+        (
+            DRONE,
+            json!({ "op": "update", "id": d, "types": { RENDERING: { "worker": "templates-latex" } } }),
+        ),
+        (
+            DRONE,
+            json!({ "op": "text", "id": d, "textType": TEXT_DATA, "content": "{}" }),
+        ),
+    ] {
+        let e = err(w.order_as(who, json!([op])));
+        assert!(
+            ["tpl.rendering_readonly", "rights.denied"].contains(&eid(&e)),
+            "{who}: {e}"
+        );
+    }
+    assert_eq!(w.obj(&d).unwrap().parts[RENDERING]["worker"], "templates");
+}
+
 /// T21, T22: who ends what.
 fn t21(cat: &Catalog) {
     let s = world(cat);
@@ -964,6 +1008,7 @@ fn cases() -> Vec<Case> {
         ("T32", t32),
         ("T34", t34),
         ("failure list", failure_list),
+        ("guardian", guardian_writes),
         ("editions", super::editions::lifecycle),
         ("proofs", super::editions::proofs),
         ("run", super::runs::run_lifecycle),
@@ -1026,6 +1071,10 @@ fn retry() {
 #[test]
 fn the_kernels_failure_list_resolves_failed_documents() {
     failure_list(&Catalog::load());
+}
+#[test]
+fn a_tenant_administrator_asks_for_documents_the_rendering_stays_the_modules() {
+    guardian_writes(&Catalog::load());
 }
 #[test]
 fn who_ends_what() {

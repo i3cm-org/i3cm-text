@@ -229,8 +229,11 @@ export const operations: OperationDef[] = [
  *   right that `may` asks for;
  * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
  *   identity may not write, or that has content or `tpl:Generated`;
- * - `guardRenderingWrite` refuses every write to `tpl:Rendering` and `tpl:RunPending` by anyone but
- *   the module's carrier (drone accounts hold `write` only to report failures to the kernel);
+ * - `guardRenderingWrite` refuses a write to the part `tpl:Rendering` (its values, texts and
+ *   references) of a document that existed before the order, by an account that may write that
+ *   part, and every write to `tpl:RunPending`, by anyone but the module's carrier. The kernel calls
+ *   it for every write at such an object; writes to other parts (a title, a mark, a task, the
+ *   failure the kernel notes) pass. Drone accounts hold `write` only to report failures;
  * - `checkRendering` (end of the transaction) checks every new rendering made past the module's
  *   carrier: series, edition in force, worker, requester, data; and the invariants of every other
  *   change of a document that names an edition;
@@ -241,7 +244,8 @@ export const operations: OperationDef[] = [
  *   carrier (whoever asked may only attach `tpl:RunCancel`);
  * - `onFailure` writes the task when the kernel attaches a failure type; `onResolve` takes it off
  *   when the failure is resolved, and deletes an empty document the kernel's failure list
- *   discarded.
+ *   discarded; one the carrier may not delete keeps a task that says who deletes it (written
+ *   when the kernel notes the discard in the failure, while the rendering still hangs on it).
  */
 export const hooks: HookDef[] = [
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },
@@ -268,6 +272,7 @@ export const hooks: HookDef[] = [
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Run", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Rendering", on: "detach", phase: "after", op: "onResolve" },
+  { type: "tpl:Rendering", on: "update", phase: "after", op: "onResolve" },
   { type: "tpl:Run", on: "detach", phase: "after", op: "onResolve" },
 ];
 

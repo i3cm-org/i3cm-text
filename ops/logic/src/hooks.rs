@@ -121,6 +121,20 @@ fn run_by_module_only(id: &str) -> String {
     )
 }
 
+/// The texts of `tpl:Rendering`.
+const RENDERING_TEXTS: [&str; 3] = [TEXT_DATA, TEXT_REJECTED, crate::legacy::TEXT_ERROR];
+
+/// Whether an id in an operation is an object id (a UUID), not the local name of an object the
+/// order created.
+fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 pub fn guard_rendering_write(
     caller: &dyn Host,
     system: &dyn Host,
@@ -134,7 +148,38 @@ pub fn guard_rendering_write(
     if caller.me() == system.me() {
         return Ok(json!({}));
     }
-    if params.get("type").and_then(Value::as_str) == Some(RUN_PENDING) {
+    let hook_type = params
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or(RENDERING);
+    let op = params.get("op").unwrap_or(&Value::Null);
+    // The kernel runs the hooks on `update` and `text` for every type the object carries: only a
+    // write to the guarded part itself counts (not the failure the kernel notes, not a title, a
+    // mark or a task at the document).
+    let touches = match params.get("on").and_then(Value::as_str) {
+        Some("update") => op
+            .get("types")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key(hook_type)),
+        Some("text") => params
+            .get("textType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| hook_type == RENDERING && RENDERING_TEXTS.contains(&t)),
+        _ => true,
+    };
+    if !touches {
+        return Ok(json!({}));
+    }
+    // An object the order created addresses it by its local name: whoever asks for a document
+    // writes its rendering in that order.
+    let addressed = ["id", "from"]
+        .iter()
+        .filter_map(|k| op.get(*k).and_then(Value::as_str))
+        .next();
+    if addressed.is_some_and(|a| !is_uuid(a)) {
+        return Ok(json!({}));
+    }
+    if hook_type == RUN_PENDING {
         return Err(run_by_module_only(id));
     }
     // Only an account that may write the part type can change a rendering written before; whoever
@@ -512,7 +557,7 @@ fn check_invariants(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(
     Ok(())
 }
 
-fn broken_template(id: &str, reason: &str, description: &str, hint: &str) -> String {
+pub(crate) fn broken_template(id: &str, reason: &str, description: &str, hint: &str) -> String {
     error(
         "tpl.broken_template",
         description,
@@ -640,7 +685,7 @@ fn check_series(system: &dyn Host, id: &str, series: &Value) -> Result<(), Strin
     }
     let mut drafts = 0;
     let mut numbers: BTreeSet<i64> = BTreeSet::new();
-    for e in refs(series, "editions") {
+    for e in series::editions(system, series)? {
         let Ok(ev) = system.get(&e) else { continue };
         if !frozen(&ev) {
             drafts += 1;
@@ -830,7 +875,26 @@ pub(crate) fn run_missing(system: &dyn Host, view: &Value, id: &str) -> Vec<Valu
 }
 
 /// The subject of the task at a document the kernel discarded and the carrier may not delete.
-pub const EMPTY_DOCUMENT: &str = "empty document: delete it with tpl:discard";
+pub const EMPTY_DOCUMENT: &str =
+    "empty document after a discard: whoever may delete documents in its room deletes it";
+
+/// A document whose rendering the kernel discarded: an empty one goes if the carrier may delete
+/// it; otherwise it stays with the task written when the discard began (see `on_resolve`). One
+/// with a file stays as it is, without the module's task.
+fn end_discarded(system: &dyn Host, view: &Value, id: &str) -> Result<(), String> {
+    let empty = !has_content(view) && !carries(view, GENERATED);
+    let mut ops = vec![];
+    if empty && system.may(id, "delete").unwrap_or(false) {
+        ops.extend(crate::manage::legacy_run_unlinks(system, view, id));
+        ops.push(json!({ "op": "delete", "id": id }));
+    } else if !empty && own_task(view) {
+        ops.extend(release_task(view, id));
+    }
+    if !ops.is_empty() {
+        system.order(&json!({ "ops": ops, "expectVersions": { id: version(view) } }))?;
+    }
+    Ok(())
+}
 
 pub fn on_resolve(
     caller: &dyn Host,
@@ -848,29 +912,42 @@ pub fn on_resolve(
     let Ok(view) = system.get(id) else {
         return Ok(json!({}));
     };
-    match type_name {
-        // The kernel took the failure off. With the rendering still on, it was "retry": the
-        // module's task ends. Without it, it was "discard" (the kernel takes the processing type
-        // along): an empty document goes if the carrier may delete it; otherwise it stays and
-        // the task says what to do. Whose identity `by` names is not relied on.
-        RENDERING_FAILURE if !carries(&view, RENDERING_FAILURE) => {
-            let empty =
-                !carries(&view, RENDERING) && !has_content(&view) && !carries(&view, GENERATED);
-            let mut ops = vec![];
-            if empty && system.may(id, "delete").unwrap_or(false) {
-                ops.extend(crate::manage::legacy_run_unlinks(system, &view, id));
-                if own_task(&view) {
-                    ops.extend(release_task(&view, id));
-                }
-                ops.push(json!({ "op": "delete", "id": id }));
-            } else if empty {
-                ops.extend(failure_task(&view, id, EMPTY_DOCUMENT));
-            } else if own_task(&view) {
-                ops.extend(release_task(&view, id));
-            }
+    // The kernel's discard notes its resolution in the failure first, while the rendering still
+    // hangs on the document: an empty document the carrier may not delete gets its task now (a
+    // task's role needs a type of the module on the object).
+    if params.get("on").and_then(Value::as_str) == Some("update") {
+        let discarding = params
+            .pointer(&format!("/op/types/{RENDERING_FAILURE}/resolution"))
+            .and_then(Value::as_str)
+            == Some("discarded");
+        if discarding
+            && carries(&view, RENDERING)
+            && !has_content(&view)
+            && !carries(&view, GENERATED)
+            && !system.may(id, "delete").unwrap_or(false)
+        {
+            let ops = failure_task(&view, id, EMPTY_DOCUMENT);
             if !ops.is_empty() {
                 system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
             }
+        }
+        return Ok(json!({}));
+    }
+    match type_name {
+        // The kernel took the failure off: on "retry" and, as its first step, on "discard". The
+        // module's task ends; a discard goes on with taking the rendering off (below).
+        RENDERING_FAILURE if !carries(&view, RENDERING_FAILURE) => {
+            if !carries(&view, RENDERING) {
+                end_discarded(system, &view, id)?;
+            } else if own_task(&view) && attr(&view, TASK, "subject") != Some(EMPTY_DOCUMENT) {
+                let ops = release_task(&view, id);
+                system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+            }
+        }
+        // The rendering was taken off by someone else than the module: the kernel's "discard"
+        // (no profile may detach it). Whose identity `by` names is not relied on.
+        RENDERING if caller.me() != carrier && !carries(&view, RENDERING) => {
+            end_discarded(system, &view, id)?;
         }
         // the kernel's retry of a run: it goes on from where it stopped
         RUN_PENDING_FAILURE if !carries(&view, RUN_PENDING_FAILURE) => {

@@ -310,13 +310,6 @@ impl Catalog {
             .map(|(_, t, e)| (t.clone(), e.clone()))
     }
 
-    pub fn text_owner(&self, text_type: &str) -> Option<String> {
-        self.text_types
-            .iter()
-            .find(|(n, _)| n == text_type)
-            .map(|(_, o)| o.clone())
-    }
-
     /// Every type that declares a text of this name.
     pub fn text_owners(&self, text_type: &str) -> Vec<String> {
         self.text_types

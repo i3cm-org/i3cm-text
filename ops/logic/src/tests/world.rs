@@ -244,6 +244,8 @@ impl World {
 
     pub fn with_catalog(cat: Catalog) -> World {
         let mut st = State::default();
+        // the kernel's own context (failure count and list) passes every right, as a guardian
+        st.guardians.insert(KERNEL.to_string());
         st.rooms.insert(
             ROOT.into(),
             Room {
@@ -307,7 +309,8 @@ impl World {
 
     fn fresh(st: &mut State) -> String {
         st.next += 1;
-        format!("x{:06}", st.next)
+        // object ids look like the kernel's (UUIDs): module code tells them from local names
+        format!("00000000-0000-4000-8000-{:012}", st.next)
     }
 
     /// The id of a module room by path, or of `root`.
@@ -2343,9 +2346,9 @@ impl World {
     }
 
     /// The `before` hooks on `update`, `link`, `unlink` and `text` of the types of the object, in
-    /// the order's identity: on `update` only for a type the operation writes, on `link` and
-    /// `unlink` only at the hook's end of a type that declares it, on `text` only for a text of
-    /// the hook's type.
+    /// the order's identity, as the kernel runs them: on `update` and `text` for every type the
+    /// object carries, whatever part or text the operation writes; on `link` and `unlink` only at
+    /// the hook's end of a type that declares it.
     fn before_hooks(
         &self,
         who: &str,
@@ -2371,15 +2374,9 @@ impl World {
                     let carried = types.iter().any(|t| cat.chain(t).iter().any(|c| c == ht));
                     carried
                         && match on {
-                            "update" => op["types"]
-                                .as_object()
-                                .is_some_and(|m| m.keys().any(|k| k == ht)),
                             "link" | "unlink" => {
                                 h.end.as_deref() == end && end.is_some_and(|e| cat.declares(ht, e))
                             }
-                            "text" => text_type
-                                .and_then(|tt| cat.text_owner(tt))
-                                .is_some_and(|owner| cat.chain(&owner).iter().any(|c| c == ht)),
                             _ => true,
                         }
                 })
@@ -2391,6 +2388,9 @@ impl World {
                 json!({ "phase": "before", "on": on, "type": h.type_, "id": id, "op": op });
             if let Some(e) = end {
                 params["end"] = json!(e);
+            }
+            if let Some(tt) = text_type {
+                params["textType"] = json!(tt);
             }
             self.run_op(who, &h.op, &params, true)?;
         }
@@ -2430,6 +2430,34 @@ impl World {
                     json!({ "phase": "after", "on": on, "type": h.type_, "id": id, "typeName": t });
                 self.run_op(who, &h.op, &params, false)?;
             }
+        }
+        Ok(())
+    }
+
+    /// The `after` hooks on `update`, for every type the object carries (only the kernel's own
+    /// writes run them here; the module declares one, which reads the operation).
+    fn after_update_hooks(&self, who: &str, id: &str, op: &Value) -> Result<(), String> {
+        let Some(types) = self.st.borrow().objects.get(id).map(|o| o.types.clone()) else {
+            return Ok(());
+        };
+        let hooks: Vec<_> = {
+            let cat = self.cat.borrow();
+            let off = self.hooks_off.borrow();
+            cat.hooks
+                .iter()
+                .filter(|h| h.phase == "after" && h.on == "update" && !off.contains(&h.op))
+                .filter(|h| {
+                    h.type_.as_deref().is_some_and(|ht| {
+                        types.iter().any(|x| cat.chain(x).iter().any(|c| c == ht))
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        for h in hooks {
+            let params =
+                json!({ "phase": "after", "on": "update", "type": h.type_, "id": id, "op": op });
+            self.run_op(who, &h.op, &params, false)?;
         }
         Ok(())
     }
@@ -2606,9 +2634,8 @@ impl World {
                 .find(|t| t.failure_type.as_deref() == Some(ftype))
                 .map(|t| t.name.clone())
                 .ok_or_else(|| kerr("failure.unknown_type", ftype))?;
-            let mut events = vec![(id.to_string(), "detach".to_string(), ftype.to_string())];
-            {
-                let mut st = self.st.borrow_mut();
+            let owned: Vec<String> = {
+                let st = self.st.borrow();
                 if !self.grants(&st, by, "delete", ftype, ROOT) {
                     return Err(denied(&format!("delete {ftype} at the root room")));
                 }
@@ -2616,19 +2643,61 @@ impl World {
                 if !o.carries(ftype) {
                     return Err(kerr("failure.not_found", "no open failure"));
                 }
-                let owned: Vec<String> = {
-                    let cat = self.cat.borrow();
-                    o.texts
-                        .keys()
-                        .filter(|x| cat.text_owners(x).contains(&processing))
-                        .cloned()
-                        .collect()
-                };
+                let cat = self.cat.borrow();
+                o.texts
+                    .keys()
+                    .filter(|x| cat.text_owners(x).contains(&processing))
+                    .cloned()
+                    .collect()
+            };
+            let resolution = if action == "discard" {
+                "discarded"
+            } else {
+                "retried"
+            };
+            // the kernel's order, one operation after the other with its hooks: the resolution
+            // noted in the failure, the failure taken off, on discard the processing type as well
+            let update = json!({ "op": "update", "id": id,
+                "types": { ftype: { "resolution": resolution, "resolvedAt": NOW } } });
+            self.before_hooks(KERNEL, "update", id, None, None, &update)?;
+            {
+                let mut st = self.st.borrow_mut();
                 st.attempts.remove(&(id.to_string(), processing.clone()));
+                let o = st.objects.get_mut(id).unwrap();
+                if let Some(p) = o.parts.get_mut(ftype) {
+                    p.insert("resolution".into(), json!(resolution));
+                }
+                o.version += 1;
+            }
+            self.record(&self.st.borrow(), id, "update", KERNEL, Some(ftype));
+            let prev = self.outer.replace(true);
+            let r = self.after_update_hooks(KERNEL, id, &update);
+            self.outer.set(prev);
+            r?;
+            {
+                let mut st = self.st.borrow_mut();
                 let o = st.objects.get_mut(id).unwrap();
                 o.types.retain(|t| t != ftype);
                 o.parts.remove(ftype);
-                if action == "discard" {
+            }
+            self.record(&self.st.borrow(), id, "detach", KERNEL, Some(ftype));
+            let prev = self.outer.replace(true);
+            let r = self.after_hooks(
+                KERNEL,
+                &[(id.to_string(), "detach".into(), ftype.to_string())],
+            );
+            self.outer.set(prev);
+            r?;
+            let carries = self
+                .st
+                .borrow()
+                .objects
+                .get(id)
+                .is_some_and(|o| o.carries(&processing));
+            if action == "discard" && carries {
+                {
+                    let mut st = self.st.borrow_mut();
+                    let o = st.objects.get_mut(id).unwrap();
                     o.types.retain(|t| *t != processing);
                     o.parts.remove(&processing);
                     for x in owned {
@@ -2636,17 +2705,16 @@ impl World {
                     }
                     o.refs
                         .retain(|k, _| type_of_key(k) != Some(processing.as_str()));
-                    events.push((id.to_string(), "detach".to_string(), processing.clone()));
                 }
-                o.version += 1;
+                self.record(&self.st.borrow(), id, "detach", KERNEL, Some(&processing));
+                let prev = self.outer.replace(true);
+                let r = self.after_hooks(
+                    KERNEL,
+                    &[(id.to_string(), "detach".into(), processing.clone())],
+                );
+                self.outer.set(prev);
+                r?;
             }
-            for (_, _, t) in &events {
-                self.record(&self.st.borrow(), id, "detach", KERNEL, Some(t));
-            }
-            let prev = self.outer.replace(true);
-            let r = self.after_hooks(KERNEL, &events);
-            self.outer.set(prev);
-            r?;
             self.run_transaction_hooks()?;
             Ok(json!({}))
         })
