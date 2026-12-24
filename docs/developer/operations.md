@@ -90,7 +90,7 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 |---|---|---|---|
 | `guardMarker` | before | create `tpl:Attempt`, `tpl:Resolve` | refuses always (`tpl.marker_type`) |
 | `guardRendering` | before | create `tpl:Rendering` | refuses attaching to a document the order's identity may not write, or with content or `tpl:Generated` |
-| `guardRenderingWrite` | before | update, text, links of `tpl:Rendering`; update of `tpl:RunPending` | refuses every such write by an account that holds `write` on `tpl:Rendering` (the drones; `tpl.rendering_readonly`) |
+| `guardRenderingWrite` | before | update and text of an object with `tpl:Rendering` or `tpl:RunPending`, links of `tpl:Rendering` | refuses a write to the part `tpl:Rendering` of a document made before the order by an account that holds `write` on it (`tpl.rendering_readonly`), and every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`); writes to other parts pass |
 | `guardRunDelete` | before | delete `tpl:Run` | only the carrier |
 | `guardRunCancel` | before | create `tpl:RunCancel` | only on a run with work left, by its requester or a steward |
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |

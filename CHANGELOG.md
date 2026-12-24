@@ -24,6 +24,19 @@ batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (
 
 Changes:
 
+- **Failed documents and runs are resolved in the kernel's failure list** (by `tpl:admin`); the
+  page "Handle failed documents" calls it. A discard there deletes the empty document, or leaves
+  it with a task that says who deletes it.
+- **The guard on renderings looks at what is written:** writes to other parts of a document (a
+  title, a mark, a task, the failure the kernel notes) pass, and whoever asks for a document
+  writes its rendering in that order, a tenant administrator as well.
+- `publish` also publishes the draft of a retired series, which stays retired.
+- `stepRun` checks every object of a run before it fails the run for what is missing.
+- `upgradeStock` marks a template whose technique no edition may have (`tpl.broken_template`)
+  instead of failing the whole call; the other templates are brought over.
+- A continued `startRun` whose selection cannot be completed deletes the run and answers
+  `deleted: true` with the reason; other errors leave the run as it is.
+- Series with more than 100 editions (proofs count) are read in full.
 - **A template is a series with numbered, frozen editions** (`tpl:Template`, new type
   `tpl:Edition`; assets are parts of their edition). New operations `draft`, `check`, `publish`,
   `discardDraft`, `retire`, `revive`. Only the module's carrier freezes an edition, in `publish`:

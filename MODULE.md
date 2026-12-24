@@ -471,7 +471,7 @@ in a tenant, and the stock moves by the operation [`upgradeStock`](#upgradestock
 |---|---|---|
 | `guardMarker` | create or attach `tpl:Attempt`, `tpl:Resolve` | always (`tpl.marker_type`) |
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
-| `guardRenderingWrite` | update, text and the links `template`, `edition`, `requestedBy`, `run` of `tpl:Rendering`; update of `tpl:RunPending` | every such write by an account that holds `write` on `tpl:Rendering` (the drones; `tpl.rendering_readonly`). Only the carrier changes them once written |
+| `guardRenderingWrite` | update and text of an object with `tpl:Rendering` or `tpl:RunPending` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy`, `run` of `tpl:Rendering` | a write to the part `tpl:Rendering` (values, texts, references) of a document made before the order, by an account that holds `write` on `tpl:Rendering` (`tpl.rendering_readonly`); every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`). Writes to other parts pass |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
@@ -574,9 +574,10 @@ A mark of `upgradeStock` carries a task for `tpl:admin`: `subject`
    with a failure type is resolved there, by whoever may delete the failure type at the root room:
    `tpl:admin`. **Retry** takes the failure off; the document waits again and a drone takes it
    (the module's task goes). **Discard** takes the failure and the processing type off; the hook
-   `onResolve` deletes the then empty document if the carrier may delete it, otherwise it attaches
-   a task with the subject `empty document: delete it with tpl:discard`. For a run, retry lets it
-   go on where its documents end, discard closes it.
+   `onResolve` deletes the then empty document if the carrier may delete it; otherwise, when the
+   kernel notes the discard in the failure, it turns the module's task into one with the subject
+   `empty document after a discard: whoever may delete documents in its room deletes it`, and the
+   document stays. For a run, retry lets it go on where its documents end, discard closes it.
 2. **The module's operations** for what the kernel does not hold: [`retry`](#retry-and-discard)
    puts a rejected document (from `upgradeStock`: `tpl.template_changed`, `tpl.no_current`, an
    error of 0.4) back with the edition asked for, before a drone has reported it;
@@ -609,13 +610,18 @@ What holds without a long transaction (this version opens none):
   nothing. A repeated call does the next portion from the stored state; `portion` is not read.
 - **A run that is cancelled or fails while creating keeps the documents made so far.** They are
   ordinary waiting documents and are made by the renderers.
-- If phase `check` found something missing, the next `stepRun` answers a final error
+- Phase `check` goes over every object first. If it found something missing, the `stepRun` after
+  the last object (or after the 1 000th entry, or at once when the target room is the problem)
+  answers a final error
   (`tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`, `tpl.no_target_rights`) and the
-  drone reports it to the kernel. After the cause is fixed, `retryRun` (or the kernel's retry)
-  starts phase `check` again at `created`.
+  drone reports it to the kernel. After the cause is fixed, `retryRun` (before the drone reported
+  it) or the kernel's retry (after) starts phase `check` again at `created`.
 - Documents of a run that were discarded are not made again by `retryRun`.
 - A run holds at most 20 000 objects. A selection that went beyond is refused
-  (`tpl.run_too_large`); a run whose selection cannot be completed is deleted.
+  (`tpl.run_too_large`). A run whose selection cannot be completed (`tpl.not_readable`,
+  `tpl.wrong_type`, `tpl.run_too_large`, an object twice) is deleted, and the continuing
+  `startRun` answers `{run, deleted: true, more: false, error}`; any other error (the kernel busy,
+  a lock) leaves the run as it is, and the same `after` goes on.
 
 A module that starts runs for its own purpose links them through its mark: `mark` goes onto every
 document of the run, so the module finds them by its own filter, and the run is complete when it
@@ -649,13 +655,17 @@ For tenant administrators:
 - **Changing a template** no longer happens at the template itself: make a draft, change it,
   publish it. A change counts only after publication; a waiting document is made from the edition
   that was in force when it was asked for.
-- **Failed documents:** `tpl:steward` per room as before (page, `retry`, `discard`); module
-  administrators (`tpl:admin`) also through the kernel's failure list. There is now a waiting time
+- **Failed documents** (with the kernel's failure) are resolved only in the kernel's failure list,
+  by `tpl:admin`, which holds the rights on the failure types at the root room; the page "Handle
+  failed documents" calls that list. `tpl:steward` per room sees them and keeps `retry` and
+  `discard` for documents without the kernel's failure (rejected ones not reported yet, waiting
+  ones, failed ones of 0.4); for the others both answer `tpl.kernel_resolves`. There is now a waiting time
   between two attempts. Documents that had failed in 0.4 show as failed again once a drone has taken
   them once.
-- **Documents marked "template changed"** from the stock (`rejectedWith` `tpl.template_changed`):
-  retry them with the edition in force (`tpl:retry` with `edition: "current"`) before the drones
-  run.
+- **Documents marked "template changed" or "no edition in force"** from the stock
+  (`rejectedWith` `tpl.template_changed`, `tpl.no_current`): retry them with the edition in force
+  (`tpl:retry` with `edition: "current"`) **before step 5 (starting the drones)**; once a drone
+  has reported them, only discarding them is left.
 - **Trying a template:** asking for a document from a draft is no longer possible (in 0.4 it was
   for authors). Use `tpl:proof`. Waiting documents of templates that were drafts at the update are
   rejected with `tpl.no_current`; publish the draft, then retry them with the edition in force.
@@ -1044,7 +1054,8 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `warning` | `tpl.bad_sample` | The text `sample` is not a JSON object |
 | `info` | `tpl.placeholders_unchecked` | Always: the placeholders of the file are not checked against the sample yet; make a proof |
 
-`publish` refuses a series that is retired (`tpl.series_retired`), one without a draft
+`publish` also publishes the draft of a retired series (it stays retired until `revive`). It
+refuses a series without a draft
 (`tpl.no_draft`), and a draft with findings of level `error` (`tpl.check_failed`, with the
 findings in `params.findings`). The copies of `draft`, `proof` and `cloneAsNew` take at most 100
 assets (`tpl.too_many_assets`).
@@ -1379,8 +1390,10 @@ of `renderInput` with an id `tpl.…` carries `params.final: false`, among them 
 (the series is not brought over yet).
 
 `tpl:renderer` holds `write` on `tpl:Rendering` because the kernel's `fail` asks for it. The hook
-`guardRenderingWrite` refuses every other write by such an account (`tpl.rendering_readonly`), so
-the drone cannot change a rendering.
+`guardRenderingWrite` refuses every write by such an account to the part `tpl:Rendering` of a
+document that existed before the order — its values, its texts and its references —
+(`tpl.rendering_readonly`), so the drone cannot change a rendering. The kernel calls the hook for
+every write at the document; writes to other parts pass.
 
 How a renderer reacts to an answer of `renderInput` or `store`:
 
@@ -1576,7 +1589,7 @@ unchanged by every operation and are not in this table.
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
-| `tpl.rendering_readonly` | 409 | The hook `guardRenderingWrite`: a drone account wrote `tpl:Rendering` or `tpl:RunPending` |
+| `tpl.rendering_readonly` | 409 | The hook `guardRenderingWrite`: an account that may write `tpl:Rendering` wrote that part of an existing document |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
 | `tpl.rejected` | 409 | `renderInput`, `store`: the document was rejected at the request; final |
@@ -1587,7 +1600,7 @@ unchanged by every operation and are not in this table.
 | `tpl.document_frozen` | 409 | The document is frozen |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type neither the carrier nor the caller may delete |
 | `tpl.template_changed` | 409 | A document of 0.4 whose template changed after it was requested |
-| `tpl.run_by_module_only` | 409 | The hooks `checkRun`, `guardRunDelete`: a run written or deleted past the carrier |
+| `tpl.run_by_module_only` | 409 | The hooks `checkRun`, `guardRunDelete`, `guardRenderingWrite`: a run (or its `tpl:RunPending`) written or deleted past the carrier |
 | `tpl.bad_run` | 409 | A run of 0.4, `startRun` with `limit`, a run without work left to retry or cancel; final in `stepRun` |
 | `tpl.not_readable` | 409 | `startRun`: an object of the list cannot be read or is of the wrong type; `stepRun`: the drone cannot read objects of the run (final) |
 | `tpl.mark_denied` | 409 | The carrier may not attach the run's mark in the target room |
@@ -1694,8 +1707,18 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   cannot report a failure to the kernel; until a drone takes the document, it shows as `rejected`,
   and without a drone for its worker it stays so.
 - **Discarding in the kernel's failure list leaves the empty document** when the carrier may not
-  delete it (a type on it the carrier may not delete, such as a mark): the module then attaches a
-  task `empty document: delete it with tpl:discard`. Use `tpl:discard`.
+  delete it (a type on it the carrier may not delete, such as a mark of another module): the
+  module's task then says `empty document after a discard: whoever may delete documents in its room deletes it`; `tpl:discard` no longer applies to it.
+- **Failed documents are resolved only by `tpl:admin`** in the kernel's failure list (rights on
+  the failure types at the root room); a steward of a room sees them but cannot resolve them.
+- **The page "Maintain templates" has no commands yet.** Draft, check, publish, discard a draft,
+  retire, revive, proof and copy as a new series are operations of the module; the page lists the
+  series and opens their editions.
+- **The maintenance operations do not try again by themselves** after `lock.held` or `order.retry`
+  (two calls at the same moment): the caller repeats the call; `draft` and `publish` answer a
+  repeated call without writing twice.
+- **An account that may write `tpl:Rendering` (a drone, a tenant administrator) cannot attach
+  `tpl:Rendering` by hand to a document that already exists**; it asks with `tpl:request`.
 - **A rejected document of the stock, once reported, cannot be retried with another edition.**
   `tpl:retry` refuses it while the kernel's failure hangs on it; the kernel's retry puts it back
   with the same `rejectedWith`, and the next drone reports it again. Retry such documents with
@@ -1717,7 +1740,8 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 - **Placeholders are not checked before publication.** `check` says so (`tpl.placeholders_unchecked`);
   make a proof.
 - **The drone accounts hold `write` on the part they work on** (`tpl:Rendering`, `tpl:RunPending`),
-  because the kernel's `fail` asks for it; the hook `guardRenderingWrite` refuses every other write.
+  because the kernel's `fail` asks for it; the hook `guardRenderingWrite` refuses their writes to
+  these parts.
 - **`tpl.missing_data` has no source yet.** Editions declare no required fields, so phase `check`
   notes only objects that cannot be read (`not_readable`) or whose data cannot be read
   (`data_failed`).
@@ -1725,9 +1749,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   `order.duplicate_ref`: the kernel keeps the local names of an order for the whole operation, and
   `request`, `startRun`, `draft`, `proof` and `cloneAsNew` derive theirs from a hash over the caller
   and the parameters. Calls that differ in a parameter work.
-- **The report of `upgradeStock` counts at most 1 000 objects of each type**; in a larger tenant
-  `stock` stays `"open"` (see [`upgradeStock`](#upgradestock)). The last call of the report is not
-  bounded in time.
+- **The report of `upgradeStock` counts at most 1 000 objects of each type and is not read in
+  sections**; in a larger tenant `stock` stays `"open"` (see [`upgradeStock`](#upgradestock)), and
+  the last call of the report is not bounded in time.
 - **A waiting document cannot be deleted by hand**: the kernel wants `delete` on every explicit type,
   and people hold none on `tpl:Rendering`. Use `discard`. A made document with `tpl:Generated` is
   deleted only by someone with `delete` on `*`.
