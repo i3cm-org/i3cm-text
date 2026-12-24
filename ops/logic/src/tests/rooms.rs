@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::world::{ROOT, World};
 use crate::view::rooms;
-use crate::{ASSET, DOCUMENT, EDITION, Host, RENDERING, RUN, TEMPLATE};
+use crate::{ASSET, DOCUMENT, EDITION, Host, RENDERING, TEMPLATE};
 
 pub(super) const KEEPER: &str = "tpl:keeper";
 

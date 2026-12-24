@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::data::{self, Rule};
 use crate::legacy;
-use crate::view::{attr, carries, frozen, part, refs, truncated};
+use crate::view::{attr, carries, part, refs, truncated};
 use crate::{ASSET, EDITION, Host, RETIRED, TEMPLATE, error};
 
 /// A series checked for use, with its edition in force.

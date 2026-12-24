@@ -847,32 +847,27 @@ pub fn on_resolve(
         return Ok(json!({}));
     };
     match type_name {
-        // the kernel's retry, or the first half of its discard: the module's task ends
+        // The kernel took the failure off. With the rendering still on, it was "retry": the
+        // module's task ends. Without it, it was "discard" (the kernel takes the processing type
+        // along): an empty document goes if the carrier may delete it; otherwise it stays and
+        // the task says what to do. Whose identity `by` names is not relied on.
         RENDERING_FAILURE if !carries(&view, RENDERING_FAILURE) => {
-            if own_task(&view) {
-                let ops = release_task(&view, id);
-                if !ops.is_empty() {
-                    system
-                        .order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+            let empty =
+                !carries(&view, RENDERING) && !has_content(&view) && !carries(&view, GENERATED);
+            let mut ops = vec![];
+            if empty && system.may(id, "delete").unwrap_or(false) {
+                ops.extend(crate::manage::legacy_run_unlinks(system, &view, id));
+                if own_task(&view) {
+                    ops.extend(release_task(&view, id));
                 }
-            }
-        }
-        // the kernel's discard: the module takes its own rendering off only as the carrier
-        RENDERING if caller.me() != carrier => {
-            if has_content(&view) || carries(&view, GENERATED) || carries(&view, RENDERING) {
-                return Ok(json!({}));
-            }
-            if system.may(id, "delete").unwrap_or(false) {
-                let mut ops = crate::manage::legacy_run_unlinks(system, &view, id);
-                ops.extend(release_task(&view, id));
                 ops.push(json!({ "op": "delete", "id": id }));
+            } else if empty {
+                ops.extend(failure_task(&view, id, EMPTY_DOCUMENT));
+            } else if own_task(&view) {
+                ops.extend(release_task(&view, id));
+            }
+            if !ops.is_empty() {
                 system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
-            } else {
-                let ops = failure_task(&view, id, EMPTY_DOCUMENT);
-                if !ops.is_empty() {
-                    system
-                        .order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
-                }
             }
         }
         // the kernel's retry of a run: it goes on from where it stopped

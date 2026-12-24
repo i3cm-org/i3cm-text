@@ -966,6 +966,8 @@ fn cases() -> Vec<Case> {
         ("T560", t560),
         ("editions", super::editions::lifecycle),
         ("proofs", super::editions::proofs),
+        ("run", super::runs::run_lifecycle),
+        ("run failure", super::runs::run_failure),
     ]
 }
 

@@ -312,6 +312,9 @@ pub fn publish(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     {
         return Ok(json!({ "edition": d, "number": n, "already": true }));
     }
+    if carries(&view, RETIRED) {
+        return Err(series::series_retired(id));
+    }
     let Some(draft_id) = find_draft(system, &view)? else {
         return Err(no_draft(id));
     };

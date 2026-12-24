@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::rooms::{Setup, asset_of, edition, err, ok, series};
+use super::rooms::{asset_of, edition, err, ok, series};
 use super::spec::{AUTHOR, DRONE, GUARD, ask, eid, input, publish_next, store, world};
 use super::world::{ROOT, World};
 use crate::{ASSET, EDITION, Host, RENDERING, RETIRED, TEMPLATE};
@@ -146,7 +146,8 @@ pub(super) fn lifecycle(cat: &Catalog) {
     // the third draft copies edition 2 with its asset
     let d3 = id(&draft(w, &t), "edition");
     let o3 = w.obj(&d3).unwrap();
-    assert_eq!(o3.ends("assets").len(), 1);
+    let v3 = w.handle(GUARD).get(&d3).unwrap();
+    assert_eq!(crate::view::refs(&v3, "assets").len(), 1);
     assert_eq!(
         o3.content["sha256"],
         w.obj(&d2).unwrap().content["sha256"],
@@ -156,7 +157,9 @@ pub(super) fn lifecycle(cat: &Catalog) {
     assert!(o3.parts[EDITION].get("number").is_none());
     ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
     assert!(w.obj(&d3).is_none());
-    // retire and revive
+    // retire and revive; a retired series publishes no draft
+    let d4 = id(&draft(w, &t), "edition");
+    upload(w, &d4);
     ok(w.call(AUTHOR, "retire", json!({ "template": t })));
     let o = w.obj(&t).unwrap();
     assert!(o.carries(RETIRED));
@@ -166,6 +169,8 @@ pub(super) fn lifecycle(cat: &Catalog) {
     assert_eq!(eid(&e), "tpl.series_retired");
     ok(w.call(AUTHOR, "revive", json!({ "template": t })));
     assert!(!w.obj(&t).unwrap().carries(RETIRED));
+    ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
+    assert!(w.obj(&d4).is_none());
     // a person who may not write the series
     let e = err(w.call("N", "draft", json!({ "template": t })));
     assert!(["tpl.not_found", "rights.denied"].contains(&eid(&e)), "{e}");
@@ -302,7 +307,7 @@ fn checks(cat: &Catalog) {
     ));
     // T52A: retiredBy names someone else
     let e = err(w.order_as(
-        AUTHOR,
+        GUARD,
         json!([
             { "op": "attach", "id": s.t, "type": RETIRED, "values": { "retiredSince": "2026-12-07T10:00:00Z" } },
             { "op": "link", "reference": "tpl:Retired.retiredBy", "from": s.t, "to": "N" }
@@ -323,6 +328,7 @@ fn renderings(cat: &Catalog) {
                 RENDERING: { "worker": "templates", "requestedAt": "2026-12-07T10:00:00Z" } } }),
             json!({ "op": "link", "reference": "tpl:Rendering.template", "from": "d", "to": s.t }),
             json!({ "op": "link", "reference": "tpl:Rendering.requestedBy", "from": "d", "to": requester }),
+            json!({ "op": "text", "id": "d", "textType": crate::TEXT_DATA, "content": "{\"number\":\"1\"}" }),
         ];
         if let Some(e) = edition {
             ops.push(
@@ -355,13 +361,17 @@ fn renderings(cat: &Catalog) {
         "tpl.edition_not_current"
     );
     // T534: requestedBy is not the writer
-    let e = err(create("N", Some(&e2), json!({}), "M"));
+    // (written by a guardian, who reads every account; the guard on writes to renderings is
+    // off, it would refuse the guardian first)
+    w.hook_on("guardRenderingWrite", false);
+    let e = err(create(GUARD, Some(&e2), json!({}), "N"));
+    w.hook_on("guardRenderingWrite", true);
     assert_eq!(eid(&e), "tpl.broken_rendering");
     assert_eq!(e["params"]["reason"], "requestedBy");
     // T536: proof, a legacy hash, rejectedWith
     for (extra, reason) in [
         (json!({ "proof": true }), "proof"),
-        (json!({ "templateHash": "sha256:x" }), "templateHash"),
+        (json!({ "templateHash": "sha256:x" }), "legacy"),
         (json!({ "rejectedWith": "x" }), "rejectedWith"),
     ] {
         let e = err(create("N", Some(&e2), extra.clone(), "N"));

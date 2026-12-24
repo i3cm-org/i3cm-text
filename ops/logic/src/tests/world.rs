@@ -1451,6 +1451,10 @@ impl World {
                         reference.to_string()
                     };
                     let part = self.cat.borrow().part_refs.iter().any(|r| r == reference);
+                    // a `@partOf` link writes both ends: a frozen whole takes no new part
+                    if part && st.objects.get(&to).is_some_and(|w| w.frozen) {
+                        return Err(kerr("object.frozen", "the whole is frozen"));
+                    }
                     let o = st.objects.get_mut(&from).unwrap();
                     let list = o.refs.entry(key).or_default();
                     if !list.contains(&to) {
@@ -2379,9 +2383,16 @@ impl World {
     /// itself), with `typeName`, in the identity `who`; they may write.
     fn after_hooks(&self, who: &str, events: &[(String, String, String)]) -> Result<(), String> {
         for (id, on, t) in events {
-            let Some(types) = self.st.borrow().objects.get(id).map(|o| o.types.clone()) else {
+            let Some(mut types) = self.st.borrow().objects.get(id).map(|o| o.types.clone()) else {
                 continue;
             };
+            // the hooks of every type the object carried before the operation: also of the types
+            // detached in it
+            for (other, o_on, o_t) in events {
+                if other == id && o_on == "detach" && !types.contains(o_t) {
+                    types.push(o_t.clone());
+                }
+            }
             let hooks: Vec<_> = {
                 let cat = self.cat.borrow();
                 let off = self.hooks_off.borrow();
