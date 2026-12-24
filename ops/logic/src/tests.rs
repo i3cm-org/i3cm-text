@@ -6,5 +6,6 @@ mod own_rights;
 mod rooms;
 mod runs;
 mod spec;
+mod transactions;
 mod upgrade;
 mod world;

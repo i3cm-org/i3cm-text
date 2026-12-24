@@ -88,15 +88,15 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 
 | Hook | Phase | On | Does |
 |---|---|---|---|
-| `guardMarker` | before | create `tpl:Attempt`, `tpl:Resolve` | refuses always (`tpl.marker_type`) |
+| `guardMarker` | before | create `tpl:Attempt`, `tpl:RunAttempt`, `tpl:Resolve` | refuses always (`tpl.marker_type`) |
 | `guardRendering` | before | create `tpl:Rendering` | refuses attaching to a document the order's identity may not write, or with content or `tpl:Generated` |
-| `guardRenderingWrite` | before | update and text of an object with `tpl:Rendering` or `tpl:RunPending`, links of `tpl:Rendering` | refuses a write to the part `tpl:Rendering` of a document made before the order by an account that holds `write` on it (`tpl.rendering_readonly`), and every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`); writes to other parts pass |
+| `guardRunWrite` | before | create, attach, detach, update, text of an object with `tpl:Run`, links `template`, `edition`, `requestedBy` of `tpl:Run` | refuses, past the carrier, every write to the parts of a run (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`; taking off `tpl:RunPending` is left to `checkRun`) (`tpl.run_by_module_only`); writes to other parts pass |
 | `guardRunDelete` | before | delete `tpl:Run` | only the carrier |
 | `guardRunCancel` | before | create `tpl:RunCancel` | only on a run with work left, by its requester or a steward |
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |
 | `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |
 | `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy` |
-| `checkRun` | transaction | `tpl:Run` | only the carrier writes a run (except `tpl:RunCancel`, the kernel's failure type, the link of a deleted document) |
+| `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; `tpl:RunPending` comes off past the carrier only with the kernel's failure type |
 | `onFailure` | after | attach on `tpl:Rendering`, `tpl:Run` | attaches the task when the kernel attaches a failure type |
 | `onResolve` | after | detach on `tpl:Rendering`, `tpl:Run` | takes the task off; deletes the empty document after the kernel's discard; lets a run go on after the kernel's retry, closes it after its discard |
 

@@ -149,7 +149,7 @@ as the carrier, each step in one order
 ([0036](decisions/0036-batch-runs-created-by-the-carrier.md)).
 
 **Hooks** hold writes made past the operations to the same rules: `before` hooks refuse what must
-never happen (`guardMarker`, `guardRendering`, `guardRenderingWrite`, `guardRunDelete`,
+never happen (`guardMarker`, `guardRendering`, `guardRunWrite`, `guardRunDelete`,
 `guardRunCancel`); `transaction` hooks check the end state of every order (`checkRendering`,
 `checkEdition`, `checkTemplate`, `checkRun`); `after` hooks follow the kernel's failure types
 (`onFailure`, `onResolve`).
@@ -158,9 +158,10 @@ never happen (`guardMarker`, `guardRendering`, `guardRenderingWrite`, `guardRunD
 `dms`, on `tpl:Rendering` from `tpl:issuer`); an author writes series and drafts. The carrier
 `tpl:system` publishes, makes proofs, writes runs and their documents, sets the content, ends
 documents and runs, writes the tasks and brings the stock over. The kernel counts failures and
-attaches and takes off the failure types. The drones write nothing directly: they hold `write` on
-the part they work on only for the kernel's `fail`, and `guardRenderingWrite` refuses every other
-write.
+attaches and takes off the failure types. The drones write nothing: they hold no write right, lock
+their work by filter through a marker type (`tpl:Attempt`, `tpl:RunAttempt`) and report failed
+attempts to the kernel's `fail` under that lock
+([0038](decisions/0038-drones-lock-and-report-without-write.md)).
 
 The module itself never renders ([0013](decisions/0013-module-does-not-render.md)). A document
 has content only after a drone has done its work; an instance without the drone for a worker

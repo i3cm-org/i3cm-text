@@ -64,9 +64,11 @@ the tenant administrator, see [../tenant-admin/README.md](../tenant-admin/README
 ### What a drone may do
 
 A drone never writes objects directly; it reports through `tpl:store`, `tpl:stepRun` and the
-kernel's `fail`. Its account holds `write` on its processing type (`tpl:Rendering`,
-`tpl:RunPending`) only because the kernel's `fail` asks for it; the hook `guardRenderingWrite`
-refuses every other write by such an account (`tpl.rendering_readonly`). Only the module's carrier
+kernel's `fail`. Its account holds no write right: it locks its work by its filter through the
+right to create a marker type (`tpl:Attempt` for a renderer, `tpl:RunAttempt` for the operations
+drone), and the kernel's `fail` accepts its report under that lock, one counted attempt per lock
+and object (a repeat answers `"counted": false`); report only what the drone holds locked. Only
+the module's carrier
 freezes editions; no drone freezes anything. A renderer reads only the part `tpl:Rendering` of a
 document and the edition with its assets; after `store` it reads nothing of the document any more,
 so a repeated `store` without the same key answers `tpl.not_found`. It runs a fresh worker instance

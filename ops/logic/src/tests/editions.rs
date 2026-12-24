@@ -359,12 +359,8 @@ fn renderings(cat: &Catalog) {
         eid(&err(create("N", Some(&d), json!({}), "N"))),
         "tpl.edition_not_current"
     );
-    // requestedBy is not the writer
-    // (written by a guardian, who reads every account; the guard on writes to renderings is
-    // off, it would refuse the guardian first)
-    w.hook_on("guardRenderingWrite", false);
+    // requestedBy is not the writer (written by a guardian, who reads every account)
     let e = err(create(GUARD, Some(&e2), json!({}), "N"));
-    w.hook_on("guardRenderingWrite", true);
     assert_eq!(eid(&e), "tpl.broken_rendering");
     assert_eq!(e["params"]["reason"], "requestedBy");
     // proof, a legacy hash, rejectedWith
@@ -384,12 +380,12 @@ fn renderings(cat: &Catalog) {
         "N",
         json!([{ "op": "update", "id": waiting, "types": { "dms:Document": { "title": "new title" } } }]),
     ));
-    // the drone's write right on renderings is only for the kernel's failures
+    // the drone holds no write on renderings: the kernel refuses it
     let e = err(w.order_as(
         DRONE,
         json!([{ "op": "update", "id": waiting, "types": { RENDERING: { "worker": "templates-office" } } }]),
     ));
-    assert_eq!(eid(&e), "tpl.rendering_readonly");
+    assert_eq!(eid(&e), "rights.denied");
 }
 
 /// Assets and editions of a series: an asset is part of its edition.

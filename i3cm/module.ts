@@ -54,14 +54,15 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["tpl:RunCancel"] } ] },
 
   /**
-   * For the operations drone that creates the documents of batch runs (`stepRun`). `write` on
-   * `tpl:RunPending` is only for reporting failed attempts to the kernel; a hook refuses every
-   * other write. It reads no data of other modules: the tenant gives the drone account the rights
-   * to read the selected objects through other profiles.
+   * For the operations drone that creates the documents of batch runs (`stepRun`). It locks runs
+   * by filter through the right to create `tpl:RunAttempt`, and reports failed attempts to the
+   * kernel under that lock; it writes nothing itself. It reads no data of other modules: the
+   * tenant gives the drone account the rights to read the selected objects through other
+   * profiles.
    */
   { name: "producer", assign: "account", rights: [
     { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:RunPending"], room: "root" },
-    { sign: "+", art: ["write"], types: ["tpl:RunPending"], room: "root" } ] },
+    { sign: "+", art: ["create"], types: ["tpl:RunAttempt"], room: "root" } ] },
 
   /**
    * Runs of 0.4 (and the jobs of 0.2 until they are brought over). Only the module's carrier
@@ -102,13 +103,11 @@ export const profiles: ProfileDef[] = [
 
   /**
    * For the drone that renders. It reads only the part `tpl:Rendering` of a document, wherever the
-   * document lies, and locks it through the right to create `tpl:Attempt`. `write` on
-   * `tpl:Rendering` is only for reporting failed attempts to the kernel; a hook refuses every other
-   * write.
+   * document lies, and locks it through the right to create `tpl:Attempt`; it reports failed
+   * attempts to the kernel under that lock and writes nothing itself.
    */
   { name: "renderer", assign: "account", rights: [
     { sign: "+", art: ["read"], types: ["tpl:Rendering"], room: "root" },
-    { sign: "+", art: ["write"], types: ["tpl:Rendering"], room: "root" },
     { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset"], room: "tpl" },
     { sign: "+", art: ["create"], types: ["tpl:Attempt"], room: "root" } ] },
 
@@ -211,11 +210,11 @@ export const operations: OperationDef[] = [
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "guardMarker", hookOnly: true, impersonates: ["system"] },
   { name: "guardRendering", hookOnly: true, impersonates: ["system"] },
-  { name: "guardRenderingWrite", hookOnly: true, impersonates: ["system"] },
   { name: "checkRendering", hookOnly: true, impersonates: ["system"] },
   { name: "checkEdition", hookOnly: true, impersonates: ["system"] },
   { name: "checkTemplate", hookOnly: true, impersonates: ["system"] },
   { name: "checkRun", hookOnly: true, impersonates: ["system"] },
+  { name: "guardRunWrite", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunDelete", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunCancel", hookOnly: true, impersonates: ["system"] },
   { name: "onFailure", hookOnly: true, impersonates: ["system"] },
@@ -225,23 +224,21 @@ export const operations: OperationDef[] = [
 /**
  * No lifecycle hook: the stock moves through `upgradeStock`. A document waiting for its rendering
  * is not frozen (`@noFreeze` of `tpl:Rendering`).
- * - `guardMarker` refuses to create or attach `tpl:Attempt` or `tpl:Resolve`, which only mark a
- *   right that `may` asks for;
+ * - `guardMarker` refuses to create or attach `tpl:Attempt`, `tpl:RunAttempt` or `tpl:Resolve`,
+ *   which only mark a right that `may` asks for (and that lets a drone lock by filter);
  * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
  *   identity may not write, or that has content or `tpl:Generated`;
- * - `guardRenderingWrite` refuses a write to the part `tpl:Rendering` (its values, texts and
- *   references) of a document that existed before the order, by an account that may write that
- *   part, and every write to `tpl:RunPending`, by anyone but the module's carrier. The kernel calls
- *   it for every write at such an object; writes to other parts (a title, a mark, a task, the
- *   failure the kernel notes) pass. Drone accounts hold `write` only to report failures;
  * - `checkRendering` (end of the transaction) checks every new rendering made past the module's
  *   carrier: series, edition in force, worker, requester, data; and the invariants of every other
  *   change of a document that names an edition;
  * - `checkEdition` and `checkTemplate` (end of the transaction) hold editions and series to their
  *   rules: technique, asset names, only the carrier freezes, `current`, one draft, numbers,
  *   `purpose` per room;
- * - `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of the module's
- *   carrier (whoever asked may only attach `tpl:RunCancel`);
+ * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
+ *   the module's carrier: only it creates a run and writes its parts (`tpl:Run`,
+ *   `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); whoever asked may attach
+ *   `tpl:RunCancel`, a task or a mark at a run is free, and `tpl:RunPending` comes off past the
+ *   carrier only with the kernel's failure type (the failure list discards the run);
  * - `onFailure` writes the task when the kernel attaches a failure type; `onResolve` takes it off
  *   when the failure is resolved, and deletes an empty document the kernel's failure list
  *   discarded; one the carrier may not delete keeps a task that says who deletes it (written
@@ -249,24 +246,25 @@ export const operations: OperationDef[] = [
  */
 export const hooks: HookDef[] = [
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },
+  { type: "tpl:RunAttempt", on: "create", phase: "before", op: "guardMarker" },
   { type: "tpl:Resolve", on: "create", phase: "before", op: "guardMarker" },
   { type: "tpl:Rendering", on: "create", phase: "before", op: "guardRendering" },
-  { type: "tpl:Rendering", on: "update", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "text", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "link", end: "template", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "link", end: "edition", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "link", end: "requestedBy", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "link", end: "run", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "unlink", end: "template", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "unlink", end: "edition", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "unlink", end: "requestedBy", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:Rendering", on: "unlink", end: "run", phase: "before", op: "guardRenderingWrite" },
-  { type: "tpl:RunPending", on: "update", phase: "before", op: "guardRenderingWrite" },
   { type: "tpl:Rendering", phase: "transaction", on: ["create", "attach", "update", "link", "unlink", "text"], op: "checkRendering" },
   { type: "tpl:Edition", phase: "transaction", on: ["create", "update", "attach", "detach", "link", "unlink", "content", "text", "freeze", "part"], op: "checkEdition" },
   { type: "tpl:Template", phase: "transaction", op: "checkTemplate" },
   { type: "tpl:Edition", phase: "transaction", op: "checkTemplate" },
   { type: "tpl:Run", phase: "transaction", op: "checkRun" },
+  { type: "tpl:Run", on: "create", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "attach", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "detach", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "update", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "text", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "link", end: "template", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "link", end: "edition", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "link", end: "requestedBy", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "unlink", end: "template", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "unlink", end: "edition", phase: "before", op: "guardRunWrite" },
+  { type: "tpl:Run", on: "unlink", end: "requestedBy", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "delete", phase: "before", op: "guardRunDelete" },
   { type: "tpl:RunCancel", on: "create", phase: "before", op: "guardRunCancel" },
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },

@@ -22,10 +22,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       cargo-dir: ops
-      # The kernel the module is built against: the tag of 0.13.0-alpha.1, which counts as the
-      # module's minKernel 0.13.0 (the component still uses WIT i3cm:module@0.11.0, which that
-      # kernel runs).
-      kernel-ref: v0.13.0-alpha.1
+      # The kernel the module is built against: a commit of the kernel's branch kern-0.13 with
+      # WIT i3cm:module@0.13.0 (explicit transactions and fail for module code, locks by filter
+      # through a marker type), until 0.13.0-alpha.2 is tagged.
+      kernel-ref: c69631120520989c6792d18ead2fcf31d9ccd67d
       typecat: true
       # tpl requires dms and tasks: typecat checks against their published packages, and the
       # package of tpl names them.

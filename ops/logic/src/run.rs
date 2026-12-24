@@ -37,8 +37,8 @@ use crate::series::{usable, worker_of};
 use crate::view::{attr, attr_i64, carries, has_text, part, refs, version};
 use crate::{
     EDITION, GENERATED, Host, LINK_RENDERING_RUN, LINK_RUN_EDITION, LINK_RUN_REQUESTER,
-    LINK_RUN_TEMPLATE, RENDERING, RENDERING_FAILURE, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
-    RUN_PENDING_FAILURE, RUN_REPORT, TEMPLATE, TEXT_MARK, TEXT_MISSING, TEXT_SELECTED,
+    LINK_RUN_TEMPLATE, RENDERING, RENDERING_FAILURE, RUN, RUN_ATTEMPT, RUN_CANCEL, RUN_MISSING,
+    RUN_PENDING, RUN_PENDING_FAILURE, RUN_REPORT, TEMPLATE, TEXT_MARK, TEXT_MISSING, TEXT_SELECTED,
     TEXT_SELECTION, bad_param, created, error, error_id, id_list, opt_str, required,
 };
 
@@ -674,7 +674,7 @@ pub fn step_run(
         return Err(no_run(id));
     }
     if !caller
-        .may(id, &format!("write@{RUN_PENDING}"))
+        .may(id, &format!("create@{RUN_ATTEMPT}"))
         .unwrap_or(false)
     {
         // a run whose work is done answers so to the drone that may read it
@@ -866,7 +866,7 @@ pub fn step_run(
 pub fn fail_run(caller: &dyn Host, _system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the run")?;
     if !caller
-        .may(id, &format!("write@{RUN_PENDING}"))
+        .may(id, &format!("create@{RUN_ATTEMPT}"))
         .unwrap_or(false)
     {
         return Err(no_run(id));

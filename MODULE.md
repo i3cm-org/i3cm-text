@@ -214,21 +214,27 @@ and attaches; the module never writes them. They carry the kernel's `message` (i
 
 ### `tpl:Attempt` and `tpl:Resolve`
 
-Two part types that are never attached. They exist so that the module can ask the kernel for a
-right on a document with `may(id, "create@…")`:
+Part types that are never attached (with `tpl:RunAttempt`, below). They exist so that the module
+can ask the kernel for a right on a document or a run with `may(id, "create@…")`:
 
 - `tpl:Attempt` marks that a drone may work on a rendering. Whoever may create it (`tpl:renderer`)
-  may lock a document with `tpl:Rendering`; `renderInput` and `store` accept only such callers.
+  may lock a document with `tpl:Rendering` by filter; `renderInput` and `store` accept only such
+  callers.
+- `tpl:RunAttempt` marks that a drone may work on a run. Whoever may create it (`tpl:producer`)
+  may lock a run with `tpl:RunPending` by filter; `stepRun` and `failRun` accept only such callers.
+  A drone of one kind thus locks no work of the other.
 - `tpl:Resolve` marks who may end a failed rendering or run (`retry`, `discard`, `retryRun`,
   `cancelRun`): the role `tpl:steward` in its rooms.
 
-The hook `guardMarker` refuses to create or attach either (`tpl.marker_type`). A right to create
-them also lets its holder lock a document (see [Known limitations](#known-limitations)).
+The hook `guardMarker` refuses to create or attach any of them (`tpl.marker_type`). The kernel's
+`fail` accepts a drone's report under such a lock without a write right (see
+[Known limitations](#known-limitations)).
 
 ### `tpl:Run` and its parts
 
 A batch run: one document per selected object. `startRun` creates it through the carrier in the
-target room. Only the carrier writes a run.
+target room. Only the carrier writes a run and its parts (`tpl:Run`, `tpl:RunPending`,
+`tpl:RunMissing`, `tpl:RunReport`); a task or a mark at a run can be worked on like at any object.
 
 | Attribute or text | Meaning |
 |---|---|
@@ -364,12 +370,12 @@ the runs of every account there.
 | `tpl:issuer` | People and accounts who ask for documents (`assign: "person"`) | Create `tpl:Rendering`. No room: assigned at the rooms where documents are made. It reads neither `tpl:Rendering` nor `tpl:Generated` |
 | `tpl:generatedReader` | The drone of a module that looks for its finished documents (`assign: "account"`) | Read `tpl:Generated`. No room: assigned at the rooms where that module's documents lie |
 | `tpl:runner` | People who start batch runs (`assign: "person"`) | Create `tpl:Run` (only the right `startRun` asks for; the carrier creates the run), read `tpl:Run`, `tpl:RunPending`, `tpl:RunReport`, `tpl:RunMissing`, create `tpl:RunCancel`. No room: assigned at the target rooms |
-| `tpl:producer` | The operations drone that creates the documents of runs (`assign: "account"`) | Read `tpl:Run` and `tpl:RunPending` in `root`; write `tpl:RunPending` in `root`, only to report failed steps to the kernel (the hook `guardRenderingWrite` refuses every other write). The tenant gives the drone account read rights on the selected objects separately |
+| `tpl:producer` | The operations drone that creates the documents of runs (`assign: "account"`) | Read `tpl:Run` and `tpl:RunPending` in `root`; create `tpl:RunAttempt` in `root` (the right to lock runs by filter and to call `stepRun` and `failRun`). No write right: it reports failed steps to the kernel under its lock. The tenant gives the drone account read rights on the selected objects separately |
 | `tpl:requester` | Runs of 0.4 (`assign: "data"`) | Read `tpl:Run` and `tpl:Job`. Assigned only by the carrier of earlier versions, at the holder's request room |
 | `tpl:author` | People who write templates | Everything in `tpl:user`. Read, write, create and delete `tpl:Template`, `tpl:Edition`, `tpl:Asset` and `tpl:Retired` in the room `tpl` and below. **No `freeze`:** only the carrier publishes |
 | `tpl:admin` | People who keep the configuration, bring the stock over and resolve failures | Read, write, create and delete `tpl:Config` and `base:ModuleConfig` in `tpl`; read `tpl:Settings`, `tpl:UpgradeFailure` and `tasks:Task` there; **read and delete `tpl:RenderingFailure` and `tpl:RunPendingFailure` in `root`**: the kernel's failure list |
 | `tpl:steward` | People responsible for making documents in their rooms | Read series, editions, assets and `tpl:Retired` in `tpl` and below. Without room (assigned at the target rooms): read `tpl:Rendering`, `tpl:RenderingFailure`, `tasks:Task`, `tpl:Run`, `tpl:RunPending`, `tpl:RunPendingFailure`, `tpl:RunMissing`, `tpl:RunReport`; create `tpl:Resolve` and `tpl:RunCancel` |
-| `tpl:renderer` | The drone that renders (`assign: "account"`) | Read and write `tpl:Rendering` in `root` (write only to report failed attempts to the kernel; the hook `guardRenderingWrite` refuses every other write); read `tpl:Template`, `tpl:Edition`, `tpl:Asset` in `tpl` and below; create `tpl:Attempt` in `root` |
+| `tpl:renderer` | The drone that renders (`assign: "account"`) | Read `tpl:Rendering` in `root`; read `tpl:Template`, `tpl:Edition`, `tpl:Asset` in `tpl` and below; create `tpl:Attempt` in `root` (the right to lock documents by filter). No write right: it reports failed attempts to the kernel under its lock |
 | `tpl:keeper` | Only the carrier `tpl:system` (`assign: "account"`) | See below |
 
 The rows of `tpl:keeper`:
@@ -469,9 +475,9 @@ in a tenant, and the stock moves by the operation [`upgradeStock`](#upgradestock
 
 | Hook | On | Refuses |
 |---|---|---|
-| `guardMarker` | create or attach `tpl:Attempt`, `tpl:Resolve` | always (`tpl.marker_type`) |
+| `guardMarker` | create or attach `tpl:Attempt`, `tpl:RunAttempt`, `tpl:Resolve` | always (`tpl.marker_type`) |
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
-| `guardRenderingWrite` | update and text of an object with `tpl:Rendering` or `tpl:RunPending` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy`, `run` of `tpl:Rendering` | a write to the part `tpl:Rendering` (values, texts, references) of a document made before the order, by an account that holds `write` on `tpl:Rendering` (`tpl.rendering_readonly`); every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`). Writes to other parts pass |
+| `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
@@ -502,9 +508,10 @@ past the module's operations to the same rules:
   `number`); `purpose` unique among the series in use in the room (`tpl.purpose_taken`; a template
   of 0.4 not yet brought over does not count); `retiredBy` names an account that wrote the order
   (`reason` `retiredBy`).
-- **`checkRun`** lets only the carrier write a run, except attaching `tpl:RunCancel`, the kernel's
-  failure type, and ending the link of a document of the run that is deleted
-  (`tpl.run_by_module_only`).
+- **`checkRun`** lets only the carrier create a run, and takes `tpl:RunPending` off past the carrier
+  only together with the kernel's failure type, as the failure list does when it discards a run
+  (`tpl.run_by_module_only`). Every other write to the parts of a run past the carrier
+  `guardRunWrite` refuses before it is made.
 
 **`after` hooks**, as the carrier:
 
@@ -1389,11 +1396,10 @@ One configuration per worker:
 of `renderInput` with an id `tpl.…` carries `params.final: false`, among them `tpl.not_converted`
 (the series is not brought over yet).
 
-`tpl:renderer` holds `write` on `tpl:Rendering` because the kernel's `fail` asks for it. The hook
-`guardRenderingWrite` refuses every write by such an account to the part `tpl:Rendering` of a
-document that existed before the order — its values, its texts and its references —
-(`tpl.rendering_readonly`), so the drone cannot change a rendering. The kernel calls the hook for
-every write at the document; writes to other parts pass.
+`tpl:renderer` holds no write right. The drone locks documents by its filter through the right to
+create `tpl:Attempt`, and the kernel's `fail` accepts its report under that lock: one counted
+attempt per lock and document; a repeat under the same lock answers `"counted": false`. Report
+only for documents the drone holds locked.
 
 How a renderer reacts to an answer of `renderInput` or `store`:
 
@@ -1554,9 +1560,10 @@ edition as in `renderInput`. Errors of the kernel pass, for example `ticket.inva
 - An error of a data operation in phase `check` or `create` fails the whole step (the kernel
   aborts the order) and passes unchanged; the drone repeats it.
 - `failRun` writes nothing, counts nothing and reads `kind` not; it answers `tpl.not_found` to an
-  account that may not write `tpl:RunPending` on the run.
-- `tpl:producer` holds `write` on `tpl:RunPending` for the kernel's `fail`; the hook
-  `guardRenderingWrite` refuses every other write by the drone.
+  account that may not create `tpl:RunAttempt` on the run, as `stepRun` does.
+- `tpl:producer` holds no write right: it locks runs by the filter `runPending` through the right
+  to create `tpl:RunAttempt`, and reports failed steps to the kernel under that lock (one counted
+  attempt per lock).
 
 ## Errors
 
@@ -1589,7 +1596,6 @@ unchanged by every operation and are not in this table.
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
-| `tpl.rendering_readonly` | 409 | The hook `guardRenderingWrite`: an account that may write `tpl:Rendering` wrote that part of an existing document |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
 | `tpl.rejected` | 409 | `renderInput`, `store`: the document was rejected at the request; final |
@@ -1600,7 +1606,7 @@ unchanged by every operation and are not in this table.
 | `tpl.document_frozen` | 409 | The document is frozen |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type neither the carrier nor the caller may delete |
 | `tpl.template_changed` | 409 | A document of 0.4 whose template changed after it was requested |
-| `tpl.run_by_module_only` | 409 | The hooks `checkRun`, `guardRunDelete`, `guardRenderingWrite`: a run (or its `tpl:RunPending`) written or deleted past the carrier |
+| `tpl.run_by_module_only` | 409 | The hooks `guardRunWrite`, `checkRun`, `guardRunDelete`: a run or one of its parts written or deleted past the carrier |
 | `tpl.bad_run` | 409 | A run of 0.4, `startRun` with `limit`, a run without work left to retry or cancel; final in `stepRun` |
 | `tpl.not_readable` | 409 | `startRun`: an object of the list cannot be read or is of the wrong type; `stepRun`: the drone cannot read objects of the run (final) |
 | `tpl.mark_denied` | 409 | The carrier may not attach the run's mark in the target room |
@@ -1717,10 +1723,6 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 - **The maintenance operations do not try again by themselves** after `lock.held` or `order.retry`
   (two calls at the same moment): the caller repeats the call; `draft` and `publish` answer a
   repeated call without writing twice.
-- **An account that may write `tpl:Rendering` (a drone, a tenant administrator) cannot attach
-  `tpl:Rendering` by hand to a document that already exists**, and has no other way to make an
-  existing document: `tpl:request` always creates a new document. Accounts without that right may
-  still attach the part by hand.
 - **A rejected document of the stock, once reported, cannot be retried with another edition.**
   `tpl:retry` refuses it while the kernel's failure hangs on it; the kernel's retry puts it back
   with the same `rejectedWith`, and the next drone reports it again. Retry such documents with
@@ -1741,9 +1743,6 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   the room the series had when they were made.
 - **Placeholders are not checked before publication.** `check` says so (`tpl.placeholders_unchecked`);
   make a proof.
-- **The drone accounts hold `write` on the part they work on** (`tpl:Rendering`, `tpl:RunPending`),
-  because the kernel's `fail` asks for it; the hook `guardRenderingWrite` refuses their writes to
-  these parts.
 - **`tpl.missing_data` has no source yet.** Editions declare no required fields, so phase `check`
   notes only objects that cannot be read (`not_readable`) or whose data cannot be read
   (`data_failed`).
@@ -1763,8 +1762,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   them.
 - **Moving a failed document:** a task on it does not move with the document by itself, and in a
   room without a steward it drops out of every steward's view.
-- **The marker types also let their holder lock a document.** The kernel offers no right to lock
-  without a type to create.
+- **The marker types are the right to lock.** Whoever may create `tpl:Attempt` may lock documents
+  with `tpl:Rendering`, whoever may create `tpl:RunAttempt` runs; the kernel offers no right to
+  lock without a type to create.
 - **Documents that wait or have failed show in the lists of `dms`** with a title and without a
   file.
 - A caller who reads no room objects gets `tpl.target_ambiguous` for an object in several rooms

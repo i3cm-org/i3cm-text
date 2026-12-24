@@ -323,6 +323,16 @@ export class Attempt {
 }
 
 /**
+ * Marks that a drone may work on a run. A drone may create it (and so lock runs with
+ * `tpl:RunPending`); `stepRun` and `failRun` accept only callers that may create it. It is never
+ * attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Run)
+export class RunAttempt {
+  note?: string;
+}
+
+/**
  * Marks who may end a failed rendering (`retry`, `discard`) or a failed run (`retryRun`,
  * `cancelRun`): whoever may create it, the role `tpl:steward`. It is never attached: its only purpose is the right.
  */

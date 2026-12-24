@@ -1062,7 +1062,7 @@ fn the_report_names_the_rooms_where_documents_wait() {
     let other = w.add_room("other", super::world::ROOT);
     super::spec::ask(&s, "N", &s.doc);
     let failed = super::spec::ask(&s, "N", &s.doc);
-    ok(w.fail(
+    ok(w.fail_locked(
         super::spec::DRONE,
         &failed,
         RENDERING,
@@ -1468,7 +1468,7 @@ fn a_document_failed_in_0_4_fails_for_good_with_its_old_error() {
     assert_eq!(e["error_id"], "tpl.rejected");
     assert_eq!(e["params"]["final"], true);
     let message = format!("tpl.rejected: {}", e["description"].as_str().unwrap());
-    ok(w.fail(super::spec::DRONE, &failed, RENDERING, &message, true));
+    ok(w.fail_locked(super::spec::DRONE, &failed, RENDERING, &message, true));
     let view = w.handle("tpl:system").get(&failed).unwrap();
     let f = crate::parts::failure(&view, RENDERING_FAILURE).expect("the kernel's failure");
     assert_eq!(f.error_id, "template.compile_failed", "{message}");

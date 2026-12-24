@@ -1,5 +1,31 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-alpha.2 (in progress)
+
+For a kernel with WIT `i3cm:module@0.13.0` (explicit transactions and `fail` for module code,
+locks by filter through a marker type).
+
+**Breaking:**
+
+- **The drone accounts hold no write right.** `tpl:renderer` loses `write` on `tpl:Rendering`,
+  `tpl:producer` loses `write` on `tpl:RunPending` and gains `create` on the new marker type
+  `tpl:RunAttempt`. A drone reports failed attempts to the kernel under its own lock by filter, one
+  counted attempt per lock and object (a repeat answers `"counted": false`).
+- **`stepRun` and `failRun` ask for `create` on `tpl:RunAttempt`** instead of `write` on
+  `tpl:RunPending`.
+
+Changes:
+
+- **The hook `guardRenderingWrite` and the error `tpl.rendering_readonly` are gone.** An account the
+  tenant gives `write` on `tpl:Rendering` may attach the part by hand to a document that exists;
+  `checkRendering` checks it in full.
+- **New hook `guardRunWrite`** at `tpl:Run`: past the carrier, no write to the parts of a run.
+  Other parts of a run are free, so people can work on the task at a run. `checkRun` checks only
+  that a run is created by the carrier and that `tpl:RunPending` comes off past it only with the
+  kernel's failure type.
+- **New marker type `tpl:RunAttempt`**, never attached (`guardMarker`).
+- The operations component uses WIT `i3cm:module@0.13.0`.
+
 ## 0.5.0-alpha.1 (unreleased)
 
 A template is a series with numbered, frozen editions; failed attempts are counted by the kernel;

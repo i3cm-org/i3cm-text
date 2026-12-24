@@ -2,16 +2,15 @@
 //!
 //! `before` hooks, in the identity of the order:
 //!
-//! * `guardMarker`, on creating or attaching `tpl:Attempt` or `tpl:Resolve`: the two types exist
-//!   so that `may(id, "create@…")` can ask for a right on a document; attached, they would answer
+//! * `guardMarker`, on creating or attaching `tpl:Attempt`, `tpl:RunAttempt` or `tpl:Resolve`:
+//!   the types exist so that `may(id, "create@…")` can ask for a right on a document or a run
+//!   (and the kernel lets whoever may create them lock by filter); attached, they would answer
 //!   `false` for everyone.
 //! * `guardRendering`, on attaching `tpl:Rendering` to an existing object: whoever attaches it
 //!   must read and write the document, and the document has no content and no `tpl:Generated`.
-//! * `guardRenderingWrite`, on `update`, `text` and the links of `tpl:Rendering`, and on `update`
-//!   of `tpl:RunPending`: only the module's carrier changes them once written. An account that
-//!   holds `write` on `tpl:Rendering` (the drones, for the kernel's failure count) is refused
-//!   (`tpl.rendering_readonly`); an account without it cannot change an existing rendering anyway,
-//!   so whoever creates a document writes its rendering in the same order.
+//! * `guardRunWrite`, on every write at a run: only the module's carrier writes its parts
+//!   (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); a task or a mark at the run
+//!   is free (`tpl.run_by_module_only`).
 //! * `guardRunDelete`, on deleting a run: only the carrier (`tpl.run_by_module_only`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
@@ -27,8 +26,9 @@
 //!   frozen.
 //! * `checkTemplate`: `current` names a published edition of the series, at most one draft,
 //!   numbers unique, `purpose` unique among the series in use in the room, `retiredBy` a writer.
-//! * `checkRun`: runs are written by the carrier only, except attaching `tpl:RunCancel`, the
-//!   kernel's failure type and the end of a link when a document of the run is deleted.
+//! * `checkRun`: a run is created by the carrier only, and `tpl:RunPending` comes off past the
+//!   carrier only with the kernel's failure type (the failure list discards the run); what else
+//!   only the carrier writes, `guardRunWrite` refuses before the write.
 //!
 //! `after` hooks:
 //!
@@ -50,8 +50,8 @@ use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, room
 use crate::{
     DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING, RENDERING_FAILURE, RESOLVE,
     RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
-    RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MISSING, TEXT_REJECTED, error,
-    required,
+    RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MARK, TEXT_MISSING,
+    TEXT_REJECTED, TEXT_SELECTED, TEXT_SELECTION, error, required,
 };
 
 /// The values of `rejectedWith` that `request` itself writes.
@@ -121,109 +121,54 @@ fn run_by_module_only(id: &str) -> String {
     )
 }
 
-/// The texts of `tpl:Rendering`.
-const RENDERING_TEXTS: [&str; 3] = [TEXT_DATA, TEXT_REJECTED, crate::legacy::TEXT_ERROR];
+/// The parts of a run that only the module's carrier writes.
+const RUN_PARTS: [&str; 4] = [RUN, RUN_PENDING, RUN_MISSING, RUN_REPORT];
+/// The texts of those parts.
+const RUN_TEXTS: [&str; 4] = [TEXT_SELECTED, TEXT_SELECTION, TEXT_MARK, TEXT_MISSING];
 
-/// The object id an address in an operation names, in the canonical form (lower case, with
-/// hyphens), when the kernel would read it as a UUID: the forms its UUID parser takes are 32 hex
-/// digits, 36 with hyphens, the latter in braces, or after `urn:uuid:` (in any case). Anything
-/// else is the local name of an object the order created. The kernel looks up local names first;
-/// a local name that has the form of a UUID counts as an object id here, which is the safe side.
-pub(crate) fn parse_uuid(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let hyphenated = |h: &[u8]| {
-        h.len() == 36
-            && h.iter().enumerate().all(|(i, c)| match i {
-                8 | 13 | 18 | 23 => *c == b'-',
-                _ => c.is_ascii_hexdigit(),
-            })
-    };
-    let hex: Vec<u8> = match b.len() {
-        32 if b.iter().all(u8::is_ascii_hexdigit) => b.to_vec(),
-        36 if hyphenated(b) => b.iter().copied().filter(|c| *c != b'-').collect(),
-        38 if b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]) => {
-            b[1..37].iter().copied().filter(|c| *c != b'-').collect()
-        }
-        45 if b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]) => {
-            b[9..].iter().copied().filter(|c| *c != b'-').collect()
-        }
-        _ => return None,
-    };
-    let h = String::from_utf8(hex).ok()?.to_ascii_lowercase();
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    ))
-}
-
-/// Whether an address in an operation is an object id, not the local name of an object the order
-/// created.
-fn is_uuid(s: &str) -> bool {
-    parse_uuid(s).is_some()
-}
-
-pub fn guard_rendering_write(
+/// `before` hook at `tpl:Run` on `create`, `attach`, `detach`, `update`, `text` and the links
+/// `template`, `edition`, `requestedBy`: only the module's carrier writes the parts of a run. The
+/// kernel calls it for every write at a run, whichever part it touches; writes to other parts (a
+/// task, a mark, the failure the kernel notes, `tpl:RunCancel`, which `guardRunCancel` decides)
+/// pass.
+pub fn guard_run_write(
     caller: &dyn Host,
     system: &dyn Host,
     params: &Value,
 ) -> Result<Value, String> {
-    let id = required(
-        params,
-        "id",
-        "the hook is called by the kernel with the object's id",
-    )?;
     if caller.me() == system.me() {
         return Ok(json!({}));
     }
-    let hook_type = params
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or(RENDERING);
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
     let op = params.get("op").unwrap_or(&Value::Null);
-    // The kernel runs the hooks on `update` and `text` for every type the object carries: only a
-    // write to the guarded part itself counts (not the failure the kernel notes, not a title, a
-    // mark or a task at the document).
+    let names_part = |t: &str| RUN_PARTS.contains(&t);
     let touches = match params.get("on").and_then(Value::as_str) {
+        // a run is created only by `startRun`; attaching `tpl:Run` runs this hook as well
+        Some("create") => true,
+        Some("attach") => params
+            .get("typeName")
+            .and_then(Value::as_str)
+            .is_some_and(names_part),
+        // taking `tpl:RunPending` off is how the kernel's failure list discards a failed run,
+        // after it took its failure type off: `checkRun` decides it at the end
+        Some("detach") => params
+            .get("typeName")
+            .and_then(Value::as_str)
+            .is_some_and(|t| names_part(t) && t != RUN_PENDING),
         Some("update") => op
             .get("types")
             .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(hook_type)),
+            .is_some_and(|m| m.keys().any(|t| names_part(t))),
         Some("text") => params
             .get("textType")
             .and_then(Value::as_str)
-            .is_some_and(|t| hook_type == RENDERING && RENDERING_TEXTS.contains(&t)),
-        _ => true,
+            .is_some_and(|t| RUN_TEXTS.contains(&t)),
+        // the hook is declared only on the ends of the run itself
+        Some("link") | Some("unlink") => true,
+        _ => false,
     };
-    if !touches {
-        return Ok(json!({}));
-    }
-    // An object the order created addresses it by its local name: whoever asks for a document
-    // writes its rendering in that order.
-    let addressed = ["id", "from"]
-        .iter()
-        .filter_map(|k| op.get(*k).and_then(Value::as_str))
-        .next();
-    if addressed.is_some_and(|a| !is_uuid(a)) {
-        return Ok(json!({}));
-    }
-    if hook_type == RUN_PENDING {
+    if touches {
         return Err(run_by_module_only(id));
-    }
-    // Only an account that may write the part type can change a rendering written before; whoever
-    // creates a document writes its rendering in that order without this right.
-    if caller
-        .may(id, &format!("write@{RENDERING}"))
-        .unwrap_or(false)
-    {
-        return Err(error(
-            "tpl.rendering_readonly",
-            "the rendering of a document is written only by the module",
-            json!({ "document": id, "hint": "retry a failed document with tpl:retry, or end it with tpl:discard" }),
-        ));
     }
     Ok(json!({}))
 }
@@ -783,36 +728,18 @@ fn check_series(system: &dyn Host, id: &str, series: &Value) -> Result<(), Strin
 
 pub fn check_run(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let carrier = system.me();
-    const KERNEL_TYPES: [&str; 3] = [RUN_PENDING_FAILURE, TASK, crate::DEADLINE];
     for c in changes(params) {
         if c.deleted || c.carrier_only(&carrier) {
             continue;
         }
+        // a run is created only by `startRun`, as the carrier; every other write to the parts of
+        // a run past the carrier `guardRunWrite` refused before it was made
         if c.kinds.contains("create") {
             return Err(run_by_module_only(c.id));
         }
-        let only = |k: &[&str]| c.kinds.iter().all(|x| k.contains(x));
-        let cancel = c.kinds.len() == 1
-            && c.kinds.contains("attach")
-            && c.attached == [RUN_CANCEL]
-            && c.detached.is_empty();
-        // the kernel attaches or takes off its failure type; the module's `after` hooks write the
-        // task and the state of the run in the same transaction as the carrier. Who the kernel
-        // names in `by` is not relied on.
-        let failure = c
-            .attached
-            .iter()
-            .chain(c.detached.iter())
-            .any(|t| *t == RUN_PENDING_FAILURE);
-        let kernel = failure
-            && (c.by.iter().any(|b| *b == carrier)
-                || (only(&["attach", "detach"])
-                    && c.attached
-                        .iter()
-                        .chain(c.detached.iter())
-                        .all(|t| KERNEL_TYPES.contains(t))));
-        let unlink = c.kinds.len() == 1 && c.kinds.contains("unlink");
-        if !(cancel || kernel || unlink) {
+        // `tpl:RunPending` comes off past the carrier only together with the kernel's failure
+        // type: the failure list discards a failed run
+        if c.detached.contains(&RUN_PENDING) && !c.detached.contains(&RUN_PENDING_FAILURE) {
             return Err(run_by_module_only(c.id));
         }
     }
@@ -1012,37 +939,4 @@ pub fn on_resolve(
         _ => {}
     }
     Ok(json!({}))
-}
-
-#[cfg(test)]
-mod uuid_forms {
-    use super::parse_uuid;
-
-    #[test]
-    fn every_form_the_kernel_reads() {
-        let c = "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
-        for s in [
-            c.to_string(),
-            c.to_uppercase(),
-            c.replace('-', ""),
-            c.replace('-', "").to_uppercase(),
-            format!("{{{c}}}"),
-            format!("urn:uuid:{c}"),
-            format!("URN:UUID:{}", c.to_uppercase()),
-        ] {
-            assert_eq!(parse_uuid(&s).as_deref(), Some(c), "{s}");
-        }
-        for s in [
-            "d",
-            "doc1",
-            "0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5",
-            "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5g",
-            "{0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b}",
-            "urn:uuid:0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b",
-            "urn:uid:0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
-            "0b6e4f1a-2c3d4e5f-8a9b-0c1d-2e3f4a5b",
-        ] {
-            assert_eq!(parse_uuid(s), None, "{s}");
-        }
-    }
 }

@@ -323,8 +323,7 @@ fn a_limit_gives_a_rejected_document_in_one_order_of_the_caller() {
 /// account `who` past the module, created (`attach: None`) or attached to an existing document.
 fn own_order(s: &Setup, who: &str, attach: Option<&str>, f: impl Fn(&mut Value)) -> Value {
     let w = &s.w;
-    // the values of a document asked for by N (an account with write on renderings may not
-    // write one, not even through tpl:request)
+    // the values of a document asked for by N
     let model = ask(s, "N", &s.doc);
     let mut values = rendering(w, &model);
     f(&mut values);
@@ -394,11 +393,8 @@ fn a_document_made_past_the_module_is_held_to_the_same_rules() {
         (eid(&e), e["params"]["reason"].clone()),
         ("tpl.broken_rendering", json!("requestedBy"))
     );
-    // another account than the order's (a guardian, who reads every account, names N); the
-    // guard on writes to renderings would refuse the guardian first, so it is off here
-    w.hook_on("guardRenderingWrite", false);
+    // another account than the order's (a guardian, who reads every account, names N)
     let e = err(w.order_as(GUARD, own_order(&s, "N", None, |_| {})));
-    w.hook_on("guardRenderingWrite", true);
     assert_eq!(
         (eid(&e), e["params"]["reason"].clone()),
         ("tpl.broken_rendering", json!("requestedBy"))
@@ -509,11 +505,19 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
             &[&s.docs],
         )
     };
-    // an account with write on tpl:Rendering is refused: that right is only for reporting
-    // failed attempts to the kernel
+    // an account the tenant gave write on tpl:Rendering attaches it by hand to a document that
+    // exists; checkRendering checks it in full
     let d = empty("e1");
-    let e = err(w.order_as("RK", own_order(&s, "RK", Some(&d), |_| {})));
-    assert_eq!(eid(&e), "tpl.rendering_readonly");
+    ok(w.order_as("RK", own_order(&s, "RK", Some(&d), |_| {})));
+    assert!(carries(w, &d, RENDERING));
+    let d = empty("e1b");
+    let e = err(w.order_as(
+        "RK",
+        own_order(&s, "RK", Some(&d), |v| {
+            v["worker"] = json!("templates-latex")
+        }),
+    ));
+    assert_eq!(eid(&e), "tpl.broken_rendering");
     assert!(!carries(w, &d, RENDERING));
     let d = empty("e2");
     let e = err(w.order_as("N", own_order(&s, "N", Some(&d), |_| {})));

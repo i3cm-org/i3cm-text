@@ -202,3 +202,16 @@ test("only the keeper deletes tpl:Rendering or freezes tpl:Edition; runner and p
   assert.equal(by("producer").assign, "account");
   assert.deepEqual(by("user").rows, ['{ sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"] }']);
 });
+
+test("the drone profiles hold no write right and lock through their marker type", () => {
+  const code = stripComments(moduleTs);
+  const all = profiles();
+  const by = (n) => all.find((p) => p.name === n);
+  for (const name of ["renderer", "producer"]) {
+    for (const r of by(name).rows) assert.doesNotMatch(r, /"write"/, `${name}: ${r}`);
+  }
+  assert.ok(by("renderer").rows.some((r) => /"create"/.test(r) && /"tpl:Attempt"/.test(r)));
+  assert.ok(by("producer").rows.some((r) => /"create"/.test(r) && /"tpl:RunAttempt"/.test(r)));
+  assert.doesNotMatch(code, /guardRenderingWrite/);
+  assert.match(code, /\{ type: "tpl:RunAttempt", on: "create", phase: "before", op: "guardMarker" \}/);
+});

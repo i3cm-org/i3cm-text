@@ -81,7 +81,8 @@ cd ops && TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 The tests of `tpl-logic` run without a kernel (`ops/logic/src/tests/`). A fake `Host` serves
 prepared objects and records the orders. `World` is a stateful model of the kernel's rooms,
 placements, assignments, rights by part, frozen objects, part types and their texts and links,
-locks, orders checked on their end state, hooks and transactions without savepoints; it reads the
+locks, orders checked on their end state, hooks and transactions without savepoints, explicit
+transactions of module code with their pending state and locks, locks by filter; it reads the
 module's catalog, as the kernel's `typecat` writes it, from the file `TPL_CATALOG` names and
 fails every test that builds it when the variable or the file is missing. Profiles of other
 modules come from `fixtures/foreign-profiles.json`. That fixture also carries, in the catalog's
@@ -117,11 +118,12 @@ Test groups (files in `ops/logic/src/tests/`):
 | `spec.rs` | documents end to end against `World`: request with the edition in force, drone, the kernel's failure count and the task, the failure list, `state`, `retry`, `discard`, `runState`, freezing, every row of `tpl:keeper` |
 | `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
 | `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
-| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering`, `guardRenderingWrite` and `checkRendering`, `discard` with the carrier or the caller |
+| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, a rendering attached by hand by an account the tenant gave `write` on it, `discard` with the carrier or the caller |
 | `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
 | `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
 | `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
-| `catalog.rs`, `world.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel |
+| `transactions.rs` | the test host's explicit transactions of module code (pending state, errors that leave the open order alone, locks, dry runs, the count of objects, hooks at the end) and `fail` from module code |
+| `catalog.rs`, `world.rs`, `world_tx.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel (`world_tx.rs`: transactions and locks by filter) |
 
 The Node test `test/module.test.mjs` also checks the declaration of the profiles, the hooks and the
 pages.
