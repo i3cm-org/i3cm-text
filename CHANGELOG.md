@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.4.0-alpha.1 (unreleased)
+## 0.4.0-alpha.1 (2026-12-24)
 
 Documents are created with the caller's own rights. Same kernel (0.12.7 or later, module interface
 `i3cm:module@0.11.0`) and modules (`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11) as 0.3.0-alpha.2.
