@@ -1,6 +1,6 @@
 # 0027 — A run holds its documents
 
-- Status: accepted (`tpl` 0.3.0-alpha.1)
+- Status: accepted (`tpl` 0.3.0-alpha.1); superseded by [0036](0036-batch-runs-created-by-the-carrier.md) for runs of 0.5.0-alpha.1 and later
 - Date: 2026-12-20
 
 ## Context
@@ -40,3 +40,11 @@ if the end that holds the link lies at the other object.
   `startRun` of the same run at that moment answers `version.changed` and is repeated.
 - The aspect `runs` shows the documents as a tab and no numbers.
 - The end `jobs` of a run stays until 0.4, for the stock of 0.2.
+
+## Since 0.5
+
+Runs of this version are written by the carrier and worked off by the operations drone
+([0036](0036-batch-runs-created-by-the-carrier.md)). Their documents point to the run
+(`tpl:Rendering.run`, then `tpl:Generated.run`, written while the document is not frozen); the run
+counts `created`. `runState` counts over both ends and over `renderedDocuments`, which runs of 0.4
+keep.

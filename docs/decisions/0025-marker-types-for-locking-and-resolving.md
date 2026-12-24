@@ -1,6 +1,6 @@
 # 0025 — Marker types for locking and resolving
 
-- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1; open to revision when the kernel offers a right of its own for locking)
+- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1; point 2 widened in 0.5.0-alpha.1, see the note at the end; open to revision when the kernel offers a right of its own for locking)
 - Date: 2026-12-20
 
 ## Context
@@ -56,3 +56,11 @@ In 0.2 the type `tpl:Attempt` served the drone this way, on jobs.
 - The right to create a marker type also lets its holder lock the document: a steward can hold
   up drones in its rooms, a drone can hold up `retry` and `discard`, until the lock runs out.
 - The types show in the catalog although no object carries them.
+
+## Since 0.5
+
+`tpl:Resolve` requires `tpl:Rendering` or `tpl:Run`: the right to create it at a run lets a
+steward retry or cancel that run (`retryRun`, `cancelRun`, the hook `guardRunCancel`). A failure the
+kernel holds is resolved in its failure list, which needs `delete` on the failure type, not
+`tpl:Resolve` ([0035](0035-failures-counted-by-the-kernel.md)). `tpl:Attempt` is unchanged; the
+drone's lock now also leaves out documents in the kernel's waiting time.

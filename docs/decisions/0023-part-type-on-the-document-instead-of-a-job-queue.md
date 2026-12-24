@@ -1,6 +1,6 @@
 # 0023 — A part type on the document instead of a job queue
 
-- Status: accepted (`tpl` 0.3.0-alpha.1, kernel 0.12.7)
+- Status: accepted (`tpl` 0.3.0-alpha.1, kernel 0.12.7); points 1, 2, 3 and 8 changed in 0.5.0-alpha.1, see the note at the end
 - Date: 2026-12-20
 
 ## Context
@@ -82,3 +82,15 @@ into its own order.
   ended. The operations answer `tpl.document_frozen` for it and the work filters leave it out.
 - Every order that takes a part off must end its texts and links first, in a fixed sequence: the
   kernel checks an order on its end state.
+
+## Since 0.5
+
+- Point 1: the part no longer holds a state, a template hash or attempts. It names the edition
+  ([0034](0034-the-requester-names-the-edition.md)); `startRun` no longer creates documents, the
+  operations drone does ([0036](0036-batch-runs-created-by-the-carrier.md)).
+- Point 2: `fail` is gone; drones report failed attempts to the kernel, and the filters are
+  `@tpl:toRender…` ([0035](0035-failures-counted-by-the-kernel.md)).
+- Point 3: a document at a limit is created with `rejectedWith` instead of `failed`, and waits for a
+  drone to report it.
+- Point 8: the hook on `freeze` is gone; `tpl:Rendering` is `@noFreeze` and the kernel refuses to
+  freeze a waiting document (`object.no_freeze`).

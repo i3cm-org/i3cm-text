@@ -1,6 +1,6 @@
 # 0010 — Jobs record a template hash, not the object version
 
-- Status: accepted (recorded from the implementation)
+- Status: superseded by [0034](0034-the-requester-names-the-edition.md) in `tpl` 0.5.0-alpha.1
 - Recorded: 2026-12-05
 
 ## Context
@@ -35,3 +35,8 @@ Since 0.3: the hash is recorded in `tpl:Rendering` on the document instead of on
 `renderInput` (the former `jobInput`) and `store` recompute it. `retry` takes the template as it
 is then and records its new hash. See
 [0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).
+
+Since 0.5: a document names the edition it is made from, and editions are frozen
+([0033](0033-a-template-is-a-series-with-frozen-editions.md),
+[0034](0034-the-requester-names-the-edition.md)). The hash stays only as `legacyHash` on edition 1
+of a series brought over by `upgradeStock`, so that documents of 0.4 find their edition.

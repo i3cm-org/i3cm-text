@@ -1,6 +1,6 @@
 # 0031 — Documents are created with the caller's rights and may carry another module's mark
 
-- Status: accepted (`tpl` 0.4.0-alpha.1)
+- Status: accepted (`tpl` 0.4.0-alpha.1); the task at a limit changed by [0035](0035-failures-counted-by-the-kernel.md)
 - Date: 2026-12-24
 
 ## Context
@@ -71,3 +71,10 @@ the operation's caller.
   carrier inside a person's operation; it leaves out documents the carrier created.
 - The task at a limit is a second order; an answer of the kernel at the limit could replace it
   later.
+
+## Since 0.5
+
+A request at a limit no longer attaches a task in a second order: the document carries
+`rejectedWith`, a drone reports it as final, and the task follows the kernel's failure
+([0035](0035-failures-counted-by-the-kernel.md)). The caller's order also names the edition in
+force ([0034](0034-the-requester-names-the-edition.md)).

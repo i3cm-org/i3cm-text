@@ -17,8 +17,8 @@ The repository holds four Cargo projects with their own lock files and a module 
 Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
 for packing and type checks Node 22 and a checkout of
 [i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
-(`v0.12.7`, the module's `minKernel`; the component still uses the module interface
-`i3cm:module@0.11.0`, which that kernel runs), and the published packages of the modules it
+(`v0.13.0-alpha.1`; the module's `minKernel` is `0.13.0`; the component's copy of the module
+interface is in `ops/wit/`), and the published packages of the modules it
 requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
 `tasks` 0.7.0-alpha.11 (`tasks-0.7.0-alpha.11.tar.gz` from the releases of i3cm-tasks).
 
@@ -94,25 +94,37 @@ no real profile but the carrier's may hold `delete` on `tpl:Rendering`).
 `World` follows the kernel in these points as well: filters with `exists()` and `empty()` and
 attributes of attachable part types by their name (only where the reader may read that part);
 `may(room, "create@A+B")` for several types; links and texts on an object created in the same
-order need no `write`; attaching a type asks only for `create` on it; hooks of the phase `commit`
-run once per hook and object at the end of the operation, in its identity; hooks get read-only
-handles (a write answers `module.read_only`); views name the identity that created an object
+order need no `write`; attaching a type asks only for `create` on it; frozen objects and
+`@noFreeze` (`object.no_freeze`); `hold`; content tickets; hooks of the phases `before`,
+`transaction` (at the end of the whole open order of an operation, once per page of changed
+objects, with `changed` and `by`) and `after` (on attach and detach); hooks get read-only handles
+(a write answers `module.read_only`); views name the identity that created an object
 (`created_by`); `protect_references(true)` refuses to delete an object another object links to.
+
+**The failure path.** `World::fail` is the kernel's `POST /v1/objects/{id}/fail`: it asks the
+reporter for `write` on the processing type, counts the attempt, sets the waiting time and attaches
+the failure type (`tpl:RenderingFailure`, `tpl:RunPendingFailure`) at the third attempt or on
+`final`; the drones' locks leave out objects with an open failure or in their waiting time.
+`World::resolve` is the failure list: retry takes the failure off, discard takes the failure and
+the processing type off, each followed by the module's `after` hooks. `World::transaction` runs
+several operations in one transaction, as a drone's step does.
 
 Test groups (files in `ops/logic/src/tests/`):
 
 | File | Covers |
 |---|---|
 | `flow.rs` | the operations against the fake `Host`: data rules, given data, titles, hashes, worker choice, the drone's operations |
-| `spec.rs` | documents end to end against `World`: request, drone, failure task, `state`, `retry`, `discard`, `runState`, the freeze guard, every row of `tpl:keeper` |
-| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, `discard` with the carrier or the caller |
-| `failure_state.rs` | the failure state is read and written only in `parts.rs` (one test scans the other sources) |
-| `rooms.rs` | request rooms, the target room, the declaration of hooks and profiles |
-| `upgrade.rs` | `upgradeStock`: every step, marks, budgets, the step `requestRooms`, the report (`jobs`, `jobType`, `renderingRooms`) and the form of `next` |
+| `spec.rs` | documents end to end against `World`: request with the edition in force, drone, the kernel's failure count and the task, the failure list, `state`, `retry`, `discard`, `runState`, freezing, every row of `tpl:keeper` |
+| `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
+| `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
+| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering`, `guardRenderingWrite` and `checkRendering`, `discard` with the carrier or the caller |
+| `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
+| `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
+| `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
+| `catalog.rs`, `world.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel |
 
-The Node test `test/module.test.mjs` also checks the declaration of the profiles `tpl:issuer` and
-`tpl:generatedReader` (one row each, without a room; no other profile but the carrier's names
-`tpl:Generated`) and of both hooks on `tpl:Rendering`.
+The Node test `test/module.test.mjs` also checks the declaration of the profiles, the hooks and the
+pages.
 
 Check the module against the kernel's types and pack it:
 
@@ -156,7 +168,7 @@ declarations of `@i3cm/ui`; `ui.import`, `ui.tag_name`). How the pages are built
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
-workflow pinned to a commit, against the kernel tag `v0.12.7`, on GitHub-hosted runners:
+workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.1`, on GitHub-hosted runners:
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`
