@@ -281,8 +281,8 @@ fn t05(cat: &Catalog) {
     );
 }
 
-/// T531: a retired series, one without an edition in force; T539: `tpl:user` only at its room.
-fn t531(cat: &Catalog) {
+/// a retired series, one without an edition in force; `tpl:user` only at its room.
+fn series_refused(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
     let before = w.snapshot_ids();
@@ -305,7 +305,7 @@ fn t531(cat: &Catalog) {
         ))),
         "tpl.no_current"
     );
-    // T539: a series in a room below tpl the account holds no tpl:user at
+    // a series in a room below tpl the account holds no tpl:user at
     let sub = w.add_room("letters", &w.room("tpl"));
     let other = w.add_room("other", &w.room("tpl"));
     let (t3, _) = super::rooms::series(w, &sub, "Sub");
@@ -382,11 +382,11 @@ fn t08(cat: &Catalog) {
         ));
         assert_eq!(eid(&e), "tpl.not_a_renderer", "{op}");
     }
-    // T555: the module's own failure report is gone
+    // the module's own failure report is gone
     assert!(!cat.operations.iter().any(|o| o.name == "fail"));
 }
 
-/// T10, T554: store, also after a failed attempt.
+/// T10: store, also after a failed attempt.
 fn t10(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -481,7 +481,7 @@ fn t10d(cat: &Catalog) {
     assert!(w.obj(&d).is_none());
 }
 
-/// T11, T13, T532: what store refuses; a new edition never breaks a waiting document.
+/// T11, T13: what store refuses; a new edition never breaks a waiting document.
 fn t11(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -492,7 +492,7 @@ fn t11(cat: &Catalog) {
     assert!(fail(w, &d, "failed").is_err(), "nothing to fail");
     let after = w.obj(&d).unwrap();
     assert_eq!(after.version, before.version, "nothing written");
-    // T532: edition 2 is published while a document of edition 1 waits
+    // edition 2 is published while a document of edition 1 waits
     let waiting = ask(&s, "N", &s.doc);
     let e2 = publish_next(&s, "en-GB");
     let a = ok(input(w, DRONE, &waiting));
@@ -513,7 +513,7 @@ fn t11(cat: &Catalog) {
     assert_eq!(w.obj(&d).unwrap().content["filename"], "x.txt");
 }
 
-/// T14, T550, T551, T552: failed attempts are counted by the kernel; the steward's task.
+/// T14: failed attempts are counted by the kernel; the steward's task.
 fn t14(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -549,7 +549,7 @@ fn t14(cat: &Catalog) {
     let r = ok(fail(w, &d, "failed"));
     assert_eq!(r["failed"], true);
     assert!(carries(w, &d, TASK));
-    // T552: a message without an error id in front
+    // a message without an error id in front
     let d = ask(&s, "N", &s.doc);
     ok(w.fail(DRONE, &d, RENDERING, "the worker crashed", true));
     let st = ok(w.call("N", "state", json!({ "document": d })));
@@ -560,7 +560,7 @@ fn t14(cat: &Catalog) {
     );
 }
 
-/// T19, T556, T557, T559, T565, T558: retry.
+/// T19: retry.
 fn t19(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -577,7 +577,7 @@ fn t19(cat: &Catalog) {
         refused(&r),
         vec![(open.clone(), "tpl.rendering_open".to_string())]
     );
-    // T557: with the edition in force after a new one is published
+    // with the edition in force after a new one is published
     let e2 = publish_next(&s, "en-GB");
     let r = ok(w.call(
         STEWARD,
@@ -586,7 +586,7 @@ fn t19(cat: &Catalog) {
     ));
     assert_eq!(r["retried"], json!([open]));
     assert_eq!(w.obj(&open).unwrap().ends("edition"), vec![e2.clone()]);
-    // T565: back to edition 1 by its id; a draft, an edition of another series, an unknown id
+    // back to edition 1 by its id; a draft, an edition of another series, an unknown id
     let r = ok(w.call(
         STEWARD,
         "retry",
@@ -607,7 +607,7 @@ fn t19(cat: &Catalog) {
         ));
         assert_eq!(eid(&e), "tpl.bad_params", "{bad}");
     }
-    // T558: a document at a limit has no data to retry with
+    // a document at a limit has no data to retry with
     let big = w.object(
         &[(
             DOCUMENT,
@@ -620,8 +620,8 @@ fn t19(cat: &Catalog) {
     assert_eq!(eid(&e), "tpl.not_retryable");
 }
 
-/// T560, T561: the kernel's failure list resolves failed documents; the module follows.
-fn t560(cat: &Catalog) {
+/// the kernel's failure list resolves failed documents; the module follows.
+fn failure_list(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
     w.account(ADMIN);
@@ -636,7 +636,7 @@ fn t560(cat: &Catalog) {
     assert!(!o.carries(TASK), "onResolve took the task off");
     assert!(w.lockable(DRONE, "tpl:toRender").contains(&d));
     ok(store(w, &d));
-    // T561: discard in the failure list: the empty document goes
+    // discard in the failure list: the empty document goes
     let d = failed(&s, "N", &s.doc);
     ok(w.resolve(ADMIN, &d, RENDERING_FAILURE, "discard"));
     assert!(w.obj(&d).is_none(), "onResolve deleted the empty document");
@@ -721,7 +721,7 @@ fn t21(cat: &Catalog) {
     assert_eq!(eid(&e), "rights.denied");
 }
 
-/// T23, T562: a task of someone else on a failed document stays; the module attaches none.
+/// T23: a task of someone else on a failed document stays; the module attaches none.
 fn t23(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -796,7 +796,7 @@ fn t24(cat: &Catalog) {
     );
 }
 
-/// T28, T29, T564: what the profiles read.
+/// T28, T29: what the profiles read.
 fn t28(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -915,7 +915,7 @@ fn t31(cat: &Catalog) {
     assert_eq!(ok(request(&s, "N", &s.doc))["title"], "Document");
 }
 
-/// T32, T540: a waiting document cannot be frozen; frozen documents of the stock.
+/// T32: a waiting document cannot be frozen; frozen documents of the stock.
 fn t32(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -963,7 +963,7 @@ fn cases() -> Vec<Case> {
         ("T28", t28),
         ("T32", t32),
         ("T34", t34),
-        ("T560", t560),
+        ("failure list", failure_list),
         ("editions", super::editions::lifecycle),
         ("proofs", super::editions::proofs),
         ("run", super::runs::run_lifecycle),
@@ -993,7 +993,7 @@ fn refused_requests_write_nothing() {
 }
 #[test]
 fn retired_series_and_series_without_an_edition_in_force_are_refused() {
-    t531(&Catalog::load());
+    series_refused(&Catalog::load());
 }
 #[test]
 fn the_work_lists() {
@@ -1025,7 +1025,7 @@ fn retry() {
 }
 #[test]
 fn the_kernels_failure_list_resolves_failed_documents() {
-    t560(&Catalog::load());
+    failure_list(&Catalog::load());
 }
 #[test]
 fn who_ends_what() {

@@ -228,7 +228,7 @@ pub(super) fn proofs(cat: &Catalog) {
 fn checks(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
-    // T519, T520: a published edition is frozen
+    // a published edition is frozen
     let e = err(w.order_as(
         AUTHOR,
         json!([{ "op": "update", "id": s.e, "types": { EDITION: { "locale": "en-GB" } } }]),
@@ -236,13 +236,13 @@ fn checks(cat: &Catalog) {
     assert_eq!(eid(&e), "object.frozen");
     let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.e }])));
     assert_eq!(eid(&e), "object.frozen");
-    // T516: only the module's carrier freezes a draft
+    // only the module's carrier freezes a draft
     let d = id(&draft(w, &s.t), "edition");
     w.account("E");
     w.assign("E", "test:everything", None);
     let e = err(w.order_as("E", json!([{ "op": "freeze", "id": d }])));
     assert_eq!(eid(&e), "tpl.publish_only");
-    // T513: a second draft directly through the API
+    // a second draft directly through the API
     let e = err(w.order_as(
         AUTHOR,
         json!([
@@ -251,7 +251,7 @@ fn checks(cat: &Catalog) {
         ]),
     ));
     assert_eq!(eid(&e), "tpl.draft_exists");
-    // T517, T518: asset names
+    // asset names
     let a = with_assets(w, &d, &["a.png", "b.png"]);
     ok(w.order_as(
         AUTHOR,
@@ -272,13 +272,13 @@ fn checks(cat: &Catalog) {
         ));
         assert_eq!(eid(&e), "tpl.asset_name", "{bad:?}");
     }
-    // T524: a technique the edition cannot be made with
+    // a technique the edition cannot be made with
     let e = err(w.order_as(
         AUTHOR,
         json!([{ "op": "update", "id": d, "types": { EDITION: { "engine": "docx", "eInvoice": "factur-x-en16931" } } }]),
     ));
     assert_eq!(eid(&e), "tpl.broken_template");
-    // T521: current by hand on a draft, an edition of another series
+    // current by hand on a draft, an edition of another series
     let (_, foreign) = series(w, &w.room("tpl"), "Other");
     for to in [d.as_str(), foreign.as_str()] {
         let e = err(w.order_as(
@@ -291,7 +291,7 @@ fn checks(cat: &Catalog) {
         assert_eq!(eid(&e), "tpl.broken_template", "{to}");
         assert_eq!(e["params"]["reason"], "current");
     }
-    // T522: two series with the same purpose in one room; retired or elsewhere it is free
+    // two series with the same purpose in one room; retired or elsewhere it is free
     w.set_attr(&s.t, TEMPLATE, "purpose", json!("dunning"));
     let e = err(w.order_as(
         AUTHOR,
@@ -305,7 +305,7 @@ fn checks(cat: &Catalog) {
         json!([{ "op": "create", "ref": "t", "room": sub,
             "types": { TEMPLATE: { "name": "Elsewhere", "purpose": "dunning" } } }]),
     ));
-    // T52A: retiredBy names someone else
+    // retiredBy names someone else
     let e = err(w.order_as(
         GUARD,
         json!([
@@ -345,7 +345,7 @@ fn renderings(cat: &Catalog) {
     };
     // the edition in force passes
     ok(create("N", Some(&s.e), json!({}), "N"));
-    // T533: an older edition, none, a draft
+    // an older edition, none, a draft
     let e2 = publish_next(&s, "en-GB");
     let d = id(&draft(w, &s.t), "edition");
     assert_eq!(
@@ -360,7 +360,7 @@ fn renderings(cat: &Catalog) {
         eid(&err(create("N", Some(&d), json!({}), "N"))),
         "tpl.edition_not_current"
     );
-    // T534: requestedBy is not the writer
+    // requestedBy is not the writer
     // (written by a guardian, who reads every account; the guard on writes to renderings is
     // off, it would refuse the guardian first)
     w.hook_on("guardRenderingWrite", false);
@@ -368,7 +368,7 @@ fn renderings(cat: &Catalog) {
     w.hook_on("guardRenderingWrite", true);
     assert_eq!(eid(&e), "tpl.broken_rendering");
     assert_eq!(e["params"]["reason"], "requestedBy");
-    // T536: proof, a legacy hash, rejectedWith
+    // proof, a legacy hash, rejectedWith
     for (extra, reason) in [
         (json!({ "proof": true }), "proof"),
         (json!({ "templateHash": "sha256:x" }), "legacy"),
@@ -378,14 +378,14 @@ fn renderings(cat: &Catalog) {
         assert_eq!(eid(&e), "tpl.broken_rendering", "{extra}");
         assert_eq!(e["params"]["reason"], reason, "{extra}");
     }
-    // T542: edition 3 is published; later writes to a document of edition 2 pass
+    // edition 3 is published; later writes to a document of edition 2 pass
     let waiting = ask(&s, "N", &s.doc);
     publish_next(&s, "fr-FR");
     ok(w.order_as(
         "N",
         json!([{ "op": "update", "id": waiting, "types": { "dms:Document": { "title": "new title" } } }]),
     ));
-    // T544, T563: the drone's write right on renderings is only for the kernel's failures
+    // the drone's write right on renderings is only for the kernel's failures
     let e = err(w.order_as(
         DRONE,
         json!([{ "op": "update", "id": waiting, "types": { RENDERING: { "worker": "templates-office" } } }]),
