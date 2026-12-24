@@ -26,9 +26,26 @@ every room and reads every type to link them; the drone's profile reads the part
 in every room), so activation reports them as `red`; that is expected
 ([0002](../decisions/0002-carrier-reads-every-type.md)).
 
-This page describes version 0.3.x, for kernel 0.12.7 or later. Since 0.3 there is no job queue: a
-request creates the `dms:Document` at once, without content, and a drone sets the content later
-([0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
+This page describes version 0.4.0-alpha.1, for kernel 0.12.7 or later. Since 0.3 there is no job
+queue: a request creates the `dms:Document` at once, without content, and a drone sets the
+content later ([0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
+Since 0.4 the caller creates that document with its own rights and needs `tpl:issuer` for it
+([0031](../decisions/0031-documents-created-with-the-callers-rights.md)).
+
+**After an upgrade from 0.3.x**, nobody can ask for a document until you have assigned
+`tpl:issuer` (see [Who may ask for documents](#who-may-ask-for-documents)). Call `upgradeStock`
+as below until an answer has no `more`, then read the last answer:
+
+- `renderingRooms.rooms` lists the rooms where documents wait or have failed, with counts (at
+  most 50 rooms, from at most 1000 documents; `more` if there are others). Assign `tpl:issuer`
+  there to whoever asks, and check `tpl:steward` there.
+- `requestRooms` counts empty request rooms deleted (`removed`) and those kept with runs (`kept`).
+- `jobType` is `"free"` when no job of 0.2 is left. If it is `"held"`, `jobs.left`,
+  `jobs.frozen` and `jobs.marked` say why: run again, unfreeze the frozen jobs, clear the marked
+  ones with `{"retryFailed": true}`. Tell the operator; a later version removes the type
+  `tpl:Job`.
+- Assign `tpl:generatedReader` to the drone account of a module that looks for its finished
+  documents.
 
 **After an upgrade from 0.2.x**, bring the stock over once: as `tpl:admin`, assigned as usual
 with the profile's rooms (or as tenant administrator), call `upgradeStock` until an answer has no `more`:
@@ -40,7 +57,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 ```
 
 The operator's part comes first: stopping the drones and installing the kernel and the modules
-(see [../operator/README.md](../operator/README.md#from-02x-to-03x)). The operation turns the
+(see [../operator/README.md](../operator/README.md#from-02x-to-03x)). From 0.2.x the operation turns the
 open jobs of 0.2 into documents waiting for their rendering, deletes done and failed jobs (the
 documents of done jobs stay), links runs to their documents and moves the `dataOperations` of
 `tpl:Settings` into `tpl:Config`. Then:
@@ -66,7 +83,9 @@ Assign the profiles to groups (or accounts) with `POST /v1/assignments`:
 
 | Profile | Give to | Allows |
 |---|---|---|
-| `tpl:user` | everyone who asks for documents | read active templates and their assets; ask for documents. Own runs come with `tpl:requester`, which the module assigns by itself |
+| `tpl:user` | everyone who asks for documents | read active templates and their assets. Own runs come with `tpl:requester`, which the module assigns by itself |
+| `tpl:issuer` | everyone who asks for documents, **at the rooms where the documents go** | create the part `tpl:Rendering`, that is: ask for documents there. Reads nothing |
+| `tpl:generatedReader` | the drone account of a module that looks for its finished documents, at the rooms where they lie | read the part `tpl:Generated` |
 | `tpl:requester` | **nobody by hand** (see below) | read own runs in the own request room |
 | `tpl:author` | people who write templates | everything of `user`; create, change, activate, retire and delete templates and assets |
 | `tpl:admin` | people who decide which data operations templates may call | keep `tpl:Config`; call `upgradeStock` and read its failure marks with their tasks |
@@ -82,8 +101,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 Two things a user needs from elsewhere:
 
 - **The right to create a `dms:Document`** in the room where the document goes (the room of the
-  first object the document is about). `tpl:user` does not include it; without it the request
-  fails with `tpl.no_target_rights`.
+  first object the document is about). `tpl:user` does not include it; without it, or without
+  `tpl:issuer` there, the request fails with `tpl.no_target_rights`.
 - **Read access to the objects** the document is about. What the user cannot read is not in the
   data.
 
@@ -110,6 +129,34 @@ its runs; assign `tpl:requester` to that account at its own request room only.
 **Taking `tpl:user` away does not end access to one's own runs.** The account keeps
 `tpl:requester` at its request room. When you take `tpl:user` from an account, also end its
 `tpl:requester` assignment at `tpl/requests/<account id>` (find it with `GET /v1/assignments`).
+
+### Who may ask for documents
+
+Asking needs three rights in the room where the document goes: `create` on `dms:Document`
+(from `dms`), `tpl:issuer`, and `tpl:user` to read the template. Reading finished documents'
+`tpl:Generated` is a separate right, `tpl:generatedReader`; `tpl:issuer` gives no read right at
+all ([0030](../decisions/0030-requesting-separate-from-reading-generated.md)).
+
+`tpl:issuer` names no room: it acts where you assign it and below. Assign it at each room where
+documents are made, with the room in the assignment:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"profile": "tpl:issuer", "carrier": "<group or account id>", "room": "<room id>"}' \
+     $SERVER/v1/assignments
+```
+
+- **People** get it through their groups.
+- **Agent and drone accounts** that ask get it by the same call; the profile's `assign` hint is
+  for user interfaces only.
+- **The carrier of another module** that calls `tpl:request` as its carrier is the caller: assign
+  `tpl:issuer` and `tpl:user` to the carrier's account, unless that module declares these rights
+  for its carrier itself (its documentation says so).
+- **`tpl:generatedReader`** is assigned the same way, at the rooms where a module's finished
+  documents lie, to that module's drone account. Without it its filter finds nothing.
+
+Do not assign `tpl:issuer` at the root unless everyone with `create` on `dms:Document` anywhere
+may ask for documents there.
 
 ## The steward
 
@@ -170,11 +217,10 @@ What a steward does:
 |---|---|
 | Find failed documents | the page "Handle failed documents", the filter `@tpl:failedRenderings` (type `tpl:Rendering`), or the tasks with the role `tpl:steward` in the task list of the module `tasks`. The subject of a task is the template's name and the error id; it never names the document's title |
 | Read the cause | the text `tpl:renderingError` of the document (in the aspect `renderings`: `error.txt`, next to `data.json`) |
-| Try again with the same data | `tpl:retry {"document"}` or `{"documents": […]}`, at most 50. The document goes back to `open` with the template as it is now; the usual occasion is a corrected template. Documents that failed at the request hold no data (`tpl.no_data`): they are asked for again |
+| Try again with the same data | `tpl:retry {"document"}` or `{"documents": […]}`, at most 50. The document goes back to `open` with the template as it is now; the usual occasion is a corrected template. Documents that failed at the request hold no data (`tpl.no_data`): discard them; whoever needs them asks for new ones |
 | Give up | `tpl:discard {"document"}` or `{"documents": […]}`: deletes the document. Whoever asked for a document may also discard it, open or failed |
-| Ask again with new data | `tpl:request {"document": …}`, by someone who may create documents in the room and write this document; it needs no steward |
 
-`retry`, `discard` and a new request take the task off; the module never sets a task to `done`,
+`retry` and `discard` take the task off; the module never sets a task to `done`,
 and `tasks` lets nobody close a task with a role. Only a link made under `tasks` before
 0.7.0-alpha.10 (the task put into a series or under a whole) can keep the module from taking its
 task off. The upgrade to `tasks` 0.7.0-alpha.11 removes the series links and names a task it

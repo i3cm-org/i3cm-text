@@ -84,7 +84,34 @@ placements, assignments, rights by part, frozen objects, part types and their te
 locks, orders checked on their end state, hooks and transactions without savepoints; it reads the
 module's catalog, as the kernel's `typecat` writes it, from the file `TPL_CATALOG` names and
 fails every test that builds it when the variable or the file is missing. Profiles of other
-modules come from `fixtures/foreign-profiles.json`.
+modules come from `fixtures/foreign-profiles.json`. That fixture also carries, in the catalog's
+shape, the mark of a requesting module: the part type `fibu:Unsent` (requires `dms:Document`,
+reference `fibu:Unsent.recipient`), its filter `fibu:unsentMade`
+(`channel.exists() and generatedAt.exists()`), and the test profiles `test:marker` (rights on the
+mark) and `test:renderingKeeper` (`write` and `delete` on `tpl:Rendering`).
+
+`World` follows the kernel in these points as well: filters with `exists()` and `empty()` and
+attributes of attachable part types by their name (only where the reader may read that part);
+`may(room, "create@A+B")` for several types; links and texts on an object created in the same
+order need no `write`; attaching a type asks only for `create` on it; hooks of the phase `commit`
+run once per hook and object at the end of the operation, in its identity; hooks get read-only
+handles (a write answers `module.read_only`); views name the identity that created an object
+(`created_by`); `protect_references(true)` refuses to delete an object another object links to.
+
+Test groups (files in `ops/logic/src/tests/`):
+
+| File | Covers |
+|---|---|
+| `flow.rs` | the operations against the fake `Host`: data rules, given data, titles, hashes, worker choice, the drone's operations |
+| `spec.rs` | documents end to end against `World`: request, drone, failure task, `state`, `retry`, `discard`, `runState`, the freeze guard, every row of `tpl:keeper` |
+| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, `discard` with the carrier or the caller |
+| `failure_state.rs` | the failure state is read and written only in `parts.rs` (one test scans the other sources) |
+| `rooms.rs` | request rooms, the target room, the declaration of hooks and profiles |
+| `upgrade.rs` | `upgradeStock`: every step, marks, budgets, the step `requestRooms`, the report (`jobs`, `jobType`, `renderingRooms`) and the form of `next` |
+
+The Node test `test/module.test.mjs` also checks the declaration of the profiles `tpl:issuer` and
+`tpl:generatedReader` (one row each, without a room; no other profile but the carrier's names
+`tpl:Generated`) and of both hooks on `tpl:Rendering`.
 
 Check the module against the kernel's types and pack it:
 

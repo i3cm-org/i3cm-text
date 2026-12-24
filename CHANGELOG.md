@@ -1,8 +1,62 @@
 # Changelog of the module `tpl`
 
-## 0.3.0-alpha.3 (2026-12-24)
+## 0.4.0-alpha.1 (unreleased)
 
-Small fixes of the pages; nothing else changes. Same kernel and modules as 0.3.0-alpha.2.
+Documents are created with the caller's own rights. Same kernel (0.12.7 or later, module interface
+`i3cm:module@0.11.0`) and modules (`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11) as 0.3.0-alpha.2.
+**Breaking for tenants:** after the update nobody can ask for a document until the tenant
+administrator assigns the new profile `tpl:issuer` at the rooms where documents are made; documents
+already waiting are still rendered. See "Upgrading from 0.3.0-alpha" in [MODULE.md](MODULE.md).
+
+- **The caller creates the document.** `tpl:request` writes in one order of the caller: the
+  `dms:Document` without content, `tpl:Rendering`, its links and its data. Only the task of a
+  document that fails at a limit of the processing (data over 4 MiB, more than 100 objects at a
+  followed reference end) is attached by the module's carrier, in a second order of the same
+  operation; both hold together or not at all
+  ([decision 0031](docs/decisions/0031-documents-created-with-the-callers-rights.md)).
+- **Who may ask:** whoever may create `dms:Document` in the target room (from `dms`), holds
+  `tpl:issuer` there and reads the template (`tpl:user`). The target is checked as
+  `create@dms:Document+tpl:Rendering`, in `request` and in `startRun`.
+- **Two new profiles.** `tpl:issuer` (create `tpl:Rendering`, acting where it is assigned) and
+  `tpl:generatedReader` (read `tpl:Generated`, acting where it is assigned). The right to ask and
+  the right to find finished documents are separate
+  ([decision 0030](docs/decisions/0030-requesting-separate-from-reading-generated.md)). The tenant
+  administrator assigns them; accounts (agents, drones, the carrier of another module) get them
+  through the API.
+- **`request` takes `room`, `data` and `mark`.** `room` names the target room. `data` gives the
+  data as a JSON object; the template's data rule is then not applied and no data operation runs.
+  `mark` attaches the part type of the module that asks (`{type, values?, links?}`) in the same
+  order; the module checks only its form and four bans (namespace `tpl`, `dms:Document`,
+  `tasks:Task`, more than 20 links), the kernel checks the rest.
+- **Attaching `tpl:Rendering` past `request` is checked.** The hook `guardRendering` (before)
+  refuses to attach the part to a document the caller may not write, or one with content or
+  `tpl:Generated`. The hook `checkRendering` (at the end of the operation) checks template,
+  template state, worker, requester and data size of every rendering not made by the module's
+  carrier.
+- **`request {document}` is gone:** it answers `tpl.bad_params` and points to `tpl:retry`, or to
+  `tpl:discard` and a new request. `request` no longer answers `tpl.rendering_open`,
+  `tpl.content_present` or `tpl.document_frozen`.
+- **`renderInput`** also refuses a document whose worker is not the one its template gives
+  (`tpl.broken_rendering`) and data over 4 MiB (`tpl.data_too_large`).
+- **`tpl:Generated.generatedAt`**: set by `store`. A module that asked finds its finished documents
+  with a filter of its own on its mark and `generatedAt.exists()`. Documents made before this
+  version have no `generatedAt`.
+- **`discard`** first ends the link of a run to the document, then deletes it: with the carrier,
+  or, for a document with a type the carrier may not delete, with the caller's rights
+  (`tpl.foreign_type` when neither may).
+- **`upgradeStock`**: new step `requestRooms` (an empty request room goes with its assignments);
+  the last answer of the report adds `jobs` (`left`, `frozen`, `marked`), `jobType` (`"free"` or
+  `"held"`) and `renderingRooms` (where documents wait, so where to assign `tpl:issuer`). The task
+  of a mark on a frozen job says that it holds the type `tpl:Job`. `next` carries `"v": 2`; a `next`
+  of 0.3 is refused, start again without it. The type `tpl:Job` is still declared: `jobType: "free"`
+  in every tenant tells that a later version may remove it
+  ([decision 0032](docs/decisions/0032-job-type-goes-once-no-tenant-holds-a-job.md)).
+- Internally the failure state of a rendering is read and written in one place only, so that it
+  can later move into the kernel without touching the operations.
+
+### Fixes carried over from 0.3.0-alpha.3 (2026-12-24, not released on its own)
+
+Small fixes of the pages.
 
 - A question ("Delete …?") takes the focus on "No"; closed, the focus goes back to the button
   that opened it, in the steward's list and in `<tpl-resolve>`.

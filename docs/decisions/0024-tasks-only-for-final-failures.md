@@ -1,6 +1,6 @@
 # 0024 — Tasks only for final failures
 
-- Status: accepted (`tpl` 0.3.0-alpha.1)
+- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1)
 - Date: 2026-12-20
 
 ## Context
@@ -20,9 +20,15 @@ may not read otherwise.
    processing. A failure that will be tried again is no task.
 2. The task is attached in the same order that changes the state: `subject`
    `<template name>: <errorId>`, `status` `open`, `role` `tpl:steward`; no assignees, no due date.
+   Since 0.4.0 one exception: when `request` reaches a limit, the caller's order creates the
+   failed document and the module's carrier attaches the task in a second order of the same
+   operation; both hold together or not at all
+   ([0031](0031-documents-created-with-the-callers-rights.md)). The task is still written by the
+   carrier, the document by the caller.
 3. The subject holds neither the document's title nor the worker's description. The details are
    in the text `tpl:renderingError`, which only the role reads.
-4. The task ends by being taken off: `retry` and `request` with `document` take it off, `discard`
+4. The task ends by being taken off: `retry` takes it off (until 0.4.0 also `request` with
+   `document`, which is gone), `discard`
    deletes the document (or takes the task off, where someone put a file into it). Before taking
    it off, the module unlinks the ends a person may have set and the task holds (`assignees`,
    `editor`, `parent`, `series`, `current`, `escalateTo`, `concerns`) and takes off a deadline.

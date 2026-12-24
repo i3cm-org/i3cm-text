@@ -68,7 +68,42 @@ docker compose -f deploy/compose.yaml restart server
   instance with `tpl` active gets there is an **open question**; see
   [../next-milestone.md](../next-milestone.md).
 
+### From 0.3.x to 0.4.0-alpha
+
+In 0.4 the caller creates the document it asks for, with its own rights, and needs the new
+profile `tpl:issuer` for that. **After the update nobody can ask for a document until the tenant
+administrator has assigned `tpl:issuer`.** Documents already waiting are still rendered. Drones
+and worker components need no change. The order:
+
+1. **Stop the tenant's drones.**
+2. **Install** `tpl` 0.4.0-alpha and restart the server.
+3. **In each tenant,** an account with `tpl:admin` (or a tenant administrator) calls
+   `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each answer,
+   **until an answer has no `more`**, and reads the last answer: `failed`, `jobType`,
+   `requestRooms` and `renderingRooms`. A `next` kept from 0.3 is refused (`tpl.bad_params`):
+   start without it.
+4. **The tenant administrator assigns `tpl:issuer`** at the rooms where documents are made
+   (`renderingRooms` names the rooms where documents wait now), to the persons and accounts that
+   ask, and `tpl:issuer` with `tpl:user` to the carrier of a module that asks with its carrier
+   (see [../tenant-admin/README.md](../tenant-admin/README.md#who-may-ask-for-documents)).
+5. **The tenant administrator assigns `tpl:generatedReader`** to the drone account of a module
+   that looks for its finished documents, at the rooms where they lie.
+6. **Start the drones.**
+
+| Number in the last answer | Meaning | What to do |
+|---|---|---|
+| `requestRooms.removed`, `requestRooms.kept` | empty request rooms deleted with their assignments; rooms kept because they hold runs | nothing |
+| `jobs.left`, `jobs.frozen`, `jobs.marked` (`jobs.more` above 1000) | jobs of 0.2 still in the tenant: not yet taken apart, frozen, or marked as failed | a frozen job is unfrozen by whoever froze it, a marked one cleared (`retryFailed`); then run again |
+| `jobType` | `"free"`: no job is left; `"held"`: some are | a later version removes the type `tpl:Job`; upgrade to it only when every tenant answers `"free"` ([0032](../decisions/0032-job-type-goes-once-no-tenant-holds-a-job.md)) |
+| `renderingRooms` | rooms with documents waiting or failed, with counts (at most 1000 documents read, 50 rooms named) | the tenant administrator assigns `tpl:issuer` and `tpl:steward` there |
+
+Details: [MODULE.md, Upgrading from 0.3.0-alpha](../../MODULE.md#upgrading-from-030-alpha).
+
 ### From 0.2.x to 0.3.x
+
+A tenant with stock of 0.2 can also go straight to 0.4.0-alpha: the steps below with the package
+of 0.4, then steps 4 and 5 of the section above. A later version without the type `tpl:Job`
+can no longer take jobs apart.
 
 Version 0.3 has no job queue. A request creates the `dms:Document` at once, without content,
 with the part type `tpl:Rendering`; drones find their work there. **Drones configured for 0.2

@@ -54,7 +54,7 @@ content, and sets the rendered file as its content when a drone delivers it. The
 module does not render itself: a drone running one of the workers is required. See
 [MODULE.md](MODULE.md).
 
-Version 0.3 of the module (0.3.0-alpha.3) has no job queue any more
+Since version 0.3 the module has no job queue any more
 ([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
 A document that waits for its rendering is the document itself, with the part type
 `tpl:Rendering`; a drone finds it through a named filter, and `tpl:store` turns it into a
@@ -64,6 +64,14 @@ role `tpl:steward`, who ends it with `tpl:retry` or `tpl:discard`. The module ne
 the browser frame: "Maintain templates" for authors (with the files of a template),
 "Handle failed documents" for stewards and the transitional "Template settings" for module
 administrators ([MODULE.md, Pages](MODULE.md#pages)).
+
+Version 0.4.0-alpha.1 creates the document with the caller's own rights: whoever asks needs the
+right to create `dms:Document` in the target room, the profile `tpl:issuer` there and read access
+to the template (`tpl:user`). A module that asks can give its own data (`data`), the room
+(`room`) and a part type of its own as a mark (`mark`), and finds its finished documents through
+`tpl:Generated.generatedAt` with the profile `tpl:generatedReader`. After the update nobody can ask
+for a document until the tenant administrator assigns `tpl:issuer`
+([MODULE.md, Upgrading from 0.3.0-alpha](MODULE.md#upgrading-from-030-alpha)).
 
 What breaks against 0.2.x:
 
