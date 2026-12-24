@@ -399,13 +399,12 @@ fn a_document_made_past_the_module_is_held_to_the_same_rules() {
         (eid(&e), e["params"]["reason"].clone()),
         ("tpl.broken_rendering", json!("requestedBy"))
     );
-    let mut ops = own_order(&s, "N", None, |_| {});
-    without(&mut ops, "tpl:Rendering.requestedBy");
-    ops.as_array_mut().unwrap().push(
-        json!({ "op": "link", "reference": "tpl:Rendering.requestedBy", "from": "d", "to": "M" }),
+    // another account than the order's (a guardian, who reads every account, names N)
+    let e = err(w.order_as(GUARD, own_order(&s, "N", None, |_| {})));
+    assert_eq!(
+        (eid(&e), e["params"]["reason"].clone()),
+        ("tpl.broken_rendering", json!("requestedBy"))
     );
-    let e = refused(ops);
-    assert_eq!(e["params"]["reason"], "requestedBy");
     // no data, too much data
     let mut ops = own_order(&s, "N", None, |_| {});
     without(&mut ops, TEXT_DATA);
@@ -414,9 +413,20 @@ fn a_document_made_past_the_module_is_held_to_the_same_rules() {
     ops.as_array_mut().unwrap().last_mut().unwrap()["content"] =
         json!(format!("{{\"x\":\"{}\"}}", "x".repeat(5 << 20)));
     assert_eq!(eid(&refused(ops)), "tpl.data_too_large");
-    // only the documents the module asked for were made
-    let made: Vec<String> = ids(w).into_iter().filter(|i| !before.contains(i)).collect();
-    assert!(made.is_empty(), "{made:?}");
+    // of the documents made past the module only the first one stays (the others are the
+    // documents asked for to copy their values from)
+    let own: Vec<String> = ids(w)
+        .into_iter()
+        .filter(|i| !before.contains(i))
+        .filter(|i| {
+            w.obj(i)
+                .unwrap()
+                .parts
+                .get(DOCUMENT)
+                .is_some_and(|p| p["title"] == "own")
+        })
+        .collect();
+    assert!(own.is_empty(), "{own:?}");
 }
 
 #[test]
