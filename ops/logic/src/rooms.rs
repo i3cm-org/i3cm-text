@@ -1,34 +1,25 @@
-//! Request rooms: one room per requesting account under `tpl/requests`, named by the account's
-//! id, holding its runs (and, until `upgradeStock` has taken them apart, the jobs of 0.2). The
-//! account gets the profile `tpl:requester` at its room, so it reads its own runs there and
-//! nobody else's.
-//!
-//! The room work runs at the end of `startRun`, after every check and every read, right before
-//! the run is created: creating a room holds the tenant's room-tree lock until the end of the
-//! transaction.
+//! Request rooms of 0.4: one room per requesting account under `tpl/requests`, named by the
+//! account's id, holding its runs (and, until `upgradeStock` has taken them apart, the jobs of
+//! 0.2). The account holds the profile `tpl:requester` at its room. No new ones are made: a run
+//! lies in its target room now; `upgradeStock` removes request rooms without runs.
 
 use serde_json::{Value, json};
 
 use crate::{Host, MODULE_ROOM, created, error};
 
-/// The path of the room for active templates.
-pub const ACTIVE_ROOM: &str = "tpl/active";
 /// The path of the room above all request rooms.
 pub const REQUESTS_ROOM: &str = "tpl/requests";
 /// The profile an account holds at its own request room.
 pub const REQUESTER: &str = "tpl:requester";
 const ROOM: &str = "base:Room";
-const ASSIGNMENT: &str = "base:Assignment";
 
-/// The ids of the module's three rooms.
+/// The ids of the module's two rooms.
 pub(crate) struct ModuleRooms {
     pub tpl: String,
-    #[allow(dead_code)]
-    pub active: String,
     pub requests: String,
 }
 
-/// The ids of the module's three rooms, or `tpl.no_module_room`.
+/// The ids of the module's two rooms, or `tpl.no_module_room`.
 pub(crate) fn module_rooms(host: &dyn Host) -> Result<ModuleRooms, String> {
     let rooms = host.rooms()?;
     let one = |path: &str| {
@@ -46,7 +37,6 @@ pub(crate) fn module_rooms(host: &dyn Host) -> Result<ModuleRooms, String> {
     };
     Ok(ModuleRooms {
         tpl: one(MODULE_ROOM)?,
-        active: one(ACTIVE_ROOM)?,
         requests: one(REQUESTS_ROOM)?,
     })
 }
@@ -115,49 +105,4 @@ pub(crate) fn request_room(
         }
         None => Ok(own),
     }
-}
-
-/// Step 5: the operations that assign `requester` at the room, or none. Checked by the effect,
-/// with the caller's handle: an account with an assignment at the room reads the room.
-pub(crate) fn requester_ops(
-    caller: &dyn Host,
-    room: &str,
-    account: &str,
-) -> Result<Vec<Value>, String> {
-    if caller.may(room, "read")? {
-        return Ok(vec![]);
-    }
-    // an assignment names its profile in the attribute `profile` and carries no other type; it
-    // acts at the room it lies in
-    Ok(vec![
-        json!({ "op": "create", "ref": format!("tpl-as-{account}"), "room": room, "types": { ASSIGNMENT: { "profile": REQUESTER, "profileRooms": false } } }),
-        json!({ "op": "link", "reference": "base:Assignment.holder", "from": format!("tpl-as-{account}"), "to": account }),
-    ])
-}
-
-/// The error of an order that assigns `requester` for an account the kernel reserves to its
-/// person and the tenant administrators (an agent a person invited): no module code may create
-/// rights for it (`grant.reserved`). The order is rolled back as a whole, so nothing is written.
-pub(crate) fn reserved(e: String) -> String {
-    if crate::error_id(&e).as_deref() != Some("grant.reserved") {
-        return e;
-    }
-    error(
-        "tpl.requester_reserved",
-        "the module may not assign tpl:requester to this account (an agent a person invited); nothing was written",
-        json!({ "hint": "a tenant administrator creates the room tpl/requests/<account id> (a room below tpl/requests named by the account's id) and assigns tpl:requester to the account there; then repeat the call" }),
-    )
-}
-
-/// The room work of `startRun`: the caller's request room and the operations
-/// that assign `requester` there if needed.
-pub(crate) fn prepare(
-    caller: &dyn Host,
-    system: &dyn Host,
-) -> Result<(String, Vec<Value>), String> {
-    let rooms = module_rooms(system)?;
-    let account = caller.me();
-    let room = request_room(system, &rooms.requests, &account)?;
-    let ops = requester_ops(caller, &room, &account)?;
-    Ok((room, ops))
 }
