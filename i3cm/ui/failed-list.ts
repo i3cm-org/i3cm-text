@@ -423,7 +423,7 @@ export class FailedListElement extends I3cmElement {
     const listed = [...(this.pinned ? [this.pinned.id] : []), ...this.order.filter((id) => id !== this.pinned?.id)];
     const actions = el("div", { class: "tpl-actions" },
       this.checkbox(listed, t("tpl-ui-select-all"), "all"), " ", t("tpl-ui-selected", { count: n }), " ",
-      el("button", { type: "button", class: "tpl-retry-selected", "data-focus": "retry", disabled: this.busy || !n, onclick: () => void this.act("retry") }, t("tpl-ui-retry")),
+      el("button", { type: "button", class: "tpl-retry-selected", "data-focus": "retry", disabled: this.busy || !n, onclick: () => { this.focusNext = "retry"; void this.act("retry"); } }, t("tpl-ui-retry")),
       el("button", { type: "button", class: "tpl-discard-selected", "data-focus": "discard", disabled: this.busy || !n,
         onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.focusNext = "ask:no"; this.draw(); } } }, t("tpl-ui-discard")),
       this.asking

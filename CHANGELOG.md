@@ -8,9 +8,10 @@ Small fixes of the pages; nothing else changes. Same kernel and modules as 0.3.0
   that opened it, in the steward's list and in `<tpl-resolve>`.
 - "Saved." shows once in the node the frame builds again within a few seconds after a save, not
   on a later visit.
-- After an action, the focus stays on the control that had it while the wished one is locked;
-  when the buttons stay locked after "Retry" or "Discard" (nothing selected any more), it goes to
-  "Select all", and in `<tpl-resolve>` to the result.
+- In the steward's list, after "Retry" or "Discard" for the selection, the focus goes back to
+  the button; when the buttons stay locked (nothing selected any more), it goes to "Select all".
+  Known limit: when a document leaves the list or `<tpl-resolve>` after its action, the focus is
+  not yet moved to the result.
 - A new asset is checked against the template's asset names as `request` checks them: the
   attribute `name`, compared exactly (case matters); `template` is not allowed as a name.
 
