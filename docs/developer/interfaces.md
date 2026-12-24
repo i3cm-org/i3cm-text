@@ -92,8 +92,8 @@ What a caller can rely on:
   edition published later never changes it.
 - **`state` of the answer is `open` or `rejected`.** A limit of the processing (data over 4 MiB,
   more than 100 objects at a followed reference end) does not refuse the request: the document
-  carries `rejectedWith`, `dataHash` is `null`, and it fails once a drone of its worker has reported
-  it. Refused are only rights, target and form.
+  carries `rejectedWith`, `dataHash` is `null`, and the module reports it as failed within a
+  minute (schedule `failRejected`). Refused are only rights, target and form.
 - **Progress is asked, not read.** `state` answers `open`, `rejected`, `failed`, `done` or `none`,
   with the edition and its number, never data. `runState` counts the documents of a run, at most
   500 per call.
@@ -165,7 +165,9 @@ Final error ids of `renderInput`: `tpl.rejected`, `tpl.broken_rendering`, `tpl.t
 **The operations drone `templates-run`** (profile `tpl:producer`): filter `@tpl:runPending` on
 `tpl:RunPending`; step `tpl:stepRun {id, tx?, portion}` → `{more, tx, progress}`; clean-up
 `tpl:failRun {id, tx?, kind, error}` → `{}`; no done operation. An error of `stepRun` with
-`params.final: true` → `failRun` with `kind: "failed"`, then the kernel's `fail` with `final`;
+An error that ends the run for good `stepRun` reports to the kernel itself (final, under the
+drone's lock) and answers `{"more": false}`; only when that report fails does it answer the error
+with `params.final: true` → `failRun` with `kind: "failed"`, then the kernel's `fail` with `final`;
 otherwise `kind: "retry"` and `fail` without `final`. Final ids: `tpl.missing_data`,
 `tpl.not_readable`, `tpl.mark_denied`, `tpl.no_target_rights`, `tpl.bad_run`. `tx` is always
 empty.

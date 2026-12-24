@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 
 use crate::view::{attr, attr_i64, carries, has_text, part, refs};
 use crate::{
-    ATTEMPT, DEADLINE, LINK_RENDERING_EDITION, LINK_RENDERING_REQUESTER, LINK_RENDERING_RUN,
-    LINK_RENDERING_TEMPLATE, RENDERING, RESOLVE, ROLE_STEWARD, TASK, TEXT_DATA, TEXT_REJECTED,
+    ATTEMPT, DEADLINE, Host, LINK_RENDERING_EDITION, LINK_RENDERING_REQUESTER, LINK_RENDERING_RUN,
+    LINK_RENDERING_TEMPLATE, MODULE_TOOL, MODULE_VERSION, RENDERING, RENDERING_FAILURE, RESOLVE,
+    ROLE_STEWARD, TASK, TEXT_DATA, TEXT_REJECTED, error, error_id,
 };
 
 /// The error id of a failure whose message does not start with one.
@@ -234,4 +235,136 @@ pub(crate) fn task_values(subject: &str, role: &str) -> Value {
 /// the document's title or the worker's description (whoever reads tasks reads the subject).
 pub(crate) fn failure_subject(template_name: &str, error_id: &str) -> String {
     format!("{template_name}: {error_id}")
+}
+
+/// The fixed texts of the ids a document is rejected with (`rejectedWith`), as the module reports
+/// them to the kernel. Never anything of the document: its `rejectedDetail` stays at the document.
+pub const REJECTED_TEXTS: [(&str, &str); 4] = [
+    (
+        "tpl.data_too_large",
+        "the data of the document are larger than the module takes; discard it and ask for it again with less data",
+    ),
+    (
+        "tpl.too_many_objects",
+        "a reference end the data rule follows holds more objects than the module takes; discard it and ask for it again",
+    ),
+    (
+        "tpl.no_current",
+        "the series had no edition in force for the document; retry it in the failure list once the series has one, or discard it and ask for it again",
+    ),
+    (
+        "tpl.template_changed",
+        "the template changed after the document was asked for; retry it in the failure list to make it from the edition in force, or discard it and ask for it again",
+    ),
+];
+/// The text of an id without a fixed text (stock of earlier versions).
+pub const REJECTED_OTHER: &str = "rejected by the module";
+/// Longest message the module reports, in characters.
+pub const MAX_MESSAGE: usize = 900;
+/// Documents of `@tpl:rejected` one pass reads.
+pub const REJECTED_READ: u64 = 200;
+/// Documents one pass reports.
+pub const REJECTED_REPORT: usize = 50;
+/// Time one pass reports for, in milliseconds.
+pub const REJECTED_MS: u64 = 5_000;
+
+/// The message for a document rejected with `id`: `<id>: <fixed text>`, at most
+/// [`MAX_MESSAGE`] characters.
+pub fn rejected_message(id: &str) -> String {
+    let text = REJECTED_TEXTS
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map_or(REJECTED_OTHER, |(_, t)| t);
+    format!("{id}: {text}").chars().take(MAX_MESSAGE).collect()
+}
+
+/// A failed attempt as the module reports it, final.
+pub(crate) fn final_report(type_: &str, message: &str) -> Value {
+    json!({ "type": type_, "message": message, "final": true, "tool": MODULE_TOOL,
+        "toolVersion": MODULE_VERSION })
+}
+
+/// What one pass over rejected documents did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RejectedPass {
+    pub reported: usize,
+    pub skipped: usize,
+}
+
+/// Reports documents with `rejectedWith` to the kernel as failed for good, as the carrier: at
+/// most [`REJECTED_REPORT`] and [`REJECTED_MS`]. A document the kernel refuses (locked, failed
+/// already, any other error) is passed over and counted in `skipped`; when the kernel refuses
+/// the message, once more with the text of [`crate::parts::REJECTED`]. Writes nothing in the
+/// open order.
+pub fn fail_rejected(system: &dyn Host, ids: &[String]) -> RejectedPass {
+    let start = system.clock_ms();
+    let mut pass = RejectedPass::default();
+    for id in ids {
+        if pass.reported >= REJECTED_REPORT
+            || system.clock_ms().saturating_sub(start) >= REJECTED_MS
+        {
+            break;
+        }
+        let Ok(view) = system.get(id) else {
+            pass.skipped += 1;
+            continue;
+        };
+        let Some(rejected) = attr(&view, RENDERING, "rejectedWith") else {
+            continue;
+        };
+        if carries(&view, RENDERING_FAILURE) {
+            pass.skipped += 1;
+            continue;
+        }
+        let mut r = system.fail(id, &final_report(RENDERING, &rejected_message(rejected)));
+        if matches!(&r, Err(e) if error_id(e).as_deref() == Some("failure.bad_message")) {
+            let fallback = format!("{REJECTED}: {REJECTED_OTHER}");
+            r = system.fail(id, &final_report(RENDERING, &fallback));
+        }
+        match r {
+            Ok(_) => pass.reported += 1,
+            Err(_) => pass.skipped += 1,
+        }
+    }
+    pass
+}
+
+/// The schedule `failRejected` (every minute, as the carrier): reports up to
+/// [`REJECTED_REPORT`] of the first [`REJECTED_READ`] documents of `@tpl:rejected`. Answers
+/// `{reported, skipped, stuck?}`; `stuck` names how many could not be reported when a whole read
+/// could not (`tpl.fail_rejected_stuck`). Another account gets `tpl.not_found`.
+pub fn fail_rejected_op(
+    caller: &dyn Host,
+    system: &dyn Host,
+    _params: &Value,
+) -> Result<Value, String> {
+    if caller.me() != system.me() {
+        return Err(error(
+            "tpl.not_found",
+            "no such operation",
+            json!({ "op": "failRejected", "hint": "the module runs it on its own every minute" }),
+        ));
+    }
+    let page = system.query(
+        RENDERING,
+        &json!({ "where": "@tpl:rejected", "limit": REJECTED_READ }),
+    )?;
+    let ids: Vec<String> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
+        .collect();
+    let pass = fail_rejected(system, &ids);
+    let mut out = json!({ "reported": pass.reported, "skipped": pass.skipped });
+    if pass.skipped as u64 >= REJECTED_READ {
+        // the module's log: the result of the schedule's run, and the error output
+        eprintln!(
+            "tpl.fail_rejected_stuck: {} rejected documents could not be reported",
+            pass.skipped
+        );
+        out["stuck"] = json!({ "errorId": "tpl.fail_rejected_stuck", "count": pass.skipped });
+    }
+    Ok(out)
 }

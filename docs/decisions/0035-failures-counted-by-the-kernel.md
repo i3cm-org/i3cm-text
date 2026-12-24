@@ -2,7 +2,9 @@
 
 - Status: accepted (`tpl` 0.5.0-alpha.1, kernel 0.13.0-alpha.1); open to revision when module code
   can report a failure to the kernel; item 5 changed by
-  [0038](0038-drones-lock-and-report-without-write.md)
+  [0038](0038-drones-lock-and-report-without-write.md); errors known at the request and the
+  final errors of runs are reported by the module since
+  [0039](0039-the-module-reports-the-failures-it-knows.md)
 - Date: 2026-12-24
 
 ## Context

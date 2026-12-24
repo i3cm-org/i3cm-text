@@ -35,7 +35,9 @@
 //! * `onFailure`, when the kernel attaches a failure type: the task for the steward (a document)
 //!   or for the requester and the role (a run).
 //! * `onResolve`, when a failure type or the processing type comes off: takes the module's task
-//!   off; after the kernel discarded a document's rendering, deletes the empty document.
+//!   off; after the kernel discarded a document's rendering, deletes the empty document; after a
+//!   retry of a document the module rejected, makes it from the edition in force again where
+//!   the reason can be mended. It reads nothing for an ordinary write.
 
 use std::collections::BTreeSet;
 
@@ -854,6 +856,46 @@ fn end_discarded(system: &dyn Host, view: &Value, id: &str) -> Result<(), String
     Ok(())
 }
 
+/// The operations that bring a rejected document back to its drone, after the kernel's failure
+/// came off: the reason can be mended (not one of [`REQUEST_REJECTIONS`], whose data are missing
+/// or too large), the document holds its data, and its series is in use with an edition in
+/// force. Then the rendering names that edition and its worker, and `rejectedWith` and its text
+/// go. Empty when the document stays rejected.
+fn rescue_ops(system: &dyn Host, view: &Value, id: &str) -> Vec<Value> {
+    let Some(rejected) = attr(view, RENDERING, "rejectedWith") else {
+        return vec![];
+    };
+    if REQUEST_REJECTIONS.contains(&rejected) || !has_text(view, TEXT_DATA) {
+        return vec![];
+    }
+    let Some(series_id) = refs(view, "template").into_iter().next() else {
+        return vec![];
+    };
+    let Ok(series) = system.get(&series_id) else {
+        return vec![];
+    };
+    if part(&series, TEMPLATE).is_none() || !converted(&series) || carries(&series, RETIRED) {
+        return vec![];
+    }
+    let Some(edition_id) = current(&series) else {
+        return vec![];
+    };
+    let Ok(edition) = system.get(&edition_id) else {
+        return vec![];
+    };
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { RENDERING: {
+        "worker": worker_of(&edition), "rejectedWith": null } } })];
+    ops.extend(crate::parts::end_text(view, id, TEXT_REJECTED));
+    if refs(view, "edition").first() != Some(&edition_id) {
+        ops.push(crate::parts::unlink_all(id, crate::LINK_RENDERING_EDITION));
+        ops.push(
+            json!({ "op": "link", "reference": crate::LINK_RENDERING_EDITION,
+            "from": id, "to": edition_id }),
+        );
+    }
+    ops
+}
+
 pub fn on_resolve(
     caller: &dyn Host,
     system: &dyn Host,
@@ -867,19 +909,34 @@ pub fn on_resolve(
     )?;
     let type_name = params.get("typeName").and_then(Value::as_str).unwrap_or("");
     let carrier = system.me();
+    // what the hook acts on is known from its parameters: an ordinary write reads nothing
+    let update = params.get("on").and_then(Value::as_str) == Some("update");
+    if update {
+        let discarding = params
+            .pointer(&format!("/op/types/{RENDERING_FAILURE}/resolution"))
+            .and_then(Value::as_str)
+            == Some("discarded");
+        if !discarding {
+            return Ok(json!({}));
+        }
+    } else if ![
+        RENDERING_FAILURE,
+        RENDERING,
+        RUN_PENDING_FAILURE,
+        RUN_PENDING,
+    ]
+    .contains(&type_name)
+    {
+        return Ok(json!({}));
+    }
     let Ok(view) = system.get(id) else {
         return Ok(json!({}));
     };
     // The kernel's discard notes its resolution in the failure first, while the rendering still
     // hangs on the document: an empty document the carrier may not delete gets its task now (a
     // task's role needs a type of the module on the object).
-    if params.get("on").and_then(Value::as_str) == Some("update") {
-        let discarding = params
-            .pointer(&format!("/op/types/{RENDERING_FAILURE}/resolution"))
-            .and_then(Value::as_str)
-            == Some("discarded");
-        if discarding
-            && carries(&view, RENDERING)
+    if update {
+        if carries(&view, RENDERING)
             && !has_content(&view)
             && !carries(&view, GENERATED)
             && !system.may(id, "delete").unwrap_or(false)
@@ -897,9 +954,17 @@ pub fn on_resolve(
         RENDERING_FAILURE if !carries(&view, RENDERING_FAILURE) => {
             if !carries(&view, RENDERING) {
                 end_discarded(system, &view, id)?;
-            } else if own_task(&view) && attr(&view, TASK, "subject") != Some(EMPTY_DOCUMENT) {
-                let ops = release_task(&view, id);
-                system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+            } else {
+                // a document the module rejected is made from the edition in force again, if it
+                // can be (retry in the failure list); otherwise it fails again by `failRejected`
+                let mut ops = rescue_ops(system, &view, id);
+                if own_task(&view) && attr(&view, TASK, "subject") != Some(EMPTY_DOCUMENT) {
+                    ops.extend(release_task(&view, id));
+                }
+                if !ops.is_empty() {
+                    system
+                        .order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+                }
             }
         }
         // The rendering was taken off by someone else than the module: the kernel's "discard"

@@ -79,8 +79,7 @@ The rights row by row: [MODULE.md, Profiles and the carrier](../../MODULE.md#pro
 
 ## Filters and aspects
 
-Filters: `@tpl:toRender`, `@tpl:toRenderOffice`, `@tpl:toRenderLatex` (former names
-`@tpl:openRenderings`, `@tpl:openOfficeRenderings`, `@tpl:openLatexRenderings` in this version
-only), `@tpl:failedRenderings`, `@tpl:runPending`, `@tpl:activeTemplates`. Aspects: `templates`
+Filters: `@tpl:toRender`, `@tpl:toRenderOffice`, `@tpl:toRenderLatex` (without documents the
+module rejected), `@tpl:rejected` (rejected and not reported yet), `@tpl:failedRenderings`, `@tpl:runPending`, `@tpl:activeTemplates`. Aspects: `templates`
 (series with their editions and assets), `runs`, `renderings`. See
 [MODULE.md, Filters and aspects](../../MODULE.md#filters-and-aspects).

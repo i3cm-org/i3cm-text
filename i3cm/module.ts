@@ -1,4 +1,4 @@
-import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
 export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.1", minKernel: "0.13.0" };
 
@@ -181,6 +181,9 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  *   result as the document's content and attaches `tpl:Generated`; failed attempts go to the
  *   kernel (`POST /v1/objects/{id}/fail`);
  * - `stepRun {id, tx?, portion}` and `failRun {id, tx?, kind, error}` for the operations drone.
+ * Schedule:
+ * - `failRejected` reports the documents the module rejected (`rejectedWith`) to the kernel as
+ *   failed, every minute, as the carrier; another account gets `tpl.not_found`.
  * For module administrators:
  * - `upgradeStock {next?, limit?, retryFailed?}` brings the stock of earlier versions over, one
  *   budgeted part per call; call it again with `next` while the answer says `more`.
@@ -208,6 +211,7 @@ export const operations: OperationDef[] = [
   { name: "proof", impersonates: ["system"] },
   { name: "cloneAsNew", impersonates: ["system"] },
   { name: "upgradeStock", impersonates: ["system"] },
+  { name: "failRejected", impersonates: ["system"] },
   { name: "guardMarker", hookOnly: true, impersonates: ["system"] },
   { name: "guardRendering", hookOnly: true, impersonates: ["system"] },
   { name: "checkRendering", hookOnly: true, impersonates: ["system"] },
@@ -274,20 +278,20 @@ export const hooks: HookDef[] = [
   { type: "tpl:Run", on: "detach", phase: "after", op: "onResolve" },
 ];
 
+/** The module reports what it rejected itself, every minute (see `failRejected`). */
+export const schedules: ScheduleDef[] = [{ op: "failRejected", rrule: "FREQ=MINUTELY" }];
+
 export const filters: Record<string, FilterDef> = {
   /** The work list of drones running the worker `templates` (Typst; DOCX without PDF). Documents
-   *  with an open failure or in their waiting time are left out by the kernel's lock. */
-  toRender: { type: "tpl:Rendering", where: "worker = 'templates' and _frozen = false" },
+   *  with an open failure or in their waiting time are left out by the kernel's lock; documents
+   *  the module rejected are no work of a drone (the module reports them itself). */
+  toRender: { type: "tpl:Rendering", where: "worker = 'templates' and _frozen = false and rejectedWith.empty()" },
   /** The work list of drones running `templates-office` (DOCX and ODT to PDF with LibreOffice). */
-  toRenderOffice: { type: "tpl:Rendering", where: "worker = 'templates-office' and _frozen = false" },
+  toRenderOffice: { type: "tpl:Rendering", where: "worker = 'templates-office' and _frozen = false and rejectedWith.empty()" },
   /** The work list of drones running `templates-latex` (LaTeX to PDF with pdfLaTeX). */
-  toRenderLatex: { type: "tpl:Rendering", where: "worker = 'templates-latex' and _frozen = false" },
-  /** Former name of `toRender`, kept for this version only. */
-  openRenderings: { type: "tpl:Rendering", where: "worker = 'templates' and _frozen = false" },
-  /** Former name of `toRenderOffice`, kept for this version only. */
-  openOfficeRenderings: { type: "tpl:Rendering", where: "worker = 'templates-office' and _frozen = false" },
-  /** Former name of `toRenderLatex`, kept for this version only. */
-  openLatexRenderings: { type: "tpl:Rendering", where: "worker = 'templates-latex' and _frozen = false" },
+  toRenderLatex: { type: "tpl:Rendering", where: "worker = 'templates-latex' and _frozen = false and rejectedWith.empty()" },
+  /** Documents the module rejected and has not reported yet: the work list of `failRejected`. */
+  rejected: { type: "tpl:Rendering", where: "rejectedWith.exists() and failedAt.empty()" },
   /** Failed documents, for the role `tpl:steward` in the rooms it is assigned at. */
   failedRenderings: { type: "tpl:Rendering", where: "failedAt.exists()" },
   /** The work list of the operations drone (`templates-run`). */

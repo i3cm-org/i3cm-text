@@ -13,6 +13,12 @@ locks by filter through a marker type).
   counted attempt per lock and object (a repeat answers `"counted": false`).
 - **`stepRun` and `failRun` ask for `create` on `tpl:RunAttempt`** instead of `write` on
   `tpl:RunPending`.
+- **`stepRun` reports an error that ends a run itself** (the kernel's `fail` with `final`, under the
+  drone's lock) and answers `{"more": false}`; the error with `params.final` comes only when that
+  report fails.
+- **The filter aliases `@tpl:openRenderings`, `@tpl:openOfficeRenderings`,
+  `@tpl:openLatexRenderings` are gone**; `@tpl:toRender`, `@tpl:toRenderOffice` and
+  `@tpl:toRenderLatex` leave out documents the module rejected.
 
 Changes:
 
@@ -24,6 +30,14 @@ Changes:
   that a run is created by the carrier and that `tpl:RunPending` comes off past it only with the
   kernel's failure type.
 - **New marker type `tpl:RunAttempt`**, never attached (`guardMarker`).
+- **New schedule `failRejected`** (every minute, as the carrier) and filter `@tpl:rejected`: the
+  module reports documents with `rejectedWith` to the kernel as failed, with a fixed text and
+  without `rejectedDetail`.
+- **A rejected document can be retried in the kernel's failure list**: `onResolve` makes it from
+  the edition in force where the reason can be mended.
+- `onResolve` reads nothing for an ordinary write.
+- An object that cannot be read in phase `create` of a run is noted and reported, also with an
+  operation as data rule (it passed unchanged and not final before).
 - The operations component uses WIT `i3cm:module@0.13.0`.
 
 ## 0.5.0-alpha.1 (unreleased)

@@ -333,17 +333,12 @@ fn t07(cat: &Catalog) {
     let w = &s.w;
     let d = ask(&s, "N", &s.doc);
     let lists = |who: &str| -> Vec<&'static str> {
-        [
-            "toRender",
-            "toRenderOffice",
-            "toRenderLatex",
-            "openRenderings",
-        ]
-        .into_iter()
-        .filter(|f| listed(w, who, f).contains(&d))
-        .collect()
+        ["toRender", "toRenderOffice", "toRenderLatex", "rejected"]
+            .into_iter()
+            .filter(|f| listed(w, who, f).contains(&d))
+            .collect()
     };
-    assert_eq!(lists(DRONE), vec!["toRender", "openRenderings"]);
+    assert_eq!(lists(DRONE), vec!["toRender"]);
     // a person does not see the part
     assert!(lists("N").is_empty());
     // frozen before the module made them `@noFreeze`: in no list

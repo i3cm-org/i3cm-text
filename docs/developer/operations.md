@@ -32,6 +32,11 @@ with a JSON body. Every parameter, answer and error is specified in
 | `store` | renderer drone | sets the result as the content, takes `tpl:Rendering` off, attaches `tpl:Generated` |
 | `stepRun`, `failRun` | operations drone | the next portion of a run; clean-up after a failed step (writes nothing) |
 | `upgradeStock` | `tpl:admin`, tenant administrators | brings the stock of earlier versions over, a budgeted part per call |
+| `failRejected` | the schedule, every minute, as the carrier | reports documents the module rejected (`rejectedWith`) to the kernel as failed; up to 50 per run; another account gets `tpl.not_found` |
+
+`stepRun` reports an error that ends a run to the kernel's `fail` itself (`final`, with the
+drone's handle under its lock, without a lock with the carrier's) and answers `{"more": false}`.
+A call that reports with `fail` writes nothing of that object in its own order.
 
 `tpl:fail` is gone: drones report failed attempts to the kernel (`POST /v1/objects/{id}/fail`).
 

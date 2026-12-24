@@ -202,6 +202,8 @@ pub struct World {
     write_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
     create_fails: RefCell<BTreeMap<String, String>>,
+    /// Texts a message of `fail` must not contain (`failure.bad_message`).
+    bad_messages: RefCell<Vec<String>>,
     /// The clock of `clock_ms`, and how far each reading moves it on.
     clock: Cell<u64>,
     tick: Cell<u64>,
@@ -318,6 +320,7 @@ impl World {
             may_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
+            bad_messages: RefCell::new(vec![]),
             clock: Cell::new(0),
             tick: Cell::new(0),
             poison: RefCell::new(None),
@@ -505,6 +508,17 @@ impl World {
             .insert(text_type.into(), text.into());
     }
 
+    /// Takes a text off an object, without hooks or rights.
+    pub fn remove_text(&self, id: &str, text_type: &str) {
+        self.st
+            .borrow_mut()
+            .objects
+            .get_mut(id)
+            .unwrap()
+            .texts
+            .remove(text_type);
+    }
+
     /// Deletes a room (and nothing in it).
     pub fn delete_room(&self, id: &str) {
         self.st.borrow_mut().rooms.remove(id);
@@ -626,6 +640,12 @@ impl World {
             Some(e) => f.insert(id.into(), e.into()),
             None => f.remove(id),
         };
+    }
+
+    /// From now on the kernel refuses a message of `fail` that contains `text`
+    /// (`failure.bad_message`), as it refuses one it takes for content of the object.
+    pub fn refuse_messages_with(&self, text: &str) {
+        self.bad_messages.borrow_mut().push(text.into());
     }
 
     /// Creating an object of `type_` fails with `error_id`; `None` ends that.
@@ -2678,6 +2698,14 @@ impl World {
                     "a message has 1 to 1000 characters",
                 ));
             }
+            if self
+                .bad_messages
+                .borrow()
+                .iter()
+                .any(|t| message.contains(t.as_str()))
+            {
+                return Err(kerr("failure.bad_message", "the message is refused"));
+            }
             let now = self.clock.get();
             let attempts;
             let failed;
@@ -3045,6 +3073,7 @@ impl World {
             "proof" => crate::proof(&caller, &system(), params, NOW),
             "cloneAsNew" => crate::clone_as_new(&caller, &system(), params),
             "upgradeStock" => crate::upgrade_stock(&caller, &system(), params, NOW),
+            "failRejected" => crate::fail_rejected(&caller, &system(), params),
             "guardMarker" => crate::guard_marker(params),
             "guardRendering" => crate::guard_rendering(&caller, &system(), params),
             "guardRunWrite" => crate::guard_run_write(&caller, &system(), params),

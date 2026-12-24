@@ -52,7 +52,8 @@ New records start from [the template](0000-template.md).
 | [0032](0032-job-type-goes-once-no-tenant-holds-a-job.md) | The job type of 0.2 goes once no tenant holds a job | accepted; removal in a later version |
 | [0033](0033-a-template-is-a-series-with-frozen-editions.md) | A template is a series with frozen editions; only the carrier freezes | accepted |
 | [0034](0034-the-requester-names-the-edition.md) | The requester names the edition, and a hook checks it | accepted; supersedes 0010 |
-| [0035](0035-failures-counted-by-the-kernel.md) | Failures are counted by the kernel; errors known at the request wait for the drone | accepted |
+| [0035](0035-failures-counted-by-the-kernel.md) | Failures are counted by the kernel; errors known at the request wait for the drone | accepted; changed by 0038 and 0039 |
 | [0036](0036-batch-runs-created-by-the-carrier.md) | Batch runs are created by the carrier for the operations drone | accepted; supersedes 0027 for new runs |
 | [0037](0037-the-stock-moves-per-template.md) | The stock moves per template | accepted |
 | [0038](0038-drones-lock-and-report-without-write.md) | Drones lock and report without write | accepted; changes 0035 |
+| [0039](0039-the-module-reports-the-failures-it-knows.md) | The module reports the failures it knows | accepted; changes 0035 |

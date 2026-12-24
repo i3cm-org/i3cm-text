@@ -152,6 +152,22 @@ fn orders(w: &World) -> Vec<String> {
         .collect()
 }
 
+/// The step that fails the run for good: the module rolls back, reports the failed attempt to
+/// the kernel itself, final, and answers `more: false`; the failure's message starts with
+/// `error_id`.
+fn fails_for_good(w: &World, run: &str, error_id: &str) {
+    let r = ok(step(w, run));
+    assert_eq!(r, json!({ "more": false, "tx": null }));
+    let o = w.obj(run).unwrap();
+    assert!(
+        o.carries(RUN_PENDING_FAILURE),
+        "the module reported the failure"
+    );
+    let m = o.parts[RUN_PENDING_FAILURE]["message"].as_str().unwrap();
+    assert!(m.starts_with(&format!("{error_id}: ")), "{m}");
+    assert_eq!(o.parts[RUN_PENDING_FAILURE]["final"], true);
+}
+
 /// A run over `count` new objects, selection complete.
 fn started(s: &Setup, count: usize) -> String {
     objects(s, "r", count);
@@ -623,28 +639,19 @@ fn an_object_the_drone_cannot_read_stops_the_run_with_a_final_error() {
     let missing: Value = serde_json::from_str(&w.obj(&run).unwrap().texts["tpl:missing"]).unwrap();
     assert_eq!(missing[0]["id"], json!(list[1]));
     assert_eq!(missing[0]["reason"], "not_readable");
-    // the next call answers the error, final, and writes nothing
+    // the next call reports the error to the kernel, final; the drone reports nothing
     w.clear_calls();
-    let e = err(step(w, &run));
-    assert_eq!(eid(&e), "tpl.not_readable");
-    assert_eq!(e["params"]["final"], true);
-    assert!(orders(w).is_empty());
+    fails_for_good(w, &run, "tpl.not_readable");
+    assert!(
+        orders(w).iter().all(|o| !o.starts_with(PRODUCER)),
+        "{:?}",
+        orders(w)
+    );
     assert!(run_documents(w, &run).is_empty());
-    // failRun writes nothing; the drone reports to the kernel with final
-    ok(w.call(
-        PRODUCER,
-        "failRun",
-        json!({ "id": run, "kind": "failed", "error": e }),
-    ));
-    assert!(orders(w).is_empty());
-    let f = ok(w.fail_locked(
-        PRODUCER,
-        &run,
-        RUN_PENDING,
-        "tpl.not_readable: the drone's account cannot read objects of the run",
-        true,
-    ));
-    assert_eq!(f["failed"], true);
+    assert_eq!(
+        part(w, &run, RUN_PENDING_FAILURE)["message"],
+        "tpl.not_readable: the drone's account cannot read objects of the run"
+    );
     let o = w.obj(&run).unwrap();
     assert!(o.carries(RUN_PENDING_FAILURE));
     // all entries unreadable: the task goes to the administrators
@@ -663,6 +670,58 @@ fn an_object_the_drone_cannot_read_stops_the_run_with_a_final_error() {
         eid(&err(w.call("N", "cancelRun", json!({ "run": run })))),
         "tpl.kernel_resolves"
     );
+}
+
+/// A run whose second object the drone cannot read, noted by the first step.
+fn noted_run(s: &Setup) -> String {
+    let w = &s.w;
+    let list = objects(s, "n", 3);
+    let run = run_id(&ok(start(s, "N", json!({ "objects": list }))));
+    w.fail_get(&list[1], Some("object.not_found"));
+    assert_eq!(ok(step(w, &run))["more"], true);
+    run
+}
+
+#[test]
+fn the_step_reports_the_failure_under_the_drones_lock() {
+    let s = world();
+    let w = &s.w;
+    let run = noted_run(&s);
+    let (lock, taken) = w.lock(PRODUCER, "tpl:runPending");
+    assert_eq!(taken, vec![run.clone()]);
+    fails_for_good(w, &run, "tpl.not_readable");
+    // the attempt of this lock is counted: a report of the drone would not count again
+    let f = ok(w.fail(PRODUCER, &run, RUN_PENDING, "tpl.not_readable: x", true));
+    assert_eq!(f["counted"], false);
+    assert_eq!(part(w, &run, RUN_PENDING_FAILURE)["attempts"], 1);
+    w.unlock(&lock);
+    // a further step finds the failure and answers so
+    assert!(w.lockable(PRODUCER, "tpl:runPending").is_empty());
+}
+
+#[test]
+fn without_a_lock_the_carrier_reports() {
+    let s = world();
+    let w = &s.w;
+    let run = noted_run(&s);
+    fails_for_good(w, &run, "tpl.not_readable");
+    let t = w.calls();
+    assert!(
+        t.iter().any(|c| c.starts_with(&format!("{SYSTEM} fail"))),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn when_the_report_fails_the_drone_gets_the_final_error() {
+    let s = world();
+    let w = &s.w;
+    let run = noted_run(&s);
+    w.refuse_messages_with("tpl.not_readable");
+    let e = err(step(w, &run));
+    assert_eq!(eid(&e), "tpl.not_readable");
+    assert_eq!(e["params"]["final"], true);
+    assert!(!w.obj(&run).unwrap().carries(RUN_PENDING_FAILURE));
 }
 
 #[test]
@@ -685,9 +744,7 @@ fn the_check_goes_over_every_object_before_the_run_fails() {
     assert_eq!(part(w, &run, RUN_MISSING)["count"], 2);
     let r = ok(step(w, &run));
     assert_eq!(r["progress"]["done"], 450);
-    let e = err(step(w, &run));
-    assert_eq!(eid(&e), "tpl.not_readable");
-    assert_eq!(e["params"]["final"], true);
+    fails_for_good(w, &run, "tpl.not_readable");
     let missing: Value = serde_json::from_str(&w.obj(&run).unwrap().texts["tpl:missing"]).unwrap();
     assert_eq!(missing.as_array().unwrap().len(), 2);
     assert!(run_documents(w, &run).is_empty());
@@ -709,10 +766,16 @@ fn documents_discarded_from_a_run_are_counted_and_not_made_again() {
     // the drone loses an object of the next portion; fixed, the requester retries
     w.fail_get(&list[55], Some("object.not_found"));
     ok(step(w, &run));
-    assert!(err(step(w, &run))["params"]["final"] == true);
+    fails_for_good(w, &run, "tpl.not_readable");
     w.fail_get(&list[55], None);
-    let r = ok(w.call("N", "retryRun", json!({ "run": run })));
-    assert_eq!(r["done"], 50, "created survives the discarded document");
+    // the kernel's failure list lets it go on from where its documents end
+    w.assign("A", "tpl:admin", None);
+    ok(w.resolve("A", &run, RUN_PENDING_FAILURE, "retry"));
+    assert_eq!(
+        part(w, &run, RUN_PENDING)["done"],
+        50,
+        "created survives the discarded document"
+    );
     let answers = drive(w, &run);
     assert!(answers.iter().all(Result::is_ok), "{answers:?}");
     assert_eq!(
@@ -761,16 +824,7 @@ fn a_data_problem_gives_the_task_to_the_requester_and_the_steward() {
     .unwrap();
     // the check goes over the objects first; then the run fails
     assert_eq!(ok(step(w, &run))["more"], true);
-    let e = err(step(w, &run));
-    assert_eq!(eid(&e), "tpl.missing_data");
-    assert_eq!(e["params"]["final"], true);
-    ok(w.fail_locked(
-        PRODUCER,
-        &run,
-        RUN_PENDING,
-        "tpl.missing_data: lacking",
-        true,
-    ));
+    fails_for_good(w, &run, "tpl.missing_data");
     let o = w.obj(&run).unwrap();
     assert_eq!(o.parts[TASK]["role"], "tpl:steward");
     assert_eq!(o.ends("assignees"), vec!["N".to_string()]);
@@ -795,9 +849,7 @@ fn the_kernels_retry_lets_the_run_go_on_where_its_documents_end() {
         "the portion wrote nothing"
     );
     assert_eq!(part(w, &run, RUN)["created"], 50);
-    let e = err(step(w, &run));
-    assert_eq!(eid(&e), "tpl.not_readable");
-    ok(w.fail_locked(PRODUCER, &run, RUN_PENDING, "tpl.not_readable: x", true));
+    fails_for_good(w, &run, "tpl.not_readable");
     // the steward of the room may not resolve at the root; an administrator may
     w.account("ST");
     w.assign("ST", "tpl:steward", Some(&s.docs));
@@ -810,9 +862,13 @@ fn the_kernels_retry_lets_the_run_go_on_where_its_documents_end() {
     assert!(!o.carries(TASK));
     assert_eq!(o.parts[RUN_PENDING]["phase"], "check");
     assert_eq!(o.parts[RUN_PENDING]["done"], 50);
-    // the run still misses object 55: it is noted again; without it the run ends
+    // the run still misses object 55: it is noted again and the run fails once more
     let answers = drive(w, &run);
-    assert!(answers.last().unwrap().is_err());
+    assert_eq!(
+        answers.last().unwrap(),
+        &Ok(json!({ "more": false, "tx": null }))
+    );
+    assert!(w.obj(&run).unwrap().carries(RUN_PENDING_FAILURE));
     assert_eq!(run_documents(w, &run).len(), 50);
 }
 
@@ -826,9 +882,9 @@ fn retry_run_goes_on_from_created_after_the_data_are_fixed() {
     ok(step(w, &run));
     // the drone loses the right to read object 55, the run stops
     w.fail_get(&list[55], Some("object.not_found"));
-    ok(step(w, &run));
-    assert!(err(step(w, &run))["params"]["final"] == true);
-    // fixed, and retried by the requester before the drone reported to the kernel
+    assert_eq!(ok(step(w, &run))["more"], true);
+    assert!(w.obj(&run).unwrap().carries(RUN_MISSING));
+    // fixed, and retried by the requester before the next step reports the failure
     w.fail_get(&list[55], None);
     let r = ok(w.call("N", "retryRun", json!({ "run": run })));
     assert_eq!(r["done"], 50);
@@ -1007,8 +1063,9 @@ fn step_run_refuses_runs_of_the_old_form() {
     );
     w.link(&old, "tpl:Run.template", &s.t);
     w.link(&old, "tpl:Run.requestedBy", "N");
+    // the step reports the failure itself
+    fails_for_good(w, &old, "tpl.bad_run");
     for (who, op, p) in [
-        (PRODUCER, "stepRun", json!({ "id": old })),
         ("N", "retryRun", json!({ "run": old })),
         ("N", "cancelRun", json!({ "run": old })),
     ] {
@@ -1110,8 +1167,7 @@ pub(super) fn run_failure(cat: &Catalog) {
     w.fail_get(&list[1], Some("object.not_found"));
     ok(step(w, &run));
     assert!(w.obj(&run).unwrap().carries(RUN_MISSING));
-    assert_eq!(eid(&err(step(w, &run))), "tpl.not_readable");
-    ok(w.fail_locked(PRODUCER, &run, RUN_PENDING, "tpl.not_readable: x", true));
+    fails_for_good(w, &run, "tpl.not_readable");
     assert_eq!(part(w, &run, TASK)["role"], "tpl:admin");
     w.assign("A", "tpl:admin", None);
     ok(w.resolve("A", &run, RUN_PENDING_FAILURE, "retry"));

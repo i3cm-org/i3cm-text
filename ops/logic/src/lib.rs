@@ -46,6 +46,7 @@ pub use hooks::{
     guard_run_cancel, guard_run_delete, guard_run_write, on_failure, on_resolve,
 };
 pub use manage::{discard, retry, state};
+pub use parts::fail_rejected_op as fail_rejected;
 pub use request::request;
 pub use run::{cancel_run, fail_run, retry_run, run_state, start_run, step_run};
 pub use upgrade::upgrade_stock;
@@ -69,6 +70,10 @@ pub const RUN_CANCEL: &str = "tpl:RunCancel";
 pub const ATTEMPT: &str = "tpl:Attempt";
 /// Marks who may lock runs by filter and call `stepRun` and `failRun` (never attached).
 pub const RUN_ATTEMPT: &str = "tpl:RunAttempt";
+/// The version of the module, as it reports failures to the kernel (`toolVersion` of `fail`).
+pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The tool the module names in its reports to the kernel (`tool` of `fail`).
+pub const MODULE_TOOL: &str = "tpl";
 pub const RESOLVE: &str = "tpl:Resolve";
 pub const CONFIG: &str = "tpl:Config";
 pub const RUN: &str = "tpl:Run";

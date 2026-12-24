@@ -3,6 +3,7 @@ mod editions;
 mod failure_state;
 mod flow;
 mod own_rights;
+mod rejected;
 mod rooms;
 mod runs;
 mod spec;

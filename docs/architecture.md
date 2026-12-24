@@ -138,7 +138,8 @@ There is no queue beside the documents: what is still to be made is a document t
 `tpl:Rendering`, and what was made is one that carries `tpl:Generated`
 ([0023](decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). A limit of the
 processing (data over 4 MiB, more than 100 objects at a followed reference end) does not refuse
-the request: the document gets `rejectedWith` and waits until a drone reports it as final.
+the request: the document gets `rejectedWith`, and the module reports it as failed within a minute
+(schedule `failRejected`, [0039](decisions/0039-the-module-reports-the-failures-it-knows.md)).
 Callers ask how far a document or a run is with `tpl:state` and `tpl:runState`; they do not read
 `tpl:Rendering`.
 

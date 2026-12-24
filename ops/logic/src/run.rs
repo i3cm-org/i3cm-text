@@ -11,8 +11,11 @@
 //!   drone's rights and notes what cannot be made (`tpl:RunMissing`); phase `create` makes up to
 //!   50 documents and moves the counters in the same order. Every call writes its work and the
 //!   state in one order, or nothing; `portion` is not read and the answer is never `repeated`.
-//!   An error found by one call is answered by the next, with `params.final: true` and an id of
-//!   [`FINAL_IDS`]; errors of the kernel pass unchanged.
+//!   An error found by one call is reported by the next: the module reports the failed attempt
+//!   to the kernel itself, final (`fail` with the drone's handle, which holds the lock; without
+//!   a lock with the carrier's), and answers `{"more": false}`. Only when that report fails does
+//!   the error go to the drone, with `params.final: true` and an id of [`FINAL_IDS`]; errors of
+//!   the kernel pass unchanged.
 //! * `failRun {id, tx?, kind, error} -> {}`: nothing to roll back.
 //! * `retryRun {run}`, `cancelRun {run}`, `runState {run, after?}`.
 //!
@@ -28,7 +31,7 @@ use crate::data::{self, Rule};
 use crate::hooks::{may_end_run, not_requester, run_missing};
 use crate::legacy;
 use crate::manage::kernel_resolves;
-use crate::parts::{end_text, failure, own_task, release_task};
+use crate::parts::{end_text, failure, final_report, own_task, release_task};
 use crate::request::{
     Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops,
     local_prefix, mark, prepare_data, unreadable,
@@ -122,6 +125,34 @@ pub fn step_error(kind: StepError, run: &str, count: usize) -> String {
         description,
         json!({ "run": run, "count": count, "final": true, "hint": hint }),
     )
+}
+
+/// The one place a run fails for good: the module reports the failed attempt to the kernel,
+/// final, with the caller's handle (the drone holds the lock by filter; a report of the carrier
+/// would meet that lock), and with the carrier's when the caller may not (a call by hand without
+/// a lock). An open failure counts as reported. Answers `{"more": false}`; when the report fails
+/// otherwise, the error itself (`params.final: true`), and the drone reports. Nothing of the run
+/// is written in the same call.
+fn fail_final(caller: &dyn Host, system: &dyn Host, run: &str, e: String) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+    let id = v["error_id"].as_str().unwrap_or("tpl.bad_run");
+    let description = v["description"].as_str().unwrap_or("");
+    let message: String = format!("{id}: {description}")
+        .chars()
+        .take(crate::parts::MAX_MESSAGE)
+        .collect();
+    let report = final_report(RUN_PENDING, &message);
+    let mut r = caller.fail(run, &report);
+    if matches!(&r, Err(x) if error_id(x).as_deref() == Some("rights.denied")) {
+        r = system.fail(run, &report);
+    }
+    match r {
+        Ok(_) => Ok(json!({ "more": false, "tx": null })),
+        Err(x) if error_id(&x).as_deref() == Some("failure.open") => {
+            Ok(json!({ "more": false, "tx": null }))
+        }
+        Err(_) => Err(e),
+    }
 }
 
 fn no_run(id: &str) -> String {
@@ -684,7 +715,7 @@ pub fn step_run(
         return Err(no_run(id));
     }
     if !is_new(&view) {
-        return Err(bad_run(id));
+        return fail_final(caller, system, id, bad_run(id));
     }
     let done_answer = json!({ "more": false, "tx": null });
     if !carries(&view, RUN_PENDING) {
@@ -717,7 +748,7 @@ pub fn step_run(
             )
         });
         if phase != "check" || done >= selected.len() || count >= MAX_MISSING || room_problem {
-            return Err(e);
+            return fail_final(caller, system, id, e);
         }
     }
     let mark_param: Option<Value> = if has_text(&view, TEXT_MARK) {
@@ -810,14 +841,20 @@ pub fn step_run(
         }
         let object = &selected[pos];
         let ids = vec![object.clone()];
+        // an object that cannot be read is noted, whatever the data rule (an operation as data
+        // rule would otherwise get the error unchanged and not final)
         let read = if caller.get(object).is_err() {
             Err(not_readable(object))
         } else {
             data::read(caller, &template.rule, &ids)
         };
+        let gone = read
+            .as_ref()
+            .err()
+            .is_some_and(|e| error_id(e).as_deref() == Some("tpl.not_readable"));
         let prepared: Prepared = match prepare_data(&template, read, None) {
             Ok(p) => p,
-            Err(e) if matches!(template.rule, Rule::Op { .. }) => return Err(e),
+            Err(e) if !gone && matches!(template.rule, Rule::Op { .. }) => return Err(e),
             Err(e) => {
                 // something that was there in phase check is gone: note it, write nothing else
                 let eid = error_id(&e).unwrap_or_default();
