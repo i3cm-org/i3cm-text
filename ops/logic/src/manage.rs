@@ -250,6 +250,7 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         });
     }
     let mut discarded = vec![];
+    let mut guarded = std::collections::BTreeSet::new();
     for d in doomed {
         let unlinks: Vec<Value> = d
             .runs
@@ -261,8 +262,13 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
             .collect();
         let mut guard = serde_json::Map::new();
         guard.insert(d.id.clone(), json!(d.version));
+        // A run is guarded only in the first order that touches it: ending a link changes the
+        // version of the run, so a second document of the same run would fail on the version read
+        // before the first write.
         for (r, v) in &d.runs {
-            guard.insert(r.clone(), json!(v));
+            if guarded.insert(r.clone()) {
+                guard.insert(r.clone(), json!(v));
+            }
         }
         let delete = json!({ "op": "delete", "id": d.id });
         if d.by_carrier {

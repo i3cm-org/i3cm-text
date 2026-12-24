@@ -640,6 +640,12 @@ pub(crate) fn mark(params: &Value) -> Result<Option<Mark>, String> {
         }
         Some(_) => return Err(bad_mark("mark.links is not an object")),
     }
+    // the module's own links (template, requester) are set by the module only
+    if links.iter().any(|(r, _)| r.starts_with("tpl:")) {
+        return Err(bad_mark(
+            "a link of mark may not hold a reference of this module",
+        ));
+    }
     if links.len() > MAX_MARK_LINKS {
         return Err(bad_mark("mark has more than 20 links"));
     }

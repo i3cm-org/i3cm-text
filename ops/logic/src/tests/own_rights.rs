@@ -188,7 +188,7 @@ fn a_mark_is_created_with_the_document_in_one_order() {
 }
 
 #[test]
-fn a_mark_is_checked_for_its_form_and_four_bans() {
+fn a_mark_is_checked_for_its_form_and_its_bans() {
     let s = world(&Catalog::load());
     let w = &s.w;
     marker(w, "F");
@@ -212,6 +212,9 @@ fn a_mark_is_checked_for_its_form_and_four_bans() {
         json!({ "type": MARK, "links": { RECIPIENT: 3 } }),
         json!({ "type": MARK, "links": { RECIPIENT: [3] } }),
         json!({ "type": MARK, "links": { RECIPIENT: [] } }),
+        // the module's own links
+        json!({ "type": MARK, "links": { "tpl:Rendering.requestedBy": s.doc2 } }),
+        json!({ "type": MARK, "links": { "tpl:Rendering.template": s.t } }),
     ];
     let before = ids(w);
     for m in bad {
@@ -815,4 +818,91 @@ fn discard_fails_where_the_kernel_protects_a_link() {
     assert_eq!(eid(&e), "reference.protected");
     assert!(w.obj(&d).is_some());
     assert!(run_links(w, &run_id).contains(&d));
+}
+
+#[test]
+fn a_module_asks_with_its_carrier_inside_a_persons_operation() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    // the carrier of a module that asks, and a person who has no right of this module at all
+    marker(w, "FC");
+    w.account("P");
+    let r = ok(w.operation_as("P", || {
+        w.call("FC", "request", marked(&s))?;
+        w.call("FC", "request", marked(&s))
+    }));
+    let d = document(&r);
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.created_by, "FC");
+    assert_eq!(o.ends("requestedBy"), vec!["FC".to_string()]);
+    assert!(o.carries(MARK));
+    // an order of that carrier past the module, in the person's operation: the same checks
+    let r = ok(w.operation_as("P", || {
+        w.handle("FC").order(&own_order(&s, "FC", None, |_| {}))
+    }));
+    assert!(carries(w, r["d"].as_str().unwrap(), RENDERING));
+    let e = err(w.operation_as("P", || {
+        w.handle("FC").order(&own_order(&s, "FC", None, |v| {
+            v["worker"] = json!("templates-office");
+        }))
+    }));
+    assert_eq!(e["params"]["reason"], "worker");
+}
+
+#[test]
+fn the_carriers_own_orders_are_not_checked() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    // the carrier writes as itself: checked by the operation that wrote, not by the hook
+    let ops = own_order(&s, "N", None, |v| {
+        v["worker"] = json!("templates-office");
+    });
+    let r = ok(w.order_as(SYSTEM, ops));
+    assert!(carries(w, r["d"].as_str().unwrap(), RENDERING));
+}
+
+#[test]
+fn a_document_of_the_carrier_with_content_takes_no_rendering() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let r = ok(run(&s, "N", "b"));
+    let d = r["documents"][0].as_str().unwrap().to_string();
+    ok(store(w, &d));
+    let e = err(w.order_as(
+        "N",
+        json!([{ "op": "attach", "id": d, "type": RENDERING, "values": {} }]),
+    ));
+    assert_eq!(eid(&e), "tpl.content_present");
+    assert!(!carries(w, &d, RENDERING));
+}
+
+#[test]
+fn discard_of_several_documents_of_one_run() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let r = ok(run(&s, "N", "b"));
+    let run_id = r["run"].as_str().unwrap().to_string();
+    let docs: Vec<String> = r["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(docs.len(), 2);
+    for d in &docs {
+        ok(fail(w, d, "failed"));
+    }
+    // a second run holds the first document too
+    let other = ok(run(&s, "N", "b"))["run"].as_str().unwrap().to_string();
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "link", "reference": "tpl:Run.renderedDocuments", "from": other, "to": docs[0] }]),
+    ));
+    let r = ok(w.call(STEWARD, "discard", json!({ "documents": docs })));
+    assert_eq!(r["discarded"], json!(docs));
+    for d in &docs {
+        assert!(w.obj(d).is_none());
+        assert!(!run_links(w, &run_id).contains(d));
+        assert!(!run_links(w, &other).contains(d));
+    }
 }

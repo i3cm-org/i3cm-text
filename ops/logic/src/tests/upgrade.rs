@@ -1146,3 +1146,21 @@ fn the_report_names_the_rooms_where_documents_wait() {
     assert_eq!(r["renderingRooms"]["rooms"].as_array().unwrap().len(), 50);
     assert_eq!(r["renderingRooms"]["more"], true);
 }
+
+#[test]
+fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (room, assignment) = empty_request_room(&s, "M");
+    // an assignment the carrier cannot end
+    w.freeze(&assignment);
+    let answers = upgrade_through(w, json!({}));
+    let e = &answers[0];
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["step"], "requestRooms");
+    assert_eq!(e["params"]["id"], room);
+    assert_eq!(total(&answers, "requestRooms.kept"), 1);
+    assert_eq!(total(&answers, "requestRooms.removed"), 0);
+    assert!(marks(w).is_empty(), "no mark for a room");
+    assert_eq!(w.rooms_named("M").len(), 1);
+}

@@ -18,11 +18,16 @@
 //!   must read and write the document (attaching itself asks only for `create` on the part), and
 //!   the document has no content and no `tpl:Generated`. Creating an object with the part is not
 //!   checked here: whoever creates it may write it, and it has no content.
-//! * `checkRendering` (`commit`, once per object at the end of the order, on its end state): the
-//!   part names one template the order's identity reads and may use, the template's state as it is
-//!   now, the worker the template gives, that identity as its requester, and data within the
-//!   limit (a document failed at a limit has none). Documents the module's carrier created itself
-//!   (`startRun`, `upgradeStock`) were checked when they were made and are left out.
+//! * `checkRendering` (`commit`, once per object at the end of the operation, on its end state):
+//!   the part names one template that is active (a draft only for an author who is the
+//!   operation's caller and created the document), the template's state as it is now, the worker
+//!   the template gives, one requester (the operation's caller, or the identity that created the
+//!   document, e.g. the carrier of a module that calls `tpl:request` inside a person's
+//!   operation), and data within the limit (a document failed at a limit has none). The kernel
+//!   runs commit hooks in the identity of the operation's caller; the rights on the template are
+//!   asked only where that identity also created the document, else the kernel's check of the
+//!   link stands for them. Documents the module's carrier created itself (`startRun`,
+//!   `upgradeStock`) were checked when they were made and are left out.
 //!
 //! Both read the document with the carrier's handle (the order's identity need not read
 //! `tpl:Rendering`), and ask for rights with the handle of the order's identity.
@@ -134,10 +139,19 @@ pub fn check_rendering(
     if part(&view, RENDERING).is_none() {
         return Ok(json!({}));
     }
-    // made by the module's carrier (a run, the stock): checked when it was made
-    if view.get("created_by").and_then(Value::as_str) == Some(carrier.as_str()) {
+    // Made by the module's carrier (a run, the stock): checked when it was made. The kernel runs
+    // a commit hook in the identity of the operation's caller, not of the order that wrote, so
+    // `me` alone does not tell that the carrier made it. A document the carrier created keeps
+    // `tpl:Rendering` until its content is set; nobody but the carrier may take the part off
+    // (delete on `tpl:Rendering`), so it cannot be attached anew past this check, and with
+    // content `guardRendering` refuses attaching it.
+    let created_by = view.get("created_by").and_then(Value::as_str).unwrap_or("");
+    if created_by == carrier {
         return Ok(json!({}));
     }
+    // The order may be another than the operation: a module that asks calls `tpl:request` with
+    // its carrier inside an operation of a person. The order's identity is then the creator.
+    let own = created_by.is_empty() || created_by == me;
     let templates = refs(&view, "template");
     let [template_id] = templates.as_slice() else {
         return Err(broken(
@@ -159,11 +173,14 @@ pub fn check_rendering(
             json!({ "template": template_id, "hint": "give the id of a template you may read" }),
         )
     };
-    if !caller.may(template_id, "read").unwrap_or(false) {
+    // the rights of the order's identity are asked only where it is the operation's caller;
+    // otherwise the kernel's check of the link to the template stands for reading it, and a
+    // draft does not pass
+    if own && !caller.may(template_id, "read").unwrap_or(false) {
         return Err(unreadable());
     }
     let status = attr(&template, TEMPLATE, "status").unwrap_or("draft");
-    if status != "active" && !caller.may(template_id, "write").unwrap_or(false) {
+    if status != "active" && !(own && caller.may(template_id, "write").unwrap_or(false)) {
         return Err(error(
             "tpl.template_inactive",
             "the template is not active",
@@ -186,12 +203,16 @@ pub fn check_rendering(
             "the rendering names another worker than its template",
         ));
     }
-    if refs(&view, "requestedBy") != [me] {
-        return Err(broken(
-            id,
-            "requestedBy",
-            "the rendering does not name the account of the order as its requester",
-        ));
+    // exactly one requester: the operation's caller or the identity that created the document
+    match refs(&view, "requestedBy").as_slice() {
+        [r] if *r == me || (!created_by.is_empty() && r == created_by) => {}
+        _ => {
+            return Err(broken(
+                id,
+                "requestedBy",
+                "the rendering does not name the account that asked as its requester",
+            ));
+        }
     }
     // a document failed at a limit of the processing has no data
     if failed_for_good(&view) {

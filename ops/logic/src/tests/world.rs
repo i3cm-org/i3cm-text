@@ -2221,6 +2221,38 @@ impl World {
         self.transaction(|| self.run_op(identity, op, &params, false))
     }
 
+    /// An operation of another module, called by `identity`, in one transaction: `f` runs its
+    /// calls and orders (in whatever identity it hands them on, e.g. its carrier); the hooks of
+    /// phase `commit` run at its end in `identity`, as the kernel runs them.
+    pub fn operation_as<T>(
+        &self,
+        identity: &str,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.transaction(|| {
+            self.depth.set(self.depth.get() + 1);
+            self.order_refs.borrow_mut().clear();
+            self.commits.borrow_mut().clear();
+            self.poison.borrow_mut().take();
+            let mut r = f();
+            let clean = self.poison.borrow().is_none();
+            if r.is_ok()
+                && clean
+                && let Err(e) = self.run_commits(identity)
+            {
+                r = Err(e);
+            }
+            self.commits.borrow_mut().clear();
+            self.depth.set(self.depth.get() - 1);
+            if let Some(e) = self.poison.borrow_mut().take()
+                && r.is_ok()
+            {
+                return Err(e);
+            }
+            r
+        })
+    }
+
     /// One order from outside (object API) in one transaction; runs the hooks of the catalog.
     pub fn order_as(&self, identity: &str, ops: Value) -> Result<Value, String> {
         self.transaction(|| self.order(identity, &ops))

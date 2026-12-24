@@ -17,7 +17,8 @@
 //!    marked; the task of a frozen one says that it holds the type `tpl:Job`.
 //! 5. `requestRooms`: a request room under `tpl/requests` that holds nothing but assignments (no
 //!    run, no job, no room) is emptied and deleted in one order: first its assignments, then the
-//!    room. `startRun` makes it again when its account starts a run.
+//!    room. `startRun` makes it again when its account starts a run. A room whose deletion fails
+//!    for a reason of its own is passed over by the next call (`skip`) and kept, without a mark.
 //! 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
 //! 7. `report`: counts the failure marks; only reads, in a call of its own. Its last call also
 //!    counts the jobs left (`jobs.left`, `jobs.frozen`, `jobs.marked`, up to 1000 each, with
@@ -231,9 +232,7 @@ impl Cursor {
             return None;
         }
         // a `next` of an earlier version (without `v`) is not continued
-        if state.get("v").and_then(Value::as_u64) != Some(CURSOR_VERSION)
-            || !state.get("v").is_some_and(Value::is_u64)
-        {
+        if state.get("v").and_then(Value::as_u64) != Some(CURSOR_VERSION) {
             return None;
         }
         let step = Step::from_name(state.get("step")?.as_str()?)?;
@@ -636,6 +635,38 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     )
 }
 
+/// Errors the step `requestRooms` passes on unchanged: they concern every room.
+fn rights_missing(e: &str) -> bool {
+    crate::error_id(e)
+        .is_some_and(|id| id == "rights.denied" || id == "order.retry" || id.starts_with("module."))
+}
+
+/// The error of a call in which deleting the request room `room` failed: nothing of the call is
+/// written, and `next` starts where the call began, with the room in `skip`. The room is kept
+/// and gets no mark; it does not count towards a systemic stop.
+fn room_failed(start: &Cursor, room: &str, e: String) -> String {
+    let cause = cause_of(&e);
+    let mut retry = start.clone();
+    if !retry
+        .skip
+        .iter()
+        .any(|k| k.step == Step::RequestRooms && k.id == room)
+    {
+        retry.skip.push(Skip {
+            step: Step::RequestRooms,
+            id: room.to_string(),
+            cause: cause["error_id"].as_str().unwrap_or("").to_string(),
+            unmarked: true,
+        });
+    }
+    error(
+        "tpl.upgrade_object_failed",
+        "deleting an empty request room failed; nothing of this call was written",
+        json!({ "id": room, "step": Step::RequestRooms.name(), "cause": cause, "next": retry.to_state(),
+            "hint": "call upgradeStock again with this next: it keeps the room and goes on" }),
+    )
+}
+
 /// The error of a call in which writing the mark of `id` failed: `next` starts where the call
 /// began, with the entry of `id` marked `unmarked`.
 fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
@@ -901,18 +932,29 @@ fn section(
                     {
                         return Ok(Some(cursor));
                     }
-                    match empty_request_room(system, &room)? {
-                        Some(assignments) => {
-                            let mut ops: Vec<Value> = assignments
-                                .iter()
-                                .map(|a| json!({ "op": "delete", "id": a }))
-                                .collect();
-                            ops.push(json!({ "op": "delete", "id": room }));
-                            // a refusal is passed on unchanged: it never concerns the one room
-                            system.order(&Value::Array(ops))?;
-                            run.report.request_rooms_removed += 1;
+                    // a room the call before failed to delete is kept
+                    if cursor.take_skip(&room).is_some() {
+                        run.report.request_rooms_kept += 1;
+                    } else {
+                        match empty_request_room(system, &room)? {
+                            Some(assignments) => {
+                                let mut ops: Vec<Value> = assignments
+                                    .iter()
+                                    .map(|a| json!({ "op": "delete", "id": a }))
+                                    .collect();
+                                ops.push(json!({ "op": "delete", "id": room }));
+                                match system.order(&Value::Array(ops)) {
+                                    Ok(_) => run.report.request_rooms_removed += 1,
+                                    // missing rights of the carrier concern every room
+                                    Err(e) if rights_missing(&e) => return Err(e),
+                                    // the one room (an object the carrier does not see, an
+                                    // assignment it may not end, a run started meanwhile): the
+                                    // next call passes it over and keeps it
+                                    Err(e) => return Err(room_failed(&start, &room, e)),
+                                }
+                            }
+                            None => run.report.request_rooms_kept += 1,
                         }
-                        None => run.report.request_rooms_kept += 1,
                     }
                     cursor.after = Some(room);
                     used += 1;
