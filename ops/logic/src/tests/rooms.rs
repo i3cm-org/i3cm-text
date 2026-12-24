@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::world::{ROOT, World};
 use crate::view::rooms;
-use crate::{ASSET, DOCUMENT, Host, RENDERING, RUN, TEMPLATE};
+use crate::{ASSET, DOCUMENT, EDITION, Host, RENDERING, RUN, TEMPLATE};
 
 pub(super) const KEEPER: &str = "tpl:keeper";
 
@@ -24,8 +24,10 @@ pub(super) fn err(r: Result<Value, String>) -> Value {
 
 pub(super) struct Setup {
     pub w: World,
-    /// an active template, lying in `tpl` and `tpl/active`
+    /// a series in the room `tpl` with a published edition in force
     pub t: String,
+    /// its edition 1 (frozen, numbered, `current`)
+    pub e: String,
     pub asset: String,
     /// a room for documents below `root`
     pub docs: String,
@@ -35,30 +37,77 @@ pub(super) struct Setup {
 
 pub(super) fn user(w: &World, id: &str) {
     w.account(id);
-    w.assign(id, "tpl:user", None);
+    w.assign(id, "tpl:user", Some(&w.room("tpl")));
     w.assign(id, "dms:clerk", None);
     // its right names no room: it acts where the tenant assigns it
     w.assign(id, "tpl:issuer", Some(ROOT));
 }
 
+/// An edition of `series` in `room` with the technique given, not frozen; with `number` frozen
+/// and numbered.
+pub(super) fn edition(
+    w: &World,
+    series: &str,
+    room: &str,
+    technique: Value,
+    number: Option<i64>,
+) -> String {
+    let mut values = technique;
+    if let Some(n) = number {
+        values["number"] = json!(n);
+    }
+    let e = w.object(&[(EDITION, values)], &[room]);
+    w.link(&e, "tpl:Edition.template", series);
+    w.set_content(
+        &e,
+        json!({ "mediaType": "text/x-typst", "filename": "letter.typ", "sha256": format!("sha-{e}") }),
+    );
+    if number.is_some() {
+        w.freeze(&e);
+    }
+    e
+}
+
+/// An asset of an edition.
+pub(super) fn asset_of(w: &World, edition: &str, name: &str) -> String {
+    let a = w.object(&[(ASSET, json!({ "name": name }))], &[]);
+    w.link(&a, "tpl:Asset.edition", edition);
+    w.set_whole(&a, edition);
+    w.set_content(
+        &a,
+        json!({ "mediaType": "image/png", "filename": name, "sha256": format!("sha-{a}") }),
+    );
+    if w.obj(edition).unwrap().frozen {
+        w.freeze(&a);
+    }
+    a
+}
+
+/// A series in `room` with a published edition 1 in force: `(series, edition)`.
+pub(super) fn series(w: &World, room: &str, name: &str) -> (String, String) {
+    let t = w.object(
+        &[(TEMPLATE, json!({ "name": name, "kind": "letter" }))],
+        &[room],
+    );
+    let e = edition(
+        w,
+        &t,
+        room,
+        json!({ "engine": "typst", "output": "pdf", "titlePattern": format!("{name} {{number}}") }),
+        Some(1),
+    );
+    w.link(&t, "tpl:Template.current", &e);
+    (t, e)
+}
+
 pub(super) fn setup(cat: &Catalog) -> Setup {
     let w = World::with_catalog(cat.clone());
-    let (tpl, act) = (w.room("tpl"), w.room("tpl/active"));
-    let t = w.object(
-        &[(
-            TEMPLATE,
-            json!({ "name": "Letter", "kind": "letter", "engine": "typst", "output": "pdf",
-            "status": "active", "titlePattern": "Letter {number}" }),
-        )],
-        &[&tpl],
-    );
-    // the active template lies in tpl/active through the rule, as the kernel would place it
-    w.placed_by_rule(&t, &act);
-    w.set_content(
-        &t,
-        json!({ "mediaType": "text/x-typst", "filename": "letter.typ" }),
-    );
-    let asset = w.part_of(&t, "assets", &[(ASSET, json!({ "name": "logo.png" }))]);
+    let tpl = w.room("tpl");
+    let (t, e) = series(&w, &tpl, "Letter");
+    let asset = w.object(&[(ASSET, json!({ "name": "logo.png" }))], &[]);
+    w.link(&asset, "tpl:Asset.edition", &e);
+    w.set_whole(&asset, &e);
+    w.freeze(&asset);
     let docs = w.add_room("docs", ROOT);
     let doc = w.object(
         &[(
@@ -82,6 +131,7 @@ pub(super) fn setup(cat: &Catalog) -> Setup {
     Setup {
         w,
         t,
+        e,
         asset,
         docs,
         doc,
@@ -212,7 +262,7 @@ pub(super) fn r02(cat: &Catalog) {
     let w = &s.w;
     let other = w.add_room("other", ROOT);
     w.account("Q");
-    w.assign("Q", "tpl:user", None);
+    w.assign("Q", "tpl:user", Some(&w.room("tpl")));
     w.assign("Q", "dms:reader", None);
     w.assign("Q", "dms:clerk", Some(&s.docs));
     w.assign("Q", "tpl:issuer", Some(&s.docs));
@@ -368,7 +418,7 @@ pub(super) fn r04(cat: &Catalog) {
     );
     // R reads rooms and may file documents only in `docs`
     w.account("R");
-    w.assign("R", "tpl:user", None);
+    w.assign("R", "tpl:user", Some(&w.room("tpl")));
     w.assign("R", "dms:reader", None);
     w.assign("R", "test:roomReader", None);
     w.assign("R", "dms:clerk", Some(&s.docs));
@@ -416,7 +466,7 @@ pub(super) fn r04(cat: &Catalog) {
     }
     // a caller who may not file in tpl
     w.account("U");
-    w.assign("U", "tpl:user", None);
+    w.assign("U", "tpl:user", Some(&w.room("tpl")));
     assert_eq!(
         err(w.call("U", "request", json!({ "template": s.t })))["error_id"],
         "tpl.no_target_rights"
@@ -444,7 +494,7 @@ pub(super) fn r04(cat: &Catalog) {
     );
     user(w, "P");
     w.account("H");
-    w.assign("H", "tpl:user", None);
+    w.assign("H", "tpl:user", Some(&w.room("tpl")));
     w.assign("H", "dms:reader", None);
     let secret = w.object(&[("x:Secret", json!({}))], &[&s.docs]);
     let before = w.snapshot_ids();
@@ -488,7 +538,7 @@ pub(super) fn r06(cat: &Catalog) {
     let s = setup(cat);
     let w = &s.w;
     w.account("AG");
-    w.assign("AG", "tpl:user", None);
+    w.assign("AG", "tpl:user", Some(&w.room("tpl")));
     w.assign("AG", "dms:clerk", None);
     w.assign("AG", "tpl:issuer", Some(ROOT));
     w.delegated("AG");

@@ -79,14 +79,14 @@ fn without_issuer_or_the_right_to_create_documents_nothing_is_written() {
     let w = &s.w;
     // no tpl:issuer; only tpl:generatedReader; no right to create documents
     w.account("X");
-    w.assign("X", "tpl:user", None);
+    w.assign("X", "tpl:user", Some(&w.room("tpl")));
     w.assign("X", "dms:clerk", None);
     w.account("Y");
-    w.assign("Y", "tpl:user", None);
+    w.assign("Y", "tpl:user", Some(&w.room("tpl")));
     w.assign("Y", "dms:clerk", None);
     w.assign("Y", "tpl:generatedReader", Some(ROOT));
     w.account("Z");
-    w.assign("Z", "tpl:user", None);
+    w.assign("Z", "tpl:user", Some(&w.room("tpl")));
     w.assign("Z", "dms:reader", None);
     w.assign("Z", "tpl:issuer", Some(ROOT));
     let before = ids(w);
@@ -125,7 +125,7 @@ fn a_named_room_takes_the_document_where_the_caller_may_create_it() {
     assert_eq!(w.obj(&document(&r)).unwrap().rooms, vec![other.clone()]);
     // Q may create documents only in `docs`
     w.account("Q");
-    w.assign("Q", "tpl:user", None);
+    w.assign("Q", "tpl:user", Some(&w.room("tpl")));
     w.assign("Q", "dms:reader", None);
     w.assign("Q", "dms:clerk", Some(&s.docs));
     w.assign("Q", "tpl:issuer", Some(&s.docs));
@@ -533,7 +533,7 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
     assert!(!carries(w, &d, RENDERING));
     // an account that does not read the document
     w.account("X");
-    w.assign("X", "tpl:user", None);
+    w.assign("X", "tpl:user", Some(&w.room("tpl")));
     w.assign("X", "tpl:issuer", Some(ROOT));
     let e = err(w.order_as(
         "X",
@@ -542,7 +542,7 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
     assert_eq!(eid(&e), "tpl.not_found");
     // reads, does not write, attaches: refused by the hook, though attaching asks only for create
     w.account("RO");
-    w.assign("RO", "tpl:user", None);
+    w.assign("RO", "tpl:user", Some(&w.room("tpl")));
     w.assign("RO", "dms:reader", None);
     w.assign("RO", "tpl:issuer", Some(ROOT));
     w.assign("RO", "test:marker", None);
@@ -648,7 +648,7 @@ fn a_run_skips_objects_where_the_caller_may_not_ask() {
     let s = world(&Catalog::load());
     let w = &s.w;
     w.account("Q");
-    w.assign("Q", "tpl:user", None);
+    w.assign("Q", "tpl:user", Some(&w.room("tpl")));
     w.assign("Q", "dms:clerk", None);
     w.assign("Q", "tpl:issuer", Some(&s.docs));
     let other = w.add_room("other", ROOT);

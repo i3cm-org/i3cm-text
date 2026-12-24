@@ -32,7 +32,12 @@ pub struct Operation {
 #[derive(Clone, Debug)]
 pub struct Hook {
     pub type_: Option<String>,
+    /// The event of a hook of phase `before`, `after` or `commit`; empty for phase `transaction`.
     pub on: String,
+    /// The kinds of change a hook of phase `transaction` asks for (empty: all).
+    pub kinds: Vec<String>,
+    /// The end of a hook on `link` or `unlink`.
+    pub end: Option<String>,
     pub phase: String,
     pub op: String,
 }
@@ -45,6 +50,13 @@ pub struct TypeDef {
     pub requires: Vec<String>,
     pub extends: Option<String>,
     pub content: bool,
+    /// `@noFreeze`: an object carrying the type cannot be frozen.
+    pub no_freeze: bool,
+    /// A processing type: the kernel's attempts before its failure type is attached.
+    pub retries: Option<u32>,
+    /// The failure type the kernel attaches (generated for a processing type).
+    pub failure_type: Option<String>,
+    pub failure_context: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +79,8 @@ pub struct Catalog {
     pub targets: Vec<(String, String, String)>,
     /// (text type, owner type)
     pub text_types: Vec<(String, String)>,
+    /// References whose holder is a part of its target (`@partOf`).
+    pub part_refs: Vec<String>,
 }
 
 const FOREIGN: &str = include_str!("fixtures/foreign-profiles.json");
@@ -168,6 +182,12 @@ impl Catalog {
                 .map(|h| Hook {
                     type_: h.get("type").and_then(Value::as_str).map(String::from),
                     on: s(h, "on"),
+                    kinds: match &h["on"] {
+                        Value::Array(_) => strings(&h["on"]),
+                        Value::String(k) if h["phase"] == "transaction" => vec![k.clone()],
+                        _ => vec![],
+                    },
+                    end: h.get("end").and_then(Value::as_str).map(String::from),
                     phase: h
                         .get("phase")
                         .and_then(Value::as_str)
@@ -195,6 +215,16 @@ impl Catalog {
                     requires: strings(&t["requires"]["types"]),
                     extends: t.get("extends").and_then(Value::as_str).map(String::from),
                     content: t.get("content").is_some_and(|c| !c.is_null()),
+                    no_freeze: t["noFreeze"].as_bool().unwrap_or(false),
+                    retries: t["retries"].as_u64().map(|n| n as u32),
+                    failure_type: t
+                        .get("failureType")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    failure_context: t
+                        .get("failureContext")
+                        .and_then(Value::as_str)
+                        .map(String::from),
                 })
                 .collect(),
             references: v["references"]
@@ -209,6 +239,13 @@ impl Catalog {
                         s(&r["holder"], "end"),
                     )
                 })
+                .collect(),
+            part_refs: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["partOf"].as_bool() == Some(true))
+                .map(|r| s(r, "name"))
                 .collect(),
             targets: v["references"]
                 .as_array()
@@ -280,6 +317,15 @@ impl Catalog {
             .map(|(_, o)| o.clone())
     }
 
+    /// Every type that declares a text of this name.
+    pub fn text_owners(&self, text_type: &str) -> Vec<String> {
+        self.text_types
+            .iter()
+            .filter(|(n, _)| n == text_type)
+            .map(|(_, o)| o.clone())
+            .collect()
+    }
+
     pub fn has_content(&self, type_: &str) -> bool {
         self.chain(type_)
             .iter()
@@ -289,6 +335,21 @@ impl Catalog {
     /// A configuration type: a subtype of `base:ModuleConfig` (one live object per tenant).
     pub fn is_config(&self, type_: &str) -> bool {
         type_ != "base:ModuleConfig" && self.chain(type_).iter().any(|t| t == "base:ModuleConfig")
+    }
+
+    /// Whether the type is a failure type the kernel generates (`base:Failure`).
+    pub fn is_failure(&self, type_: &str) -> bool {
+        self.chain(type_)
+            .iter()
+            .skip(1)
+            .any(|t| t == "base:Failure")
+    }
+
+    /// Whether the type or a supertype is `@noFreeze`.
+    pub fn no_freeze(&self, type_: &str) -> bool {
+        self.chain(type_)
+            .iter()
+            .any(|t| self.type_def(t).is_some_and(|d| d.no_freeze))
     }
 
     pub fn profile(&self, name: &str) -> Option<&Profile> {

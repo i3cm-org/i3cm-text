@@ -199,7 +199,7 @@ fn t05(cat: &Catalog) {
     }
     // no right to file
     w.account("H");
-    w.assign("H", "tpl:user", None);
+    w.assign("H", "tpl:user", Some(&w.room("tpl")));
     w.assign("H", "dms:reader", None);
     let before_h = w.snapshot_ids();
     assert_eq!(eid(&err(request(&s, "H", &s.doc))), "tpl.no_target_rights");

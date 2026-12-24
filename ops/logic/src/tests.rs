@@ -1,6 +1,5 @@
 mod catalog;
 mod failure_state;
-mod fake;
 mod flow;
 mod own_rights;
 mod rooms;

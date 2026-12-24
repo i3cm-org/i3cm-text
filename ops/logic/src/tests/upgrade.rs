@@ -859,7 +859,7 @@ fn the_rules_run_places_the_active_templates_of_the_old_stock() {
     }
     // a user reads the active ones, also the frozen ones
     w.account("U");
-    w.assign("U", "tpl:user", None);
+    w.assign("U", "tpl:user", Some(&w.room("tpl")));
     for (t, _, status) in &old {
         assert_eq!(w.handle("U").get(t).is_ok(), *status == "active");
     }
