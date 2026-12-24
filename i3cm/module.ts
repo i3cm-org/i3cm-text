@@ -95,7 +95,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" },
     { sign: "+", art: ["read"], types: ["tpl:Rendering", "tpl:RenderingFailure", "tasks:Task"] },
     { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:RunPending", "tpl:RunPendingFailure", "tpl:RunMissing", "tpl:RunReport"] },
-    { sign: "+", art: ["create"], types: ["tpl:Resolve"] } ] },
+    { sign: "+", art: ["create"], types: ["tpl:Resolve"] },
+    // stops a run in its rooms (`cancelRun`); `guardRunCancel` lets only the requester or a
+    // steward there do it
+    { sign: "+", art: ["create"], types: ["tpl:RunCancel"] } ] },
 
   /**
    * For the drone that renders. It reads only the part `tpl:Rendering` of a document, wherever the

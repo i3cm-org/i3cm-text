@@ -718,17 +718,21 @@ pub fn check_run(system: &dyn Host, params: &Value) -> Result<Value, String> {
             && c.kinds.contains("attach")
             && c.attached == [RUN_CANCEL]
             && c.detached.is_empty();
-        // the kernel's failure type, with the module's task written in the same order by the
-        // carrier
-        let kernel = only(&["attach", "detach"])
-            && c.attached
-                .iter()
-                .chain(c.detached.iter())
-                .any(|t| *t == RUN_PENDING_FAILURE)
-            && c.attached
-                .iter()
-                .chain(c.detached.iter())
-                .all(|t| KERNEL_TYPES.contains(t));
+        // the kernel attaches or takes off its failure type; the module's `after` hooks write the
+        // task and the state of the run in the same transaction as the carrier. Who the kernel
+        // names in `by` is not relied on.
+        let failure = c
+            .attached
+            .iter()
+            .chain(c.detached.iter())
+            .any(|t| *t == RUN_PENDING_FAILURE);
+        let kernel = failure
+            && (c.by.iter().any(|b| *b == carrier)
+                || (only(&["attach", "detach"])
+                    && c.attached
+                        .iter()
+                        .chain(c.detached.iter())
+                        .all(|t| KERNEL_TYPES.contains(t))));
         let unlink = c.kinds.len() == 1 && c.kinds.contains("unlink");
         if !(cancel || kernel || unlink) {
             return Err(run_by_module_only(c.id));

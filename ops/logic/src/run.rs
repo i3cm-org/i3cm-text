@@ -190,23 +190,31 @@ impl Selection {
 
 fn selection_of(params: &Value) -> Result<Selection, String> {
     if params.get("objects").is_some_and(|o| !o.is_null()) {
+        // the raw list: `id_list` drops repeated ids, a run refuses them
+        if let Some(raw) = params["objects"].as_array() {
+            if raw.len() > MAX_RUN_OBJECTS {
+                return Err(too_large());
+            }
+            let mut seen = BTreeSet::new();
+            if let Some(d) = raw
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .find(|i| !seen.insert(*i))
+            {
+                return Err(bad_param(
+                    "objects",
+                    &format!("the object {d} is given twice"),
+                    "give every object once",
+                ));
+            }
+        }
         let ids = id_list(
             params,
             "objects",
-            MAX_RUN_OBJECTS + 1,
+            MAX_RUN_OBJECTS,
             "give at most 20000 objects",
         )?;
-        if ids.len() > MAX_RUN_OBJECTS {
-            return Err(too_large());
-        }
-        let mut seen = BTreeSet::new();
-        if let Some(d) = ids.iter().find(|i| !seen.insert(i.as_str())) {
-            return Err(bad_param(
-                "objects",
-                &format!("the object {d} is given twice"),
-                "give every object once",
-            ));
-        }
         return Ok(Selection::Objects(ids));
     }
     let type_ = required(
@@ -645,14 +653,18 @@ pub fn step_run(
     now: &str,
 ) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the run")?;
+    let view = system.get(id).map_err(|_| no_run(id))?;
+    if part(&view, RUN).is_none() {
+        return Err(no_run(id));
+    }
     if !caller
         .may(id, &format!("write@{RUN_PENDING}"))
         .unwrap_or(false)
     {
-        return Err(no_run(id));
-    }
-    let view = system.get(id).map_err(|_| no_run(id))?;
-    if part(&view, RUN).is_none() {
+        // a run whose work is done answers so to the drone that may read it
+        if !carries(&view, RUN_PENDING) && caller.may(id, "read").unwrap_or(false) {
+            return Ok(json!({ "more": false, "tx": null }));
+        }
         return Err(no_run(id));
     }
     if !is_new(&view) {
@@ -890,8 +902,9 @@ pub fn cancel_run(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
             .order(&json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }))?;
         return Ok(json!({ "run": run, "cancelled": true, "deleted": true }));
     }
+    // whoever cancels attaches the mark in its own order (`guardRunCancel` checks it)
     if !carries(&view, RUN_CANCEL) {
-        system.order(
+        caller.order(
             &json!({ "ops": [{ "op": "attach", "id": run, "type": RUN_CANCEL, "values": {} }],
             "expectVersions": guard }),
         )?;

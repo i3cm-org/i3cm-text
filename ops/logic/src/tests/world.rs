@@ -531,6 +531,26 @@ impl World {
         };
     }
 
+    /// Ends every assignment of `holder` (an account locked out).
+    pub fn revoke(&self, holder: &str) {
+        let mut st = self.st.borrow_mut();
+        let gone: Vec<String> = st
+            .assignments
+            .iter()
+            .filter(|a| {
+                st.objects[*a]
+                    .refs
+                    .get("holder")
+                    .is_some_and(|h| h.iter().any(|x| x == holder))
+            })
+            .cloned()
+            .collect();
+        for a in gone {
+            st.assignments.remove(&a);
+            st.objects.remove(&a);
+        }
+    }
+
     /// Every `may(id, art)` fails with the kernel error `error_id`; `None` ends it.
     pub fn fail_may(&self, id: &str, art: &str, error_id: Option<&str>) {
         let mut f = self.may_fails.borrow_mut();
