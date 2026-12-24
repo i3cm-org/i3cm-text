@@ -1,16 +1,18 @@
 //! What callers ask about documents made from templates, and how a failed one ends:
 //!
-//! * `state {document} -> {state, attempts?, errorId?, requestedAt?, template?, frozen}`: for
-//!   whoever reads the document (the part `dms:Document`), without data or error text;
-//! * `runState {run, after?} -> {total, open, failed, done, released, gone?, next}`: the progress
-//!   of a run, for whoever reads the run, counted over at most 500 documents per call;
-//! * `retry {document? | documents?} -> {retried, refused}`: a failed document again with its data
-//!   and the template as it is now, for the role `tpl:steward`;
+//! * `state {document} -> {state, edition?, number?, failure?, requestedAt?, template?, frozen}`:
+//!   for whoever reads the document (the part `dms:Document`), without data;
+//! * `retry {document? | documents?, edition?} -> {retried, refused}`: a document waiting with an
+//!   error the module knew (`rejectedWith`), or one the kernel let go again, from the edition
+//!   asked for, for the role `tpl:steward`;
 //! * `discard {document? | documents?} -> {discarded, released, refused}`: deletes documents
-//!   still waiting or failed, for the role `tpl:steward` or whoever asked for them; a document
-//!   someone put a file into stays, without the module's parts (`released`). The module first
-//!   ends its own link (a run holding the document), then deletes: with its carrier, or, for a
-//!   document with a type the carrier may not delete, with the caller's rights.
+//!   still waiting, for the role `tpl:steward` or whoever asked for them; a document someone put a
+//!   file into stays, without the module's parts (`released`).
+//!
+//! A document with the kernel's failure type (`tpl:RenderingFailure`) is resolved in the kernel's
+//! failure list (retry or discard): the kernel takes the failure off, the module's hook takes its
+//! task off. Module code may not take the part type off while the failure hangs on it; `retry`
+//! answers `tpl.kernel_resolves`, `discard` refuses such a document with that id.
 //!
 //! The carrier reads; the callers often read only one part of the document. `retry` and
 //! `discard` check every document first and write after that: the kernel has no savepoints, so
@@ -18,21 +20,17 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{
-    clear_failure_ops, detach_markers, detach_rendering, failed_for_good, failure, release_task,
-    steward_task,
-};
-use crate::request::usable_template;
-use crate::view::{attr, attr_i64, carries, frozen, has_content, has_text, part, refs, version};
+use crate::hooks::REQUEST_REJECTIONS;
+use crate::legacy::{self, END_RUN_DOCUMENTS, END_RUN_OF_DOCUMENT, LINK_RUN_DOCUMENTS};
+use crate::parts::{detach_rendering, end_text, failure, own_task, release_task};
+use crate::series::{attr_number, current, is_proof, series_of, worker_of};
+use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, version};
 use crate::{
-    DOCUMENT, END_RUN_DOCUMENTS, GENERATED, Host, LINK_RUN_DOCUMENTS, MAX_OBJECTS, RENDERING,
-    RESOLVE, RUN, TEXT_DATA, error, error_id, id_list, opt_str, required,
+    ATTEMPT, DEADLINE, DOCUMENT, EDITION, GENERATED, Host, LINK_RENDERING_EDITION, MAX_OBJECTS,
+    RENDERING, RENDERING_FAILURE, RESOLVE, TASK, TEXT_DATA, TEXT_REJECTED, bad_param, error,
+    id_list, opt_str, required,
 };
 
-/// Documents of a run counted in one call of `runState`.
-pub const RUN_STATE_PAGE: u32 = 500;
-/// The end at a document that names the runs holding it.
-const END_RUN_OF_DOCUMENT: &str = "templateRun";
 /// Runs read that may hold one document (one at most, unless set by hand).
 const MAX_RUN_LINKS: u32 = 10;
 
@@ -44,6 +42,24 @@ fn no_document(id: &str) -> String {
     )
 }
 
+/// The edition a document of 0.4 was made from: the edition whose `legacyHash` is the document's
+/// template hash.
+pub(crate) fn legacy_edition(system: &dyn Host, template_hash: &str) -> Option<String> {
+    let found = system
+        .query(
+            EDITION,
+            &json!({ "equals": { "legacyHash": template_hash } }),
+        )
+        .ok()?;
+    let items = match &found {
+        Value::Array(a) => a.clone(),
+        other => other.get("items")?.as_array()?.clone(),
+    };
+    items
+        .first()
+        .and_then(|i| i.get("id").and_then(Value::as_str).map(String::from))
+}
+
 pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "document", "give the id of the document")?;
     // reading the object is not enough: whoever reads only a task on it learns nothing here
@@ -51,26 +67,46 @@ pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         return Err(no_document(id));
     }
     let view = system.get(id).map_err(|_| no_document(id))?;
-    let mut out = if part(&view, RENDERING).is_some() {
-        let f = failure(&view);
-        let mut o = json!({
-            "state": if f.as_ref().is_some_and(|f| f.final_) { "failed" } else { "open" },
-            "attempts": f.as_ref().map_or(0, |f| f.attempts),
-            "requestedAt": attr(&view, RENDERING, "requestedAt"),
-        });
-        if let Some(e) = f.and_then(|f| f.error_id) {
-            o["errorId"] = json!(e);
+    let mut out;
+    let mut edition = refs(&view, "edition").into_iter().next();
+    if part(&view, RENDERING).is_some() {
+        out = json!({ "requestedAt": attr(&view, RENDERING, "requestedAt") });
+        if let Some(f) = failure(&view, RENDERING_FAILURE) {
+            out["state"] = json!("failed");
+            out["failure"] = json!({ "errorId": f.error_id, "message": f.message,
+                "attempts": f.attempts, "failedAt": f.failed_at });
+        } else if let Some(r) = attr(&view, RENDERING, "rejectedWith") {
+            out["state"] = json!("rejected");
+            out["failure"] = json!({ "errorId": r });
+        } else if let Some(f) = legacy::failure(&view).filter(|f| f.final_) {
+            // a document of 0.4 not brought over yet
+            out["state"] = json!("failed");
+            out["failure"] = json!({ "errorId": f.error_id, "attempts": f.attempts });
+        } else {
+            out["state"] = json!("open");
         }
-        o
     } else if part(&view, GENERATED).is_some() {
-        json!({ "state": "done" })
+        out = json!({ "state": "done" });
+        if edition.is_none() {
+            edition = legacy::generated_hash(&view).and_then(|h| legacy_edition(system, h));
+        }
     } else {
-        json!({ "state": "none" })
-    };
-    if let Some(t) = refs(&view, "template").into_iter().next()
-        && out["state"] != "none"
-    {
-        out["template"] = json!(t);
+        out = json!({ "state": "none" });
+    }
+    if out["state"] != "none" {
+        let template = refs(&view, "template")
+            .into_iter()
+            .next()
+            .or_else(|| legacy::generated_template(&view));
+        if let Some(t) = template {
+            out["template"] = json!(t);
+        }
+        if let Some(e) = &edition {
+            out["edition"] = json!(e);
+            if let Some(n) = system.get(e).ok().as_ref().and_then(attr_number) {
+                out["number"] = json!(n);
+            }
+        }
     }
     out["frozen"] = json!(frozen(&view));
     Ok(out)
@@ -97,7 +133,7 @@ fn documents(params: &Value) -> Result<Vec<String>, String> {
         ));
     }
     if ids.is_empty() {
-        return Err(crate::bad_param(
+        return Err(bad_param(
             "documents",
             "no document given",
             "give document or documents",
@@ -140,8 +176,67 @@ fn common(
     Ok(Ok(view))
 }
 
+pub(crate) fn kernel_resolves(id: &str) -> String {
+    error(
+        "tpl.kernel_resolves",
+        "the failure of this object is resolved in the kernel's failure list",
+        json!({ "id": id, "hint": "a module administrator retries or discards it in the failure list (context tpl:render or tpl:run); the module takes its task off then" }),
+    )
+}
+
+/// The edition `retry` asks for, checked before anything is written.
+fn retry_edition(
+    caller: &dyn Host,
+    system: &dyn Host,
+    view: &Value,
+    id: &str,
+    wanted: &str,
+) -> Result<String, String> {
+    let series_id = refs(view, "template")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let bad = |hint: &str| {
+        bad_param(
+            "edition",
+            "not a published edition of the document's template that you may read",
+            hint,
+        )
+    };
+    match wanted {
+        "same" => refs(view, "edition")
+            .into_iter()
+            .next()
+            .ok_or_else(|| bad("the document names no edition: give edition current")),
+        "current" => {
+            let series = system
+                .get(&series_id)
+                .map_err(|_| crate::series::no_current(&series_id))?;
+            current(&series).ok_or_else(|| crate::series::no_current(&series_id))
+        }
+        other => {
+            let ok = caller.may(other, "read").unwrap_or(false)
+                && system.get(other).is_ok_and(|e| {
+                    part(&e, EDITION).is_some()
+                        && frozen(&e)
+                        && attr_number(&e).is_some()
+                        && !is_proof(&e)
+                        && series_of(&e).as_deref() == Some(series_id.as_str())
+                });
+            if ok {
+                Ok(other.to_string())
+            } else {
+                Err(bad(&format!(
+                    "give same, current or the id of a published edition of the template of {id}"
+                )))
+            }
+        }
+    }
+}
+
 pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let ids = documents(params)?;
+    let wanted = opt_str(params, "edition")?.unwrap_or("same");
     let mut refused = vec![];
     let mut orders = vec![];
     for id in &ids {
@@ -152,31 +247,40 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
                 continue;
             }
         };
-        if !failed_for_good(&view) {
+        // the kernel's failure hangs on it: only the kernel takes it off (nothing is written)
+        if carries(&view, RENDERING_FAILURE) {
+            return Err(kernel_resolves(id));
+        }
+        let rejected = attr(&view, RENDERING, "rejectedWith");
+        if rejected.is_some_and(|r| REQUEST_REJECTIONS.contains(&r)) || !has_text(&view, TEXT_DATA)
+        {
+            return Err(error(
+                "tpl.not_retryable",
+                "the document has no data to make it from",
+                json!({ "document": id, "hint": "discard it and ask for the document again" }),
+            ));
+        }
+        let edition_id = retry_edition(caller, system, &view, id, wanted)?;
+        let unchanged = rejected.is_none()
+            && refs(&view, "edition").first() == Some(&edition_id)
+            && !legacy::rendering_has_legacy(&view);
+        if unchanged {
             refused.push(json!({ "document": id, "errorId": "tpl.rendering_open" }));
             continue;
         }
-        if !has_text(&view, TEXT_DATA) {
-            refused.push(json!({ "document": id, "errorId": "tpl.no_data" }));
-            continue;
+        let edition = system.get(&edition_id)?;
+        let mut values = json!({ "worker": worker_of(&edition) });
+        if rejected.is_some() {
+            values["rejectedWith"] = Value::Null;
         }
-        // the template as it is now, checked as the carrier (a draft does not pass)
-        let template = match refs(&view, "template").into_iter().next() {
-            Some(t) => usable_template(system, system, &t),
-            None => Err(error("tpl.not_found", "no template", json!({}))),
-        };
-        let template = match template {
-            Ok(t) => t,
-            Err(e) => {
-                refused.push(json!({ "document": id, "errorId": error_id(&e) }));
-                continue;
-            }
-        };
-        let mut ops = clear_failure_ops(&view, id);
-        ops.push(json!({ "op": "update", "id": id, "types": { RENDERING: {
-            "templateHash": template.hash, "worker": template.worker } } }));
-        ops.extend(detach_markers(&view, id));
-        if steward_task(&view) {
+        let mut ops = vec![json!({ "op": "update", "id": id, "types": { RENDERING: values } })];
+        ops.extend(end_text(&view, id, TEXT_REJECTED));
+        if refs(&view, "edition").first() != Some(&edition_id) {
+            ops.push(crate::parts::unlink_all(id, LINK_RENDERING_EDITION));
+            ops.push(json!({ "op": "link", "reference": LINK_RENDERING_EDITION, "from": id, "to": edition_id }));
+        }
+        ops.extend(crate::parts::detach_markers(&view, id));
+        if own_task(&view) {
             ops.extend(release_task(&view, id));
         }
         orders.push((id.clone(), ops, version(&view)));
@@ -189,19 +293,41 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     Ok(json!({ "retried": retried, "refused": refused }))
 }
 
-/// A document `discard` deletes: its version, the runs that hold it (with their versions) and who
-/// deletes it.
-struct Doomed {
-    id: String,
-    version: i64,
-    runs: Vec<(String, i64)>,
-    by_carrier: bool,
+/// Ends the links of runs of 0.4 that hold the document (the end lies at the run).
+pub(crate) fn legacy_run_unlinks(system: &dyn Host, _view: &Value, id: &str) -> Vec<Value> {
+    system
+        .ends(id, END_RUN_OF_DOCUMENT, 0, MAX_RUN_LINKS)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.as_str().or_else(|| i.get("id").and_then(Value::as_str)))
+        .map(|r| {
+            json!({ "op": "unlink", "id": r, "end": END_RUN_DOCUMENTS,
+                "reference": LINK_RUN_DOCUMENTS, "target": id })
+        })
+        .collect()
+}
+
+/// The types of a document that stay once the module took its own parts off.
+fn remaining_types(view: &Value) -> Vec<String> {
+    const MODULE_PARTS: [&str; 5] = [RENDERING, ATTEMPT, RESOLVE, TASK, DEADLINE];
+    view.get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)))
+        .filter(|t| !MODULE_PARTS.contains(t) || (*t == TASK && !own_task(view)))
+        .map(String::from)
+        .collect()
 }
 
 pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let ids = documents(params)?;
     let mut refused = vec![];
-    let mut doomed = vec![];
+    // (id, carrier's ops, caller deletes, version)
+    let mut doomed: Vec<(String, Vec<Value>, bool, i64)> = vec![];
     let mut kept = vec![];
     for id in &ids {
         let view = match common(caller, system, id, true)? {
@@ -211,81 +337,55 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
                 continue;
             }
         };
+        if carries(&view, RENDERING_FAILURE) {
+            refused.push(json!({ "document": id, "errorId": "tpl.kernel_resolves",
+                "hint": "a module administrator discards it in the kernel's failure list (context tpl:render)" }));
+            continue;
+        }
         // Someone put a file into it: the document is theirs now. The module takes off only its
         // own parts (`tpl:Rendering` with its texts, links and markers, and its own task).
         if has_content(&view) {
             let mut ops = detach_rendering(&view, id);
-            if steward_task(&view) {
+            if own_task(&view) {
                 ops.extend(release_task(&view, id));
             }
             kept.push((id.clone(), ops, version(&view)));
             continue;
         }
-        // Who deletes is clear before the first write: the carrier where it may delete every type
-        // of the document, else the caller where it may (a document with the mark of a module the
-        // carrier may not delete). An error of the kernel here is no refusal: it fails the call.
-        let by_carrier = system.may(id, "delete")?;
-        if !by_carrier && !caller.may(id, "delete")? {
-            refused.push(json!({ "document": id, "errorId": "tpl.foreign_type",
-                "hint": "the document carries a type the module's carrier may not delete: give the carrier delete on that type, or take the type off first; whoever may delete every type of the document discards it themselves" }));
+        let mut ops = legacy_run_unlinks(system, &view, id);
+        // the carrier deletes where it may delete every type of the document
+        if system.may(id, "delete")? {
+            ops.push(json!({ "op": "delete", "id": id }));
+            doomed.push((id.clone(), ops, false, version(&view)));
             continue;
         }
-        // the module's own link first: a run holds the document (the end lies at the run)
-        let mut runs = vec![];
-        for r in system
-            .ends(id, END_RUN_OF_DOCUMENT, 0, MAX_RUN_LINKS)?
-            .as_array()
+        // else the carrier takes the module's parts off and the caller deletes the rest
+        let missing: Vec<String> = remaining_types(&view)
             .into_iter()
-            .flatten()
-            .filter_map(|i| i.as_str().or_else(|| i.get("id").and_then(Value::as_str)))
-        {
-            let run = system.get(r)?;
-            runs.push((r.to_string(), version(&run)));
+            .filter(|t| !caller.may(id, &format!("delete@{t}")).unwrap_or(false))
+            .collect();
+        if !missing.is_empty() {
+            refused.push(json!({ "document": id, "errorId": "tpl.foreign_type", "types": missing,
+                "hint": "the document carries a type you may not delete: ask whoever may delete it, or take the type off first" }));
+            continue;
         }
-        doomed.push(Doomed {
-            id: id.clone(),
-            version: version(&view),
-            runs,
-            by_carrier,
-        });
+        ops.extend(detach_rendering(&view, id));
+        if own_task(&view) {
+            ops.extend(release_task(&view, id));
+        }
+        doomed.push((id.clone(), ops, true, version(&view)));
     }
     let mut discarded = vec![];
-    let mut guarded = std::collections::BTreeSet::new();
-    for d in doomed {
-        let unlinks: Vec<Value> = d
-            .runs
-            .iter()
-            .map(|(r, _)| {
-                json!({ "op": "unlink", "id": r, "end": END_RUN_DOCUMENTS,
-                    "reference": LINK_RUN_DOCUMENTS, "target": d.id })
-            })
-            .collect();
-        let mut guard = serde_json::Map::new();
-        guard.insert(d.id.clone(), json!(d.version));
-        // A run is guarded only in the first order that touches it: ending a link changes the
-        // version of the run, so a second document of the same run would fail on the version read
-        // before the first write.
-        for (r, v) in &d.runs {
-            if guarded.insert(r.clone()) {
-                guard.insert(r.clone(), json!(v));
-            }
+    for (id, ops, by_caller, v) in doomed {
+        system.order(&json!({ "ops": ops, "expectVersions": { id.as_str(): v } }))?;
+        if by_caller {
+            // two orders in one operation: either failing fails both
+            let v = version(&system.get(&id)?);
+            caller.order(
+                &json!({ "ops": [{ "op": "delete", "id": id }], "expectVersions": { id.as_str(): v } }),
+            )?;
         }
-        let delete = json!({ "op": "delete", "id": d.id });
-        if d.by_carrier {
-            let mut ops = unlinks;
-            ops.push(delete);
-            system.order(&json!({ "ops": ops, "expectVersions": guard }))?;
-        } else {
-            // two orders in one operation: the carrier ends its link, then the caller deletes, at
-            // the version the document has after the first; either failing fails both
-            let mut v = d.version;
-            if !unlinks.is_empty() {
-                system.order(&json!({ "ops": unlinks, "expectVersions": guard }))?;
-                v = version(&system.get(&d.id)?);
-            }
-            caller.order(&json!({ "ops": [delete], "expectVersions": { d.id.as_str(): v } }))?;
-        }
-        discarded.push(d.id);
+        discarded.push(id);
     }
     let mut released = vec![];
     for (id, ops, v) in kept {
@@ -293,65 +393,4 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         released.push(id);
     }
     Ok(json!({ "discarded": discarded, "released": released, "refused": refused }))
-}
-
-pub fn run_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let run = required(params, "run", "give the id of the run")?;
-    let not_found = || {
-        error(
-            "tpl.not_found",
-            "no such run",
-            json!({ "run": run, "hint": "give the id of a run you may read" }),
-        )
-    };
-    let view = caller.get(run).map_err(|_| not_found())?;
-    if part(&view, RUN).is_none() {
-        return Err(not_found());
-    }
-    let offset: u32 = match opt_str(params, "after")? {
-        None => 0,
-        Some(a) => a.parse().map_err(|_| {
-            crate::bad_param(
-                "after",
-                "not a position of this operation",
-                "pass next of the previous answer unchanged",
-            )
-        })?,
-    };
-    let page = system.ends(run, crate::END_RUN_DOCUMENTS, offset, RUN_STATE_PAGE)?;
-    let ids: Vec<String> = page
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|i| i.as_str().or_else(|| i.get("id").and_then(Value::as_str)))
-        .map(String::from)
-        .collect();
-    let (mut open, mut failed, mut done, mut released) = (0u64, 0u64, 0u64, 0u64);
-    for id in &ids {
-        let Ok(doc) = system.get(id) else { continue };
-        if part(&doc, RENDERING).is_some() {
-            if failed_for_good(&doc) {
-                failed += 1;
-            } else {
-                open += 1;
-            }
-        } else if carries(&doc, GENERATED) {
-            done += 1;
-        } else {
-            // someone put a file into it: the module took its parts off
-            released += 1;
-        }
-    }
-    let total = attr_i64(&view, RUN, "total").unwrap_or(0);
-    let mut out = json!({ "total": total, "open": open, "failed": failed, "done": done,
-        "released": released });
-    if ids.len() as u32 >= RUN_STATE_PAGE {
-        out["next"] = json!((offset + RUN_STATE_PAGE).to_string());
-    } else {
-        // only the last answer: documents the run counted that are linked no more
-        let linked = i64::from(offset) + ids.len() as i64;
-        out["gone"] = json!((total - linked).max(0));
-        out["next"] = Value::Null;
-    }
-    Ok(out)
 }
