@@ -516,7 +516,7 @@ pub fn clone_as_new(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
         None => room_of(&series)?,
     };
     let mut values = json!({ "name": name,
-        "kind": attr(&series, TEMPLATE, "kind").unwrap_or("document") });
+        "kind": attr(&series, TEMPLATE, "kind").unwrap_or("other") });
     if let Some(t) = attr(&series, TEMPLATE, "forType") {
         values["forType"] = json!(t);
     }
