@@ -43,6 +43,20 @@
 //!   (the kernel has no savepoints).
 //! * `content` takes a ticket an upload left (`ticket.invalid` otherwise) and needs a type with
 //!   content.
+//! * An order may link from and write texts to an object it created itself without `write` (and
+//!   without reading it); attaching a type asks for `create` on that type only, not for `write` on
+//!   the object. `may(room, "create@A+B")` asks for `create` on every type named.
+//! * Hooks get a read-only handle in the order's identity and one of the carrier
+//!   (`module.read_only` when they write); `create` hooks run for `attach` too, with `op` in the
+//!   shape of a create. Hooks of phase `commit` run once per hook and object after all orders of
+//!   an operation (after the order itself outside one), on the end state, in the identity of the
+//!   operation; a failing one fails the whole operation.
+//! * Filters read `a = 'v'`, `a.exists()`, `a.empty()`, `_frozen = …` and one `in (…)`, joined by
+//!   `and`; attributes of types attachable to the filter's type count by their name, where the
+//!   reader may read that part.
+//! * An object records who created it (`created_by` of its view).
+//! * With [`World::protect_references`] an object another object links to is not deleted
+//!   (`reference.protected`, a stand-in until the kernel names its error).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +97,8 @@ pub struct Obj {
     pub rooms: Vec<String>,
     pub whole: Option<String>,
     pub frozen: bool,
+    /// The identity whose order created it; empty for objects of the builders.
+    pub created_by: String,
 }
 
 /// The end a link key names: the part after the reference's type.
@@ -155,6 +171,11 @@ pub struct World {
     tick: Cell<u64>,
     /// The first error of an order inside the running operation.
     poison: RefCell<Option<String>>,
+    /// Hooks of phase `commit` the running operation called for: (op, object, params).
+    commits: RefCell<Vec<(String, String, Value)>>,
+    /// Deleting an object others link to is refused (a kernel whose references protect their
+    /// target).
+    protect: Cell<bool>,
 }
 
 fn kerr(id: &str, description: &str) -> String {
@@ -207,6 +228,8 @@ impl World {
             clock: Cell::new(0),
             tick: Cell::new(0),
             poison: RefCell::new(None),
+            commits: RefCell::new(vec![]),
+            protect: Cell::new(false),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -481,6 +504,11 @@ impl World {
             Some(e) => f.insert(type_.into(), e.into()),
             None => f.remove(type_),
         };
+    }
+
+    /// From now on deleting an object another object links to is refused (`true`), or not.
+    pub fn protect_references(&self, on: bool) {
+        self.protect.set(on);
     }
 
     /// Freezes an object.
@@ -820,28 +848,56 @@ impl World {
             "types": o.types.iter().map(|t| json!({ "type": t })).collect::<Vec<_>>(),
             "parts": parts, "content": o.content, "texts": texts,
             "references": refs, "referencesTruncated": truncated, "_version": o.version,
-            "frozen": o.frozen, "_frozen": o.frozen }))
+            "frozen": o.frozen, "_frozen": o.frozen,
+            "created_by": if o.created_by.is_empty() { Value::Null } else { json!(o.created_by) } }))
     }
 
-    fn matches_where(o: &Obj, type_: &str, expr: &str) -> bool {
+    /// The attributes a filter on `type_` reads at the object: the type's own, then those of the
+    /// types attachable to it that the reader may read.
+    fn filter_attrs(&self, st: &State, who: &str, o: &Obj, type_: &str) -> Map<String, Value> {
+        let mut attrs = o.parts.get(type_).cloned().unwrap_or_default();
+        let cat = self.cat.borrow();
+        let chain = cat.chain(type_);
+        for t in &o.types {
+            let attachable = cat.requires(t).iter().any(|r| chain.contains(r));
+            if !attachable || !(st.guardians.contains(who) || self.type_art(st, who, o, "read", t))
+            {
+                continue;
+            }
+            for (k, v) in o.parts.get(t).into_iter().flatten() {
+                attrs.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        attrs
+    }
+
+    fn matches_where(&self, st: &State, who: &str, o: &Obj, type_: &str, expr: &str) -> bool {
         let expr = expr.trim();
         if expr.is_empty() {
             return true;
         }
-        let attrs = o.parts.get(type_).cloned().unwrap_or_default();
-        if let Some((k, list)) = expr.split_once(" in (") {
-            let list = list
-                .strip_suffix(')')
-                .unwrap_or_else(|| panic!("not a list: {expr}"));
-            let v = attrs.get(k.trim()).and_then(Value::as_str);
-            return list
-                .split(',')
-                .map(|x| x.trim().trim_matches('\''))
-                .any(|x| Some(x) == v);
-        }
+        let attrs = self.filter_attrs(st, who, o, type_);
+        let present = |k: &str| attrs.get(k.trim()).is_some_and(|v| !v.is_null());
         expr.split(" and ").all(|c| {
-            if let Some(v) = c.trim().strip_prefix("_frozen = ") {
+            let c = c.trim();
+            if let Some(v) = c.strip_prefix("_frozen = ") {
                 return o.frozen == (v.trim() == "true");
+            }
+            if let Some(k) = c.strip_suffix(".exists()") {
+                return present(k);
+            }
+            if let Some(k) = c.strip_suffix(".empty()") {
+                return !present(k);
+            }
+            if let Some((k, list)) = c.split_once(" in (") {
+                let list = list
+                    .strip_suffix(')')
+                    .unwrap_or_else(|| panic!("not a list: {c}"));
+                let v = attrs.get(k.trim()).and_then(Value::as_str);
+                return list
+                    .split(',')
+                    .map(|x| x.trim().trim_matches('\''))
+                    .any(|x| Some(x) == v);
             }
             let (k, v) = c
                 .split_once('=')
@@ -909,7 +965,7 @@ impl World {
             .filter(|o| o.id.as_str() > after)
             .filter(|o| o.types.iter().any(|t| t == type_))
             .filter(|o| self.type_art(&st, who, o, "read", type_))
-            .filter(|o| World::matches_where(o, type_, &expr))
+            .filter(|o| self.matches_where(&st, who, o, type_, &expr))
             .collect();
         let page: Vec<Value> = all
             .iter()
@@ -977,7 +1033,7 @@ impl World {
             // create@ on a room answers as an order creating there would, without a right on
             // the room object
             if let Some(t) = art.strip_prefix("create@") {
-                return self.grants(&st, who, "create", t, id);
+                return t.split('+').all(|t| self.grants(&st, who, "create", t, id));
             }
             if !self.room_readable(&st, who, id) {
                 return false;
@@ -1019,7 +1075,14 @@ impl World {
             self.order_refs.borrow_mut().clear();
         }
         let snap = self.st.borrow().clone();
-        let r = self.apply(who, v);
+        let mut r = self.apply(who, v);
+        // outside an operation the order is a transaction of its own: its commit hooks run now
+        if r.is_ok()
+            && self.depth.get() == 0
+            && let Err(e) = self.run_commits(who)
+        {
+            r = Err(e);
+        }
         if let Err(e) = &r {
             *self.st.borrow_mut() = snap;
             if self.depth.get() > 0 && self.poison.borrow().is_none() {
@@ -1059,6 +1122,9 @@ impl World {
         }
         let mut locals: BTreeMap<String, String> = BTreeMap::new();
         let mut created: BTreeSet<String> = BTreeSet::new();
+        // objects a type was created on or attached to, with the types named: for the hooks of
+        // phase `commit`
+        let mut hooked: Vec<(String, Vec<String>)> = vec![];
         let mut status_written: Vec<String> = vec![];
         // objects the order wrote, and the types it took off
         let mut touched: BTreeSet<String> = BTreeSet::new();
@@ -1176,10 +1242,12 @@ impl World {
                         }
                         let id = World::fresh(&mut st);
                         touched.insert(id.clone());
+                        hooked.push((id.clone(), types.keys().cloned().collect()));
                         let mut o = Obj {
                             id: id.clone(),
                             rooms: vec![room.clone()],
                             version: 1,
+                            created_by: who.to_string(),
                             ..Obj::default()
                         };
                         for (t, a) in &types {
@@ -1233,7 +1301,9 @@ impl World {
                         end.to_string()
                     } else {
                         let o = st.objects.get(&from).ok_or_else(|| not_found(&from))?;
-                        if !self.readable(&st, who, o) {
+                        // an object the order created needs neither read nor write
+                        let new = created.contains(&from);
+                        if !new && !self.readable(&st, who, o) {
                             return Err(not_found(&from));
                         }
                         if !self.carries_chain(o, type_) {
@@ -1242,7 +1312,7 @@ impl World {
                                 &format!("{from} does not carry {type_}"),
                             ));
                         }
-                        if !self.type_art(&st, who, o, "write", type_) {
+                        if !new && !self.type_art(&st, who, o, "write", type_) {
                             return Err(denied(&format!("write {type_}")));
                         }
                         // the end that holds the link lies here
@@ -1347,7 +1417,8 @@ impl World {
                     let mut st = self.st.borrow_mut();
                     let id = res(&locals, &op["id"]);
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
-                    if !self.readable(&st, who, o) {
+                    let new = created.contains(&id);
+                    if !new && !self.readable(&st, who, o) {
                         return Err(not_found(&id));
                     }
                     let tt = op["textType"].as_str().unwrap_or("").to_string();
@@ -1362,7 +1433,7 @@ impl World {
                             &format!("{id} does not carry {owner}"),
                         ));
                     }
-                    if !self.type_art(&st, who, o, "write", &owner) {
+                    if !new && !self.type_art(&st, who, o, "write", &owner) {
                         return Err(denied(&format!("write {owner}")));
                     }
                     if o.frozen {
@@ -1420,9 +1491,13 @@ impl World {
                 "update" | "attach" | "detach" => {
                     let id = res(&locals, &op["id"]);
                     if kind == "attach" {
-                        // attaching runs the `create` hooks of the type named
+                        // attaching runs the `create` hooks of the type named, with `op` in the
+                        // shape of a create
                         let t = op["type"].as_str().unwrap_or("").to_string();
-                        self.create_hooks(who, &[t], Some(&id), op)?;
+                        let shaped = json!({ "op": "attach", "id": id,
+                            "types": { t.as_str(): op["values"].clone() } });
+                        self.create_hooks(who, std::slice::from_ref(&t), Some(&id), &shaped)?;
+                        hooked.push((id.clone(), vec![t]));
                     }
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1582,7 +1657,7 @@ impl World {
                     for h in hooks {
                         let params = json!({ "phase": "before", "on": "freeze",
                             "type": h.type_, "id": id, "op": op });
-                        self.run_op(who, &h.op, &params)?;
+                        self.run_op(who, &h.op, &params, true)?;
                     }
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1634,7 +1709,7 @@ impl World {
                     for h in hooks {
                         let params = json!({ "phase": "before", "on": "delete",
                             "type": h.type_, "id": id, "op": op });
-                        self.run_op(who, &h.op, &params)?;
+                        self.run_op(who, &h.op, &params, true)?;
                     }
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1652,6 +1727,17 @@ impl World {
                     }
                     if o.frozen {
                         return Err(kerr("object.frozen", "the object is frozen"));
+                    }
+                    if self.protect.get()
+                        && st
+                            .objects
+                            .values()
+                            .any(|x| x.id != id && x.refs.values().any(|l| l.contains(&id)))
+                    {
+                        return Err(kerr(
+                            "reference.protected",
+                            "another object links to the object",
+                        ));
                     }
                     self.write_fail(&id)?;
                     st.assignments.remove(&id);
@@ -1675,6 +1761,7 @@ impl World {
         self.series_rule(who, &task_checked)?;
         self.end_state(&touched, &detached)?;
         self.placement_rule(&status_written)?;
+        self.note_commits(&hooked);
         let mut out = Map::new();
         for (l, id) in locals {
             out.insert(l, json!(id));
@@ -1959,6 +2046,45 @@ impl World {
         r
     }
 
+    /// Notes the hooks of phase `commit` on `create` for the objects an order created a type on or
+    /// attached one to: once per hook and object, every event in `triggers`.
+    fn note_commits(&self, hooked: &[(String, Vec<String>)]) {
+        let hooks: Vec<_> = self
+            .cat
+            .borrow()
+            .hooks
+            .iter()
+            .filter(|h| h.on == "create" && h.phase == "commit")
+            .cloned()
+            .collect();
+        let mut commits = self.commits.borrow_mut();
+        for (id, types) in hooked {
+            for h in &hooks {
+                let Some(t) = h.type_.as_ref().filter(|t| types.contains(*t)) else {
+                    continue;
+                };
+                let event = json!({ "phase": "commit", "on": "create", "type": t, "id": id });
+                match commits.iter_mut().find(|(op, i, _)| *op == h.op && i == id) {
+                    Some((_, _, p)) => p["triggers"].as_array_mut().unwrap().push(event),
+                    None => {
+                        let mut p = event.clone();
+                        p["triggers"] = json!([event]);
+                        commits.push((h.op.clone(), id.clone(), p));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the noted hooks of phase `commit` in the identity of the operation (or the order).
+    fn run_commits(&self, who: &str) -> Result<(), String> {
+        let todo: Vec<(String, String, Value)> = self.commits.borrow_mut().drain(..).collect();
+        for (op, _, params) in todo {
+            self.run_op(who, &op, &params, true)?;
+        }
+        Ok(())
+    }
+
     /// The `before` hooks on `create` of the types named in a create or an attach, in the order's
     /// identity (types implied along with them run none).
     fn create_hooks(
@@ -1980,12 +2106,13 @@ impl World {
         for h in hooks {
             let params = json!({ "phase": "before", "on": "create",
                 "type": h.type_, "id": id, "op": op });
-            self.run_op(who, &h.op, &params)?;
+            self.run_op(who, &h.op, &params, true)?;
         }
         Ok(())
     }
 
-    fn run_op(&self, who: &str, op: &str, params: &Value) -> Result<Value, String> {
+    /// Runs an operation of the module; `hook`: as a hook, with read-only handles.
+    fn run_op(&self, who: &str, op: &str, params: &Value, hook: bool) -> Result<Value, String> {
         let def = self
             .cat
             .borrow()
@@ -1996,20 +2123,29 @@ impl World {
             .unwrap_or_else(|| panic!("no operation {op} in the catalog"));
         self.depth.set(self.depth.get() + 1);
         if self.depth.get() == 1 {
-            // a new module order: its local references start empty
+            // a new module order: its local references start empty, no commit hook is due
             self.order_refs.borrow_mut().clear();
+            self.commits.borrow_mut().clear();
         }
         if self.depth.get() > 16 {
             self.depth.set(self.depth.get() - 1);
             return Err(kerr("module.depth", "hooks nested too deep"));
         }
-        let caller = self.handle(who);
+        let caller = Handle {
+            w: self,
+            who: who.into(),
+            read_only: hook,
+        };
         let system = || {
             assert!(
                 def.impersonates.iter().any(|c| c == SYSTEM),
                 "{op} does not impersonate the carrier"
             );
-            self.handle(SYSTEM)
+            Handle {
+                w: self,
+                who: SYSTEM.into(),
+                read_only: hook,
+            }
         };
         if self.depth.get() == 1 {
             self.poison.borrow_mut().take();
@@ -2018,7 +2154,7 @@ impl World {
             "request" => crate::request(&caller, &system(), params, NOW),
             "startRun" => crate::start_run(&caller, &system(), params, NOW),
             "renderInput" => crate::render_input(&caller, &system(), params),
-            "store" => crate::store(&caller, &system(), params),
+            "store" => crate::store(&caller, &system(), params, NOW),
             "fail" => crate::fail(&caller, &system(), params),
             "state" => crate::state(&caller, &system(), params),
             "runState" => crate::run_state(&caller, &system(), params),
@@ -2027,8 +2163,20 @@ impl World {
             "upgradeStock" => crate::upgrade_stock(&caller, &system(), params),
             "guardFreeze" => crate::guard_freeze(params),
             "guardMarker" => crate::guard_marker(params),
+            "guardRendering" => crate::guard_rendering(&caller, &system(), params),
+            "checkRendering" => crate::check_rendering(&caller, &system(), params),
             other => panic!("the test host cannot run {other}"),
         };
+        // the end of the operation: the commit hooks it called for, in its identity
+        let r = match r {
+            Ok(v) if self.depth.get() == 1 && self.poison.borrow().is_none() => {
+                self.run_commits(who).map(|_| v)
+            }
+            other => other,
+        };
+        if self.depth.get() == 1 {
+            self.commits.borrow_mut().clear();
+        }
         self.depth.set(self.depth.get() - 1);
         if self.depth.get() == 0
             && let Some(e) = self.poison.borrow_mut().take()
@@ -2045,6 +2193,16 @@ impl World {
         Handle {
             w: self,
             who: identity.into(),
+            read_only: false,
+        }
+    }
+
+    /// A read-only handle, as a hook gets it.
+    pub fn hook_handle(&self, identity: &str) -> Handle<'_> {
+        Handle {
+            w: self,
+            who: identity.into(),
+            read_only: true,
         }
     }
 
@@ -2060,7 +2218,39 @@ impl World {
         if hook_only {
             return Err(json!({ "error_id": "module.hook_only", "description": "runs only as a hook", "params": {}, "status": 400 }).to_string());
         }
-        self.transaction(|| self.run_op(identity, op, &params))
+        self.transaction(|| self.run_op(identity, op, &params, false))
+    }
+
+    /// An operation of another module, called by `identity`, in one transaction: `f` runs its
+    /// calls and orders (in whatever identity it hands them on, e.g. its carrier); the hooks of
+    /// phase `commit` run at its end in `identity`, as the kernel runs them.
+    pub fn operation_as<T>(
+        &self,
+        identity: &str,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.transaction(|| {
+            self.depth.set(self.depth.get() + 1);
+            self.order_refs.borrow_mut().clear();
+            self.commits.borrow_mut().clear();
+            self.poison.borrow_mut().take();
+            let mut r = f();
+            let clean = self.poison.borrow().is_none();
+            if r.is_ok()
+                && clean
+                && let Err(e) = self.run_commits(identity)
+            {
+                r = Err(e);
+            }
+            self.commits.borrow_mut().clear();
+            self.depth.set(self.depth.get() - 1);
+            if let Some(e) = self.poison.borrow_mut().take()
+                && r.is_ok()
+            {
+                return Err(e);
+            }
+            r
+        })
     }
 
     /// One order from outside (object API) in one transaction; runs the hooks of the catalog.
@@ -2072,6 +2262,8 @@ impl World {
 pub struct Handle<'a> {
     w: &'a World,
     who: String,
+    /// A hook's handle: it reads only.
+    read_only: bool,
 }
 
 impl Host for Handle<'_> {
@@ -2148,6 +2340,10 @@ impl Host for Handle<'_> {
         };
         self.w
             .note(&self.who, "order", &format!("{}{guard}", kinds.join(",")));
+        if self.read_only {
+            return Err(json!({ "error_id": "module.read_only", "description": "a hook of this phase reads only",
+                "params": { "reason": "hook" } }).to_string());
+        }
         self.w.order(&self.who, ops)
     }
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {

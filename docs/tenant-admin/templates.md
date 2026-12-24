@@ -69,8 +69,8 @@ Writing the template itself: [../developer/template-language.md](../developer/te
 Retiring, renaming, or changing the title pattern, data rule, kind, `forType` or texts does not
 affect documents waiting for their rendering. Changing the file, an asset, or `engine`, `output`,
 `pdfRoute`, `pdfStandard`, `locale` or `eInvoice` makes them fail with `tpl.template_changed`; a
-steward retries them with the template as it is now, or they are asked for again
-([0010](../decisions/0010-template-hash.md)).
+steward retries them with the template as it is now, or discards them and they are asked for
+anew ([0010](../decisions/0010-template-hash.md)).
 
 ### Practical rules for DOCX and ODT templates
 
@@ -86,12 +86,22 @@ steward retries them with the template as it is now, or they are asked for again
 - Many documents: `tpl:startRun` with the template, the type and a named filter or an expression;
   one document per object, 50 per call, continued with `after` and `run`.
 
-The `dms:Document` is created at once, in the room of the first object, with its title and date
+**Who may ask:** whoever reads the template (`tpl:user`) and, in the room where the document
+goes, may create a `dms:Document` (from `dms`) and holds `tpl:issuer`. The caller creates the
+document with these rights; it reads no data of other people's documents through them. See
+[README.md, Who may ask for documents](README.md#who-may-ask-for-documents).
+
+**The data rule applies only when the module reads the data.** A caller can give the data
+itself (`data`, for example a module that composes a letter), or a module can create the
+document itself; then the template's `dataRule` is not used and the data are what the caller
+gives. An author who needs the data rule cannot rely on it for such callers.
+
+The `dms:Document` is created at once, in the room `request` names (`room`) or else in the room of the first object, with its title and date
 and the links to the objects it concerns, but without content
 ([0009](../decisions/0009-document-in-room-of-source.md),
 [0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). Until a drone has
 rendered it, it carries the part `tpl:Rendering`; then the file is set and `tpl:Generated` records
-template hash, data hash and engine. So a document shows up in the lists of its room right away,
+template hash, data hash, engine and the time (`generatedAt`). So a document shows up in the lists of its room right away,
 first without a file. `tpl:state` tells how far a document is, `tpl:runState` how far a run.
 Clients that may repeat a call send an `Idempotency-Key`.
 
@@ -125,7 +135,7 @@ How base templates are brought and kept in the next milestone is **open**; see
 | Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes the template, then the steward calls `tpl:retry` for the failed documents |
 | Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; the drone or its tool container needs attention. Then `tpl:retry` |
 | `tpl.template_changed` | the template changed after the request; `tpl:retry` takes the template as it is now |
-| `tpl.data_too_large`, `tpl.too_many_objects` on a failed document | a limit was reached at the request and no data are kept; narrow the data rule, then ask again with `tpl:request {"document": …}`, or discard |
+| `tpl.data_too_large`, `tpl.too_many_objects` on a failed document | a limit was reached at the request and no data are kept; narrow the data rule, then discard it; whoever needs it asks for a new one |
 | Documents that stay without a file | no drone runs for that worker in the tenant, or the drone account lacks `tpl:renderer` in `root`; check the drone control panel |
 | A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it; a direct delete is refused for people without `delete` on every type |
 | Move a failed document | fix first, then move: retry or discard it, or assign a steward in the target room |

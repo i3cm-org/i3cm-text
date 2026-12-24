@@ -4,7 +4,8 @@
 //!   same document;
 //! * `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?} ->
 //!   {document, metrics?}`: sets the worker's file as the document's content, takes
-//!   `tpl:Rendering` off and attaches `tpl:Generated`;
+//!   `tpl:Rendering` off and attaches `tpl:Generated` (with `generatedAt`), in one order; a mark
+//!   of another module on the document stays as it is;
 //! * `fail {id, status: "failed" | "retry", errorId, description, hint?} -> {document, state,
 //!   attempts}`: records an error; `retry` keeps the document open until its third attempt, a
 //!   final failure attaches the task of the role `tpl:steward`.
@@ -16,12 +17,15 @@
 
 use serde_json::{Value, json};
 
-use crate::parts::{detach_rendering, failure_subject, failure_task, release_task, steward_task};
-use crate::request::{content_present, document_frozen};
-use crate::view::{attr, attr_i64, frozen, has_content, part, refs, truncated, version};
+use crate::parts::{
+    detach_rendering, failed_for_good, failure, failure_ops, failure_subject, failure_task,
+    release_task, steward_task,
+};
+use crate::request::{content_present, document_frozen, worker_of};
+use crate::view::{attr, frozen, has_content, part, refs, truncated, version};
 use crate::{
-    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, LINK_GENERATED_TEMPLATE, RENDERING, TEMPLATE,
-    TEXT_DATA, TEXT_ERROR, WORKER, bad_param, error, opt_str, required,
+    ASSET, ATTEMPT, DOCUMENT, GENERATED, Host, LINK_GENERATED_TEMPLATE, MAX_DATA_BYTES, RENDERING,
+    TEMPLATE, TEXT_DATA, WORKER, bad_param, error, opt_str, required,
 };
 
 /// Attempts after which a `retry` counts as failed.
@@ -73,7 +77,7 @@ fn same_template(host: &dyn Host, doc: &Value, template: &Value) -> Result<Strin
     Err(error(
         "tpl.template_changed",
         "the template was changed after the document was requested",
-        json!({ "hint": "report it with tpl:fail; the document is asked for again with tpl:retry or tpl:request" }),
+        json!({ "hint": "report it with tpl:fail; the role tpl:steward retries it with the template as it is now, or discards it" }),
     ))
 }
 
@@ -81,7 +85,7 @@ fn broken(what: &str) -> String {
     error(
         "tpl.broken_rendering",
         what,
-        json!({ "hint": "report it with tpl:fail; the document is asked for again with tpl:request" }),
+        json!({ "hint": "report it with tpl:fail; the role tpl:steward then retries or discards the document" }),
     )
 }
 
@@ -95,7 +99,7 @@ fn the_template(doc: &Value) -> Result<String, String> {
 pub fn render_input(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the document")?;
     let doc = drone_view(caller, system, id)?;
-    if attr(&doc, RENDERING, "state") != Some("open") {
+    if failed_for_good(&doc) {
         return Err(closed(id));
     }
     if has_content(&doc) {
@@ -106,6 +110,12 @@ pub fn render_input(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
         .get(&template_id)
         .map_err(|_| broken("the template cannot be read"))?;
     same_template(system, &doc, &template)?;
+    // second line behind the hook `checkRendering`, for what changed after the request
+    if attr(&doc, RENDERING, "worker") != Some(worker_of(&template)) {
+        return Err(broken(
+            "the rendering names another worker than its template",
+        ));
+    }
     if truncated(&template, "assets") {
         return Err(error(
             "tpl.too_many_assets",
@@ -116,6 +126,13 @@ pub fn render_input(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
     let text = system
         .text(id, TEXT_DATA)
         .map_err(|_| broken("the rendering holds no data"))?;
+    if text.len() > MAX_DATA_BYTES {
+        return Err(error(
+            "tpl.data_too_large",
+            "the data of the rendering are larger than 4 MiB",
+            json!({ "max": MAX_DATA_BYTES, "hint": "report it with tpl:fail; whoever needs the document asks for it with less data" }),
+        ));
+    }
     let data: Value =
         serde_json::from_str(&text).map_err(|_| broken("the rendering's data are not JSON"))?;
     let today =
@@ -204,7 +221,12 @@ fn extension(media_type: &str) -> &'static str {
     }
 }
 
-pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn store(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+    now: &str,
+) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the document")?;
     if required(params, "status", "give status done")? != "done" {
         return Err(bad_param(
@@ -214,7 +236,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         ));
     }
     let doc = drone_view(caller, system, id)?;
-    if attr(&doc, RENDERING, "state") != Some("open") {
+    if failed_for_good(&doc) {
         return Err(closed(id));
     }
     if has_content(&doc) {
@@ -278,7 +300,7 @@ pub fn store(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         json!({ "op": "attach", "id": id, "type": GENERATED, "values": {
         "templateHash": template_hash,
         "dataHash": attr(&doc, RENDERING, "dataHash").unwrap_or(""),
-        "engine": engine } }),
+        "engine": engine, "generatedAt": now } }),
     );
     ops.push(
         json!({ "op": "link", "reference": LINK_GENERATED_TEMPLATE, "from": id, "to": template_id }),
@@ -305,13 +327,13 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     let description = required(params, "description", "give the worker's description")?;
     let hint = opt_str(params, "hint")?;
     let doc = drone_view(caller, system, id)?;
-    if attr(&doc, RENDERING, "state") != Some("open") {
+    if failed_for_good(&doc) {
         return Err(closed(id));
     }
     if frozen(&doc) {
         return Err(document_frozen(id));
     }
-    let attempts = attr_i64(&doc, RENDERING, "attempts").unwrap_or(0) + 1;
+    let attempts = failure(&doc).map_or(0, |f| f.attempts) + 1;
     // Someone put a file into the document: that ended its rendering, the file wins. The module
     // takes off its own parts (and its task) and leaves the document; there is nothing to fix.
     if has_content(&doc) {
@@ -324,10 +346,13 @@ pub fn fail(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     }
     let final_ = status == "failed" || attempts >= MAX_ATTEMPTS;
     let new_state = if final_ { "failed" } else { "open" };
-    let mut ops = vec![
-        json!({ "op": "update", "id": id, "types": { RENDERING: { "state": new_state, "attempts": attempts, "errorId": error_id } } }),
-        json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": crate::parts::error_text(error_id, description, hint) }),
-    ];
+    let mut ops = failure_ops(
+        id,
+        attempts,
+        error_id,
+        &crate::parts::error_text(error_id, description, hint),
+        final_,
+    );
     // A final failure is a task for the role `tpl:steward` (a task of someone else stays as it
     // is). The data stay, so that `retry` can repeat.
     if final_ {

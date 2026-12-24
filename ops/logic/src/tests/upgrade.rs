@@ -893,3 +893,274 @@ fn an_active_template_with_a_type_of_another_module_holds_the_rules_run() {
     // nothing of the run is kept
     assert!(w.in_room(&w.room("tpl/active"), TEMPLATE).is_empty());
 }
+
+// ----- what is left of the stock, request rooms, the form of `next` -----
+
+/// `upgradeStock` until the answer has no `more`, passing every failing object over with the
+/// `next` of its error; returns the answers.
+fn upgrade_through(w: &World, first: Value) -> Vec<Value> {
+    let mut params = first;
+    let mut answers = vec![];
+    loop {
+        assert!(answers.len() < 80, "upgradeStock does not end");
+        match w.call("A", "upgradeStock", params.clone()) {
+            Ok(r) => {
+                answers.push(r.clone());
+                if r.get("more").is_none() {
+                    return answers;
+                }
+                assert_eq!(r["next"]["v"], 2, "every next carries its form");
+                params = json!({ "next": r["next"] });
+            }
+            Err(e) => {
+                let e: Value = serde_json::from_str(&e).unwrap();
+                assert_eq!(e["error_id"], "tpl.upgrade_object_failed", "{e}");
+                assert_eq!(e["params"]["next"]["v"], 2);
+                answers.push(e.clone());
+                params = json!({ "next": e["params"]["next"] });
+            }
+        }
+    }
+}
+
+fn last(answers: &[Value]) -> &Value {
+    answers.last().unwrap()
+}
+
+/// The report alone: a `next` at the step `report`.
+fn report_only(w: &World) -> Value {
+    let r = ok(call(
+        w,
+        json!({ "next": { "v": 2, "step": "report", "after": null } }),
+    ));
+    assert!(r.get("more").is_none(), "{r}");
+    r
+}
+
+#[test]
+fn the_report_says_the_job_type_can_go_without_jobs_or_marks() {
+    let s = setup(&Catalog::load());
+    let r = upgrade_through(&s.w, json!({}));
+    let r = last(&r);
+    assert_eq!(r["jobs"]["left"], 0);
+    assert_eq!(r["jobs"]["frozen"], 0);
+    assert_eq!(r["jobs"]["marked"], 0);
+    assert!(r["jobs"].get("more").is_none());
+    assert_eq!(r["jobType"], "free");
+    assert_eq!(r["renderingRooms"], json!({ "rooms": [] }));
+}
+
+#[test]
+fn a_frozen_job_holds_the_job_type() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let j = job(&s, "failed", "N");
+    w.freeze(&j);
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(j.clone(), "jobs".into(), Some("object.frozen".into()))]
+    );
+    let mark = w.in_room(&w.room("tpl"), UPGRADE_FAILURE)[0].clone();
+    let subject = w.obj(&mark).unwrap().parts[TASK]["subject"].clone();
+    assert!(
+        subject.as_str().unwrap().contains("holds the type tpl:Job"),
+        "{subject}"
+    );
+    let r = last(&answers);
+    assert_eq!(
+        (
+            &r["jobs"]["left"],
+            &r["jobs"]["frozen"],
+            &r["jobs"]["marked"]
+        ),
+        (&json!(1), &json!(1), &json!(1))
+    );
+    assert_eq!(r["jobType"], "held");
+    // trying the marked objects again changes nothing while the job is frozen
+    let answers = upgrade_through(w, json!({ "retryFailed": true }));
+    assert_eq!(last(&answers)["jobType"], "held");
+    assert!(w.obj(&j).is_some());
+}
+
+#[test]
+fn a_job_a_link_of_someone_else_protects_is_marked_until_the_link_ends() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    w.guardian("G");
+    let j = job(&s, "failed", "N");
+    w.link(&s.doc2, "dms:Document.concerns", &j);
+    w.protect_references(true);
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(j.clone(), "jobs".into(), Some("reference.protected".into()))]
+    );
+    assert_eq!(last(&answers)["jobType"], "held");
+    // whoever holds the link ends it; then the job goes
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "unlink", "id": s.doc2, "end": "concerns",
+            "reference": "dms:Document.concerns", "target": j }]),
+    ));
+    let answers = upgrade_through(w, json!({ "retryFailed": true }));
+    assert!(w.obj(&j).is_none());
+    assert_eq!(last(&answers)["jobType"], "free");
+}
+
+#[test]
+fn a_job_with_a_link_of_someone_else_goes_where_the_kernel_ends_the_link() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let j = job(&s, "failed", "N");
+    w.link(&s.doc2, "dms:Document.concerns", &j);
+    let answers = upgrade_through(w, json!({}));
+    assert!(w.obj(&j).is_none());
+    assert!(!w.obj(&s.doc2).unwrap().ends("concerns").contains(&j));
+    assert_eq!(last(&answers)["jobType"], "free");
+}
+
+/// A request room of an account with its assignment and nothing else.
+fn empty_request_room(s: &Setup, account: &str) -> (String, String) {
+    let w = &s.w;
+    let room = w.add_room(account, &w.room("tpl/requests"));
+    let a = w.assign(account, "tpl:requester", Some(&room));
+    (room, a)
+}
+
+#[test]
+fn an_empty_request_room_goes_with_its_assignment() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    ok(super::rooms::run(&s, "N", "b"));
+    let kept = the_room(w, "N");
+    let (room, assignment) = empty_request_room(&s, "M");
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(total(&answers, "requestRooms.removed"), 1);
+    assert_eq!(total(&answers, "requestRooms.kept"), 1);
+    assert!(w.rooms_named("M").is_empty());
+    assert!(w.obj(&assignment).is_none());
+    assert_eq!(the_room(w, "N"), kept);
+    assert!(room != kept);
+    // a run of that account makes room and assignment again
+    let r = ok(super::rooms::run(&s, "M", "b"));
+    assert!(r["run"].is_string());
+    let again = the_room(w, "M");
+    assert_eq!(w.in_room(&again, RUN).len(), 1);
+    assert_eq!(super::rooms::requester_count(w, "M"), 1);
+    // a second run over all of it writes nothing
+    w.clear_calls();
+    upgrade_through(w, json!({}));
+    let ordered: Vec<String> = w
+        .calls()
+        .into_iter()
+        .filter(|l| l.contains(" order "))
+        .collect();
+    assert!(ordered.is_empty(), "{ordered:?}");
+}
+
+#[test]
+fn without_the_carriers_rows_on_rooms_no_request_room_goes() {
+    let cat = Catalog::load();
+    for row in [
+        super::rooms::keeper_row(&cat, &["create", "delete"], "base:Room"),
+        super::rooms::keeper_row(&cat, &["grant"], "base:Assignment"),
+    ] {
+        let s = setup(&cat.without_row(super::rooms::KEEPER, row));
+        let w = &s.w;
+        let (room, assignment) = empty_request_room(&s, "M");
+        let e = err(call(w, json!({})));
+        assert_eq!(e["error_id"], "rights.denied");
+        let left = w.rooms_named("M");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, room);
+        assert!(w.obj(&assignment).is_some());
+    }
+}
+
+#[test]
+fn a_next_of_an_earlier_form_is_refused() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let before = w.snapshot_ids();
+    for next in [
+        json!({ "step": "jobs", "after": null }),
+        json!({ "v": 1, "step": "jobs", "after": null }),
+        json!({ "v": "2", "step": "jobs", "after": null }),
+    ] {
+        let e = err(call(w, json!({ "next": next })));
+        assert_eq!(e["error_id"], "tpl.bad_params", "{next}");
+    }
+    assert_eq!(w.snapshot_ids(), before);
+}
+
+#[test]
+fn the_report_counts_up_to_a_thousand_jobs() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    for _ in 0..1001 {
+        w.object(&[(JOB, json!({ "state": "failed" }))], &[&tpl]);
+    }
+    let r = report_only(w);
+    assert_eq!(r["jobs"]["left"], 1000);
+    assert_eq!(r["jobs"]["more"], true);
+    assert_eq!(r["jobType"], "held");
+}
+
+#[test]
+fn the_report_names_the_rooms_where_documents_wait() {
+    let s = super::spec::world(&Catalog::load());
+    let w = &s.w;
+    let other = w.add_room("other", super::world::ROOT);
+    super::spec::ask(&s, "N", &s.doc);
+    let failed = super::spec::ask(&s, "N", &s.doc);
+    ok(super::spec::fail(w, &failed, "failed"));
+    ok(w.call(
+        "N",
+        "request",
+        json!({ "template": s.t, "object": s.doc, "room": other }),
+    ));
+    w.clear_calls();
+    let r = report_only(w);
+    let mut rooms = r["renderingRooms"]["rooms"].as_array().unwrap().clone();
+    rooms.sort_by_key(|x| x["room"].as_str().unwrap().to_string());
+    let mut expected = vec![
+        json!({ "room": s.docs, "open": 1, "failed": 1 }),
+        json!({ "room": other, "open": 1, "failed": 0 }),
+    ];
+    expected.sort_by_key(|x| x["room"].as_str().unwrap().to_string());
+    assert_eq!(rooms, expected);
+    assert!(r["renderingRooms"].get("more").is_none());
+    assert!(!w.calls().iter().any(|l| l.contains(" order ")));
+    // more rooms than it names
+    for i in 0..50 {
+        let room = w.add_room(&format!("r{i}"), super::world::ROOT);
+        ok(w.call(
+            "N",
+            "request",
+            json!({ "template": s.t, "object": s.doc, "room": room }),
+        ));
+    }
+    let r = report_only(w);
+    assert_eq!(r["renderingRooms"]["rooms"].as_array().unwrap().len(), 50);
+    assert_eq!(r["renderingRooms"]["more"], true);
+}
+
+#[test]
+fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (room, assignment) = empty_request_room(&s, "M");
+    // an assignment the carrier cannot end
+    w.freeze(&assignment);
+    let answers = upgrade_through(w, json!({}));
+    let e = &answers[0];
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["step"], "requestRooms");
+    assert_eq!(e["params"]["id"], room);
+    assert_eq!(total(&answers, "requestRooms.kept"), 1);
+    assert_eq!(total(&answers, "requestRooms.removed"), 0);
+    assert!(marks(w).is_empty(), "no mark for a room");
+    assert_eq!(w.rooms_named("M").len(), 1);
+}

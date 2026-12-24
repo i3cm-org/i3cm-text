@@ -55,10 +55,11 @@ export class Asset {
 }
 
 /**
- * A document still to be made from a template, attached to the `dms:Document` that is created
- * without content when it is requested: the template, the worker, the template's state and the
- * data, read with the rights of the person who asked for it when they asked (text
- * `renderingData`). A drone takes open ones by lock (`@tpl:openRenderings`,
+ * A document still to be made from a template, attached to the `dms:Document` that the caller
+ * creates without content, with the caller's own rights, when it is requested (`tpl:request`, or an
+ * order of the caller's own that the hooks of this type check): the template, the worker, the
+ * template's state and the data, read with the rights of the person who asked for it when they
+ * asked, or given by the caller (text `renderingData`). A drone takes open ones by lock (`@tpl:openRenderings`,
  * `@tpl:openOfficeRenderings` or `@tpl:openLatexRenderings`, by worker), renders them and stores
  * the result: the content is set, this part is taken off and `tpl:Generated` attached. A failure
  * keeps the error (text `renderingError`); a final one (`state` failed) carries a `tasks:Task` for
@@ -164,7 +165,11 @@ export class Settings {
   dataOperations?: string[];
 }
 
-/** Attached to a document made from a template: what made it, so that it can be checked and made again. */
+/**
+ * Attached to a document made from a template: what made it, so that it can be checked and made
+ * again. A module that asked for documents finds its finished ones by its own mark and
+ * `generatedAt.exists()` (its drone account needs `tpl:generatedReader` there).
+ */
 @ns("tpl") @requires(Document) @movesWithHost
 export class Generated {
   template!: Ref<Template, "generated", "0..n">;
@@ -172,6 +177,8 @@ export class Generated {
   templateHash!: string;
   dataHash!: string;
   engine!: string;
+  /** when the content was set; missing on documents made before 0.4 */
+  @indexed generatedAt?: DateTime;
 }
 
 /**

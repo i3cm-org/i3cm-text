@@ -382,25 +382,43 @@ When the library is used natively, without WebAssembly, items 1 and 2 need a sep
 process with operating-system limits. Do not run untrusted Typst templates in a
 long-lived native process without them.
 
-## Rights in the module (0.3)
+## Rights in the module (0.4)
 
-This section describes version 0.3.x (kernel 0.12.7 or later, with the modules `dms` and
+This section describes version 0.4.0-alpha.1 (kernel 0.12.7 or later, with the modules `dms` and
 `tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition
 ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). A document is
 created at the request, without content, with the part type `tpl:Rendering` that holds its data
-([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). No
-profile lets a person or a drone write `tpl:Rendering`, `tpl:Generated` or a run; these writes
-happen only inside the module's operations, as its carrier `tpl:system`. What protects whom:
+([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
+`request` creates that document in the caller's own order, with the caller's rights: `create` on
+`dms:Document` (from `dms`) and on `tpl:Rendering` (`tpl:issuer`, which reads nothing)
+([decision 0031](docs/decisions/0031-documents-created-with-the-callers-rights.md)). Every other
+write of `tpl:Rendering`, `tpl:Generated` or a run happens only inside the module's operations, as
+its carrier `tpl:system`; no profile lets a person or a drone change them. Finding finished
+documents (`tpl:Generated`) is a right of its own, `tpl:generatedReader`
+([decision 0030](docs/decisions/0030-requesting-separate-from-reading-generated.md)).
+
+The hook `checkRendering` checks every `tpl:Rendering` created or attached past the module's own
+operations, at the end of the operation. The kernel runs it in the identity of the operation's
+caller, not of the order that wrote, so the hook looks at who created the document: it leaves out
+documents the carrier created (runs, the stock; checked when they were made), and it accepts as
+requester the operation's caller or the document's creator (a module that calls `tpl:request`
+with its carrier inside a person's operation). Leaving out the carrier's documents is safe only
+because nobody but the carrier may take `tpl:Rendering` off: a document the carrier made keeps
+the part until its content is set, and with content `guardRendering` refuses attaching it again.
+**Never give any profile `delete` on `tpl:Rendering`**: with it, someone could take the part off a
+document the carrier made and attach one of their own past every check. What protects whom:
 
 | Protection | Where | Test |
 |---|---|---|
 | Users read only active templates and their assets: they hold `read` in `tpl/active`, where the placement rule `activeTemplate` places active templates; authors must not create templates there | `i3cm/module.ts` (profile `user`, `placements`) | `t28_t29_what_the_profiles_read` |
 | The data of a document waiting for its rendering, or failed, are read only by drones (`tpl:renderer`) and by `tpl:steward` in the rooms it is assigned at. Whoever reads the document itself, also the person who asked for it, does not read the part `tpl:Rendering` | `i3cm/module.ts` (profiles `renderer`, `steward`) | `t28_t29_what_the_profiles_read`, `a_user_and_a_steward_together` |
 | `state` answers only to a caller who reads the part `dms:Document` of the document, and `runState` only to a caller who reads the run; neither answers data or the error text | `ops/logic/src/manage.rs` | `t24_state`, `t25_t26_runs` |
-| The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `target_room` in `ops/logic/src/request.rs` | `r04_target_room_in_three_steps` |
-| Asking again for a failed document (`request` with `document`) needs the right to create documents in its room and to write this document | `request_again` in `ops/logic/src/request.rs` | `t17_t18_asking_again` |
+| The document goes only to a room the caller may file in (`create` on `dms:Document` and `tpl:Rendering` there, also a room given as `room`); an error never names a room the caller cannot read | `target_room` and `chosen_room` in `ops/logic/src/request.rs` | `r04_target_room_in_three_steps`, `a_named_room_takes_the_document_where_the_caller_may_create_it`, `without_issuer_or_the_right_to_create_documents_nothing_is_written` |
+| `request` writes in the caller's order, so the kernel checks every link and the mark of a requesting module against the caller; the module checks only the mark's form and refuses its own types, `dms:Document`, `tasks:Task` and links with a reference of its own (`tpl:Rendering.template`, `.requestedBy`) | `ops/logic/src/request.rs` | `a_request_is_written_with_the_callers_rights`, `a_mark_is_checked_for_its_form_and_its_bans` |
+| `tpl:Rendering` attached past `request` needs the write right on an empty document (`guardRendering`) and must name a usable template in its current state, its worker, as requester the operation's caller or the document's creator, and data within 4 MiB (`checkRendering`); the carrier's own documents are not checked again (safe only while nobody but the carrier holds `delete` on `tpl:Rendering`) | `ops/logic/src/hooks.rs` | `attaching_a_rendering_asks_for_an_empty_document_the_caller_writes`, `a_document_made_past_the_module_is_held_to_the_same_rules`, `the_template_of_a_document_made_past_the_module_is_checked`, `the_carriers_own_documents_are_not_checked_again`, `a_module_asks_with_its_carrier_inside_a_persons_operation`, `the_carriers_own_orders_are_not_checked`, `a_document_of_the_carrier_with_content_takes_no_rendering`, `two_equal_requests_in_one_operation_fail_as_a_whole` |
+| `discard` deletes with the carrier, or else with the caller's own rights; it never lends the carrier's rights to delete a type of another module | `ops/logic/src/manage.rs` | `the_requester_deletes_a_document_the_carrier_may_not`, `discard_of_a_run_document_nobody_may_delete_writes_nothing`, `discard_of_several_documents_of_one_run` |
 | `retry` is for `tpl:steward` only; `discard` for `tpl:steward` and for the account that asked for the document, if it still reads it. Both answer `tpl.not_found` for anything else, also for a document that exists | `ops/logic/src/manage.rs` | `t21_t22_who_ends_what` |
 | `renderInput`, `store` and `fail` accept only a caller that reads the part `tpl:Rendering` and may create `tpl:Attempt` on the document | `drone_view` in `ops/logic/src/drone.rs` | `t08_t09_render_input`, `only_the_drone_may_report` |
 | The module never writes `done` or `cancelled` to a task and writes `role` only when it attaches the task | `ops/logic/src/parts.rs` | `t35_task_links_and_subjects` |
@@ -433,12 +451,14 @@ from the data.
   (`@noGrep`, `@noSearch`).
 - **How long they stay.** The data end with `store` (the part is taken off; only `dataHash`
   stays, in `tpl:Generated`) and with `discard` (the document is deleted). **They stay on a
-  finally failed document,** so that `retry` can repeat without reading again; `request` with
-  `document` replaces them with data read anew, with the rights of the new caller. A failed
+  finally failed document,** so that `retry` can repeat without reading again. A failed
   document that nobody ends keeps its data. Earlier versions of the object, kept by the
   kernel's versioning, may still hold them, as every version in i3cm does.
 - **A document that failed at the request** (data over 4 MiB, or a followed reference end with
   more than 100 objects) holds no data, only the error.
+- **Data the caller gives** (`request` with `data`, or a module that creates the document itself)
+  are the caller's; the template's data rule does not apply to them. They are as trusted as data
+  read through the rule: not at all.
 - **The file is never read by the module.** `store` passes the drone's pickup ticket into the
   order unchanged; the size of a result is bounded by the kernel's upload limit only.
 
@@ -479,8 +499,8 @@ A frozen document takes no content. The module therefore refuses to freeze a doc
 carries `tpl:Rendering`: a `before` hook on `freeze` (`guardFreeze`) answers `tpl.rendering_pending`
 (409). Freeze the document once it is made. A document that was frozen before this version, or
 by a path of the kernel that runs no hooks, is still handled: the drones' work filters leave
-frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, `discard` and
-`request` with `document` refuse it, and `state` reports `frozen: true`.
+frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry` and `discard`
+refuse it, and `state` reports `frozen: true`.
 
 ### The pages
 
@@ -512,6 +532,15 @@ frozen documents out, `store` and `fail` answer `tpl.document_frozen`, `retry`, 
   discard failed documents; nothing ends them by itself.
 - **A document without content is visible** to everyone who reads its room, with its title,
   from the request on.
+- **`tpl:issuer` lets its holder put documents into a room.** Assigned at a room, it lets
+  everyone there who may create a `dms:Document` ask for documents from every template they
+  read. Assign it at the rooms where documents are made, not at the root.
+- **A module that attaches `tpl:Rendering` itself** is checked by the hooks for the write right,
+  an empty document, template, worker, requester and the size of the data, not for the data
+  themselves, the title, the date or the objects the document concerns.
+- **`tpl:generatedReader` reads `tpl:Generated`** (template, hashes, engine, time) of every
+  document where it is assigned, not only of the module's own. Give it to the drone account of a
+  module that needs it, at the rooms where its documents lie.
 - **The marker rights allow locking.** A steward can lock the documents with `tpl:Rendering`
   in its rooms, open ones too, and drones then get `lock.held`; a drone can lock a failed
   document, and `retry` or `discard` then get `lock.held`. Neither reads or changes more by it,

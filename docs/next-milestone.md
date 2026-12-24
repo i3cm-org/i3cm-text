@@ -6,11 +6,13 @@
 > here is final. Where a point is undecided it is listed under [Open questions](#open-questions);
 > do not build on it.
 
-> **Versions 0.2 and 0.3 of `tpl`** already build parts of this page: rights through rooms
+> **Versions 0.2 to 0.4 of `tpl`** already build parts of this page: rights through rooms
 > instead of conditions (0.2.0), and in 0.3.0 (kernel 0.12.7 or later) results handed over as the
 > kernel's pickup tickets without the module reading them, and documents created at the request
 > instead of a job queue (see the top of [MODULE.md](../MODULE.md) and
-> [decision 0023](decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). The
+> [decision 0023](decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)); in 0.4.0
+> documents created with the caller's rights, with the mark of a requesting module
+> ([decision 0031](decisions/0031-documents-created-with-the-callers-rights.md)). The
 > module still carries the namespace `tpl`. The rest of this page is still planned.
 
 ## Why
@@ -64,7 +66,18 @@ Points marked **decided** are decisions of the product owner (records
   to the old one.
 - *proposed* — **Hooks.** Checks that in 0.1.9 are conditions or not done at all are meant to move into hooks of
   the module. Version 0.3.0 has a hook that refuses to freeze a document still waiting for its
-  rendering; checking a template when it becomes active is still planned.
+  rendering; version 0.4.0 checks a rendering attached past `request`
+  (`guardRendering`, `checkRendering`); checking a template when it becomes active is still
+  planned.
+- *proposed* — **The failure state in the kernel.** The state of a rendering that failed (state,
+  attempts, error) is meant to move into a function of the kernel; in 0.4 the module reads and
+  writes it in one place only, so that the move touches no operation.
+- *proposed* — **One order at a limit.** When a request hits a limit, the module's carrier now
+  attaches the task in a second order of the same operation. An answer of the kernel at the limit
+  is meant to replace that second order.
+- *proposed* — **Protected references.** A kernel that refuses to delete an object other objects
+  link to would make `discard` fail where it now ends such references without notice; how the
+  module then ends a document others refer to is open.
 
 What stays: the threat model, the engines' sandboxes and the requirement of an isolating runner
 for LaTeX in production. A rule about who may write which engine is a rule about roles, not a
@@ -77,8 +90,8 @@ These points are undecided. The specification makes proposals for some of them; 
 1. **Migration from `tpl` to `text`.** Kernel 0.12 has no way to rename a module or a namespace,
    and an activated module stays in a tenant. Whether instances with `tpl` active get a takeover in
    the kernel, a transitional package with an adoption step, or are set up anew is open. Operators
-   of such instances stay on `tpl` (0.2.x on kernel 0.12.4 and later, 0.3.x on kernel 0.12.7 and
-   later) and do not plan
+   of such instances stay on `tpl` (0.2.x on kernel 0.12.4 and later, 0.3.x and 0.4.x on kernel
+   0.12.7 and later) and do not plan
    the move to `text` before this is published.
 2. **Request rooms per identity or per run.** Whether the rooms for requests and runs are one per
    requesting identity or one per run is open, including how they are found again and kept from

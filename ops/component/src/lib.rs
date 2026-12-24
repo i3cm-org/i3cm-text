@@ -102,7 +102,7 @@ impl Guest for Tpl {
             }
             "store" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::store(&caller, &Kernel(&system), &params)
+                tpl_logic::store(&caller, &Kernel(&system), &params, &now())
             }
             "fail" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
@@ -131,6 +131,16 @@ impl Guest for Tpl {
             // a `before` hook runs in the identity of the order that runs it, read-only
             "guardFreeze" => tpl_logic::guard_freeze(&params),
             "guardMarker" => tpl_logic::guard_marker(&params),
+            // both read the document as the carrier and ask for rights in the order's identity;
+            // their handles are read-only
+            "guardRendering" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::guard_rendering(&caller, &Kernel(&system), &params)
+            }
+            "checkRendering" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                tpl_logic::check_rendering(&caller, &Kernel(&system), &params)
+            }
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",

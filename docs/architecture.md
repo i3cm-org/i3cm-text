@@ -83,8 +83,9 @@ The module brings templates into an i3cm tenant. It consists of:
   `tpl:Template`, `tpl:Asset`, `tpl:Rendering`, `tpl:Attempt`, `tpl:Resolve`, `tpl:Run`,
   `tpl:Config`, `tpl:Generated` and `tpl:UpgradeFailure` (and `tpl:Job` and `tpl:Settings` of
   0.2, kept until 0.4 for the stock); the rooms `tpl`, `tpl/active` and `tpl/requests`; the
-  placement rule `activeTemplate`; the profiles `user`, `requester`, `author`, `admin`, `steward`,
-  `renderer` and `keeper`, all without conditions; the carrier `system`; the hooks `guardFreeze` and `guardMarker`;
+  placement rule `activeTemplate`; the profiles `user`, `issuer`, `generatedReader`, `requester`,
+  `author`, `admin`, `steward`, `renderer` and `keeper`, all without conditions; the carrier
+  `system`; the hooks `guardFreeze`, `guardMarker`, `guardRendering` and `checkRendering`;
   the operation `upgradeStock` for the stock of earlier versions; five named filters; three
   aspects ([0021](decisions/0021-rights-through-rooms-without-conditions.md),
   [0022](decisions/0022-the-stock-moves-by-an-operation.md),
@@ -104,20 +105,22 @@ mandatory itself: a tenant administrator activates it.
    files as `tpl:Asset` objects.
 2. A caller asks for a document with `tpl:request`, or for many with `tpl:startRun`. The
    operation checks the template and the caller's rights and reads the data **in the caller's
-   identity**. Then the module's carrier creates the `dms:Document` at once, in the room where it
-   goes, with its title and date but **without content**, and with the part type `tpl:Rendering`:
-   the data, a hash of the template's state and the worker that will render it.
+   identity** (or takes the data the caller gives). For `request`, **the caller's own order**
+   creates the `dms:Document` at once, in the room where it goes, with its title and date but
+   **without content**, and with the part type `tpl:Rendering`: the data, a hash of the template's
+   state and the worker that will render it; a module that asks can add a part type of its own
+   (its mark). For `startRun` the module's carrier creates the documents of the run
+   ([0031](decisions/0031-documents-created-with-the-callers-rights.md)).
 3. A drone that runs that worker locks by its work filter (`@tpl:openRenderings`,
    `@tpl:openOfficeRenderings`, `@tpl:openLatexRenderings`). The lock holds the document. The
    drone asks `tpl:renderInput` for the task and the inputs and runs the worker.
 4. The drone uploads the file and calls `tpl:store`. In one order the operation sets the file as
    the document's content, takes `tpl:Rendering` off with its data and attaches `tpl:Generated`
-   (template hash, data hash, engine and tool version). The drone's pickup ticket goes into the
+   (template hash, data hash, engine and tool version, `generatedAt`). The drone's pickup ticket goes into the
    order unchanged; module code never reads the file.
 5. A worker error goes to `tpl:fail`. An error that may pass keeps the document open, up to three
    attempts. A final failure sets `state` `failed` and attaches a `tasks:Task` for the role
-   `tpl:steward`, who ends it with `tpl:retry` or `tpl:discard`; whoever may write the document
-   can also ask for it again with `tpl:request` and `document`
+   `tpl:steward`, who ends it with `tpl:retry` or `tpl:discard`
    ([0024](decisions/0024-tasks-only-for-final-failures.md)).
 
 There is no queue beside the documents: what is still to be made is a document that carries
@@ -128,7 +131,22 @@ the request: the document is created in the failed state, with the error and the
 are only rights, target and form. Callers ask how far a document or a run is with `tpl:state` and
 `tpl:runState`; they do not read `tpl:Rendering`. A hook (`guardFreeze`) refuses to freeze a
 document while it carries `tpl:Rendering`; another (`guardMarker`) keeps the marker types
-`tpl:Attempt` and `tpl:Resolve` from ever being attached.
+`tpl:Attempt` and `tpl:Resolve` from ever being attached. Two more hold a document made past
+`tpl:request` to the same rules: `guardRendering` (before attaching `tpl:Rendering` to an
+existing document: the attaching identity writes it, it has no content) and `checkRendering` (at
+the end of the operation: template, its state, worker, requester and data).
+
+**Who writes.** The caller creates the document it asks for (`request`), with its own rights:
+`create` on `dms:Document` from `dms` and on `tpl:Rendering` from `tpl:issuer`. The carrier
+`tpl:system` writes everything else: the documents of a run (`startRun`), the task of a document
+that failed at a limit (a second order of the same operation), the content (`store`), failures
+(`fail`), `retry`, `discard` (or the caller deletes a document with a type the carrier may not
+delete) and the stock (`upgradeStock`). Hooks of the phase `commit` run in the identity of the
+operation's caller, not of the order that wrote, so `checkRendering` looks at who created a
+document: it leaves the carrier's own out and accepts as requester the operation's caller or the
+document's creator (the carrier of a module that calls `tpl:request` inside a person's
+operation). That is safe only while nobody but the carrier holds `delete` on `tpl:Rendering`. The failure state of a rendering is read and written in one place of the
+code only, so that it can later move into the kernel.
 
 The module itself never renders ([0013](decisions/0013-module-does-not-render.md)). A document
 has content only after a drone has done its work; an instance without the drone for a worker
@@ -155,8 +173,9 @@ The drone loop, its retries and the rule which errors count as failures of a doc
 
 | Boundary | What crosses | What holds it |
 |---|---|---|
-| Caller → module | template id, object ids, parameters | every check runs in the caller's identity first: read the template, read every object, create a `dms:Document` in the target room |
-| Objects → data of the document | the data, kept as a text of `tpl:Rendering` on the document | read with the caller's rights at the request; what the caller cannot read is not in the data ([0011](decisions/0011-data-read-at-request.md)) |
+| Caller → module | template id, object ids, parameters, given data, the mark of a requesting module | every check runs in the caller's identity first: read the template, read every object, create a `dms:Document` with `tpl:Rendering` in the target room (`tpl:issuer`); `request` writes in the caller's own order, so the kernel checks every link and the mark against the caller |
+| Module past `request` → rendering | `tpl:Rendering` attached in an order of its own | `guardRendering` and `checkRendering` check the write right on the document, content, template, its state, worker, requester and data size |
+| Objects → data of the document | the data, kept as a text of `tpl:Rendering` on the document | read with the caller's rights at the request; what the caller cannot read is not in the data ([0011](decisions/0011-data-read-at-request.md)). Data the caller gives (`data`) are its own; the template's data rule does not apply to them |
 | Module → its carrier | the document, its parts and its links to the objects | the carrier `tpl:system` reads every type, but only inside the module's operations and only after the caller's checks ([0002](decisions/0002-carrier-reads-every-type.md)) |
 | Template author → data operations | the name of an operation that computes data | only operations on the tenant's allow-list (`tpl:Config`) run, with the requester's rights ([0012](decisions/0012-data-operations-allow-list.md)) |
 | Document → drone | task, data, template and asset contents, checksums | the drone reads only through `tpl:renderer`: the part `tpl:Rendering`, templates and assets; the template hash is checked at `renderInput` and `store` ([0010](decisions/0010-template-hash.md)) |
@@ -178,7 +197,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates` | 0.1.2 |
 | Worker `templates-office` | 0.1.1 |
 | Worker `templates-latex` | 0.1.2 |
-| Operations crates `tpl-logic`, `tpl-ops` | 0.3.0-alpha.3, the version of the module package |
+| Operations crates `tpl-logic`, `tpl-ops` | 0.4.0-alpha.1, the version of the module package |
 | Module interface | `i3cm:module@0.11.0` |
 | Worker interface | `i3cm:worker@0.1.0` |
 | Kernel the module is built against | `v0.12.7` (`minKernel` 0.12.7) |

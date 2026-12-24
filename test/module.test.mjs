@@ -46,9 +46,38 @@ test("the pages main, renderings and config with level, titleKey and requires", 
   ]);
   // the module and its operations crate carry one version
   const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
-  assert.match(crate, /^0\.3\.0-/);
+  assert.match(crate, /^0\.4\.0-/);
   assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
   assert.match(moduleTs, /minKernel: "0\.12\.7"/);
+});
+
+/** The profiles of module.ts: name, assign and their rows as written. */
+function profiles() {
+  const code = stripComments(moduleTs);
+  const m = /^export\s+const\s+profiles\b[\s\S]*?\n\];/m.exec(code);
+  assert.ok(m, "module.ts declares profiles");
+  return [...m[0].matchAll(/\{\s*name:\s*"(\w+)",([^\n]*?)rights:\s*\[([\s\S]*?\})\s*\]\s*\}/g)].map(([, name, head, rows]) => ({
+    name,
+    assign: /assign:\s*"(\w+)"/.exec(head)?.[1],
+    rows: [...rows.matchAll(/\{\s*sign:[^}]*\}/g)].map((r) => r[0].replace(/\s+/g, " ")),
+  }));
+}
+
+test("issuer and generatedReader: one row each, without a room; only the keeper else names tpl:Generated", () => {
+  const all = profiles();
+  const by = (n) => all.find((p) => p.name === n);
+  assert.deepEqual(by("issuer"), { name: "issuer", assign: "person",
+    rows: ['{ sign: "+", art: ["create"], types: ["tpl:Rendering"] }'] });
+  assert.deepEqual(by("generatedReader"), { name: "generatedReader", assign: "account",
+    rows: ['{ sign: "+", art: ["read"], types: ["tpl:Generated"] }'] });
+  const naming = all.filter((p) => p.rows.some((r) => r.includes('"tpl:Generated"'))).map((p) => p.name).sort();
+  assert.deepEqual(naming, ["generatedReader", "keeper"]);
+  // both hooks on tpl:Rendering, as operations that run only as hooks
+  const code = stripComments(moduleTs);
+  for (const [op, phase] of [["guardRendering", "before"], ["checkRendering", "commit"]]) {
+    assert.ok(code.includes(`{ type: "tpl:Rendering", on: "create", phase: "${phase}", op: "${op}" }`), `hook ${op}`);
+    assert.ok(code.includes(`{ name: "${op}", hookOnly: true, impersonates: ["system"] }`), `operation ${op}`);
+  }
 });
 
 test("every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {

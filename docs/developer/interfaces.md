@@ -75,8 +75,7 @@ Parameters, answers and errors in full:
 
 | Operation | Answer | For |
 |---|---|---|
-| `request {template, object?, objects?, title?, documentDate?}` | `{document, title, dataHash, state}` | whoever may use the template and file a document in the target room |
-| `request {document, template?, object?, objects?, title?, documentDate?}` | the same | asks again for a failed document: whoever may file documents in its room and write the document |
+| `request {template, object?, objects?, data?, room?, title?, documentDate?, mark?}` | `{document, title, dataHash, state}` | whoever reads the template and may create `dms:Document` and `tpl:Rendering` (`tpl:issuer`) in the target room |
 | `startRun {template, type, filter? \| where?, after?, limit?, run?, documentDate?}` | `{run, documents, failed, skipped, next}` | as `request`, one document per object |
 | `state {document}` | `{state, attempts?, requestedAt?, errorId?, template?, frozen}` | whoever reads the part `dms:Document` |
 | `runState {run, after?}` | `{total, open, failed, done, gone?, next}` | whoever reads the run |
@@ -86,7 +85,9 @@ Parameters, answers and errors in full:
 What a caller can rely on:
 
 - **The document exists from the request on.** `document` is the id of a `dms:Document` in the
-  target room, with title and date and without content. It appears in every list of documents the
+  target room, with title and date and without content. `request` creates it in the caller's own
+  order, with the caller's rights; a module that calls `tpl:request` through `call` inside an
+  operation of its own gets all its documents in its operation, all or none. It appears in every list of documents the
   room's readers see. The content comes when a drone has rendered it.
 - **`state` of the answer is `open` or `failed`.** A limit of the processing (data over 4 MiB,
   more than 100 objects at a followed reference end) does not refuse the request: the document is
@@ -97,9 +98,8 @@ What a caller can rely on:
   text. `runState` counts the documents of a run, at most 500 per call; `next` is the position to
   pass as `after`, `null` at the end, and `gone` (documents deleted since) is in the last answer
   only. The caller adds the numbers of the pages up.
-- **A failed document ends in one of three ways:** `retry` (same data, the template as it is
-  now), `request` with `document` (data read anew; also another template, other objects), or
-  `discard` (the document is deleted; one someone put a file into stays, without the module's
+- **A failed document ends in one of two ways:** `retry` (same data, the template as it is
+  now), or `discard` (the document is deleted; one someone put a file into stays, without the module's
   parts, and is listed in `released`). `retry` and `discard` take at most 50 documents and check
   all of them before they write: `refused` lists `{document, errorId}` for what a check refused; a
   kernel error such as `lock.held` fails the whole call and nothing is written.
@@ -108,6 +108,37 @@ What a caller can rely on:
   no profile for people gives.
 - **Repeats:** `request` and a first `startRun` create anew when repeated; send an
   `Idempotency-Key` (see [below](#repeating-a-call-idempotency-key)).
+
+### The contract for a module that asks
+
+A module that asks for documents marks them with a part type of its own and finds them again by
+it ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). In full:
+[MODULE.md, The mark of a requesting module](../../MODULE.md#the-mark-of-a-requesting-module).
+
+- It declares the part type on `dms:Document` (`@requires(Document)`) and gives it with `request`
+  as `mark: {type, values?, links?}`. The module `tpl` checks only its form and refuses a type of
+  `tpl`, `dms:Document`, `tasks:Task`, a link with a reference of `tpl` (such as
+  `tpl:Rendering.requestedBy`) and more than 20 links; the kernel checks the rest in the
+  caller's order and its errors come back unchanged.
+- `tpl` never touches the mark afterwards. `store` takes `tpl:Rendering` off in the same order
+  that sets the content and attaches `tpl:Generated` with `generatedAt`; a document with
+  `tpl:Rendering` cannot be frozen. A document that fails for good keeps the mark; ask `tpl:state`.
+- Its drone finds finished documents with a named filter of its own module on `dms:Document`,
+  for example `channel.exists() and generatedAt.exists()` (`channel` a required attribute of the
+  mark), and needs `tpl:generatedReader` where the documents lie; without it the condition is
+  never true.
+- With `data`, or when it creates the document itself (checked by the hook `checkRendering`), the
+  template's data rule does not apply.
+- Whoever calls needs `tpl:issuer`, `create` on `dms:Document` and `tpl:user` in the target room,
+  also the module's carrier when the operation writes as its carrier. `checkRendering` runs at
+  the end of the whole operation in the identity of its caller (a person, say) and accepts as
+  requester that caller or the identity that created the document (the module's carrier).
+  It then asks the template's rights of that caller only if the caller created the document: a
+  module that asks with its carrier on behalf of a person must itself check the person's rights
+  on the template and on the target room before it calls.
+- A document with the mark is discarded by `tpl:discard` only once the mark is off, or if the
+  module's carrier `tpl:system` may delete the mark's type: the caller would need `delete` on
+  every type, `tpl:Rendering` included, and no profile but the carrier's may hold that.
 
 ## The contract for drones
 
@@ -142,7 +173,7 @@ What the drone does with an answer:
 
 | Answer | Meaning | Drone does |
 |---|---|---|
-| a `tpl.…` error of `renderInput` or `store` other than the next two rows, including `tpl.template_changed` and `tpl.content_present` | the document cannot be made this way | `fail` with `status` `failed` and the answer's `errorId`, `description`, `hint` |
+| a `tpl.…` error of `renderInput` or `store` other than the next two rows, including `tpl.template_changed`, `tpl.content_present`, `tpl.broken_rendering` (also a worker the template does not give) and `tpl.data_too_large` | the document cannot be made this way | `fail` with `status` `failed` and the answer's `errorId`, `description`, `hint` |
 | `tpl.not_found` (404), `tpl.rendering_closed` (409), `tpl.document_frozen` (409) | made, discarded, deleted, failed already or no longer changeable | drop it; no `fail` |
 | `tpl.not_a_renderer` (400) | the account lacks `tpl:renderer`, or a `tpl:Attempt` is attached to the document | not a failure of the document: log a configuration error; no `fail` |
 | `ticket.invalid` | the pickup ticket expired or was used | upload again, `store` with the new ticket and a **new** `Idempotency-Key`; no `fail` |
@@ -162,7 +193,7 @@ Repeats after a lost answer:
 ```json
 { "id": "D", "status": "failed", "errorId": "tpl.template_changed",
   "description": "the template was changed after the document was requested",
-  "hint": "report it with tpl:fail; the document is asked for again with tpl:retry or tpl:request" }
+  "hint": "report it with tpl:fail; the role tpl:steward retries it with the template as it is now, or discards it" }
 ```
 
 Against 0.2: the filters, `renderInput` (was `jobInput`), the id (the document, not a job) and
@@ -268,18 +299,27 @@ New in version 0.3.0: `tpl.rendering_closed` (replaces `tpl.job_closed`), `tpl.r
 `tpl.too_many_objects` at a followed end no longer refuse a request; they are the `errorId` of a
 document created in the failed state.
 
+In version 0.4.0: no new id. `request` no longer answers `tpl.rendering_open`,
+`tpl.content_present` or `tpl.document_frozen` (asking again with `document` is gone). The hooks
+`guardRendering` and `checkRendering` answer `tpl.not_found`, `tpl.no_target_rights`,
+`tpl.content_present`, `tpl.broken_rendering` (with `params.reason` `template`, `worker` or
+`requestedBy`: not exactly one requester, or neither the operation's caller nor the document's
+creator), `tpl.template_inactive`, `tpl.template_changed`, `tpl.no_data` and
+`tpl.data_too_large`; `renderInput` answers `tpl.broken_rendering` for a worker the template does
+not give and `tpl.data_too_large`.
+
 | Id | Status | Meaning |
 |---|---|---|
 | `tpl.bad_params` | 400 | a parameter is missing or wrong; `params.param` names it |
 | `tpl.not_found` | 404 | template, object, document or run does not exist or cannot be read; for a drone also: the document carries no `tpl:Rendering` (any more) |
 | `tpl.no_module_room` | 404 | the room `tpl`, `tpl/active` or `tpl/requests` is missing |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`, `fail`: the document has failed already |
-| `tpl.rendering_open` | 409 | `request` with `document` or `retry` on a document still waiting |
+| `tpl.rendering_open` | 409 | `retry` on a document still waiting |
 | `tpl.rendering_pending` | 409 | the hook `guardFreeze`: a document that carries `tpl:Rendering`, waiting or failed, cannot be frozen |
 | `tpl.marker_type` | 409 | the hook `guardMarker`: an order that names `tpl:Attempt` or `tpl:Resolve` in a create or attach is refused |
-| `tpl.content_present` | 409 | the document has a content already; the module never overwrites one |
+| `tpl.content_present` | 409 | the document has a content already; the module never overwrites one; `guardRendering`: also `tpl:Generated` |
 | `tpl.document_frozen` | 409 | the document is frozen and cannot be changed |
-| `tpl.foreign_type` | 409 | `discard`: the document carries a type the module's carrier may not delete |
+| `tpl.foreign_type` | 409 | `discard`: the document carries a type the module's carrier may not delete, and the caller may not delete it either |
 | `tpl.template_changed` | 409 | the template changed after the request |
 | `tpl.run_cursor` | 409 | `after` is not the run's cursor |
 | `tpl.upgrade_object_failed` | 409 | `upgradeStock` could not bring one object over; nothing of the call written; `params.next` passes it over |
@@ -289,18 +329,18 @@ document created in the failed state.
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |
 | `tpl.bad_data_rule` | 422 | invalid `dataRule`, or the data are not a JSON object |
-| `tpl.operation_not_allowed` | 422 | data operation not on the allow-list |
+| `tpl.operation_not_allowed` | 422 | data operation of the template not on the allow-list (also for a `request` with `data`) |
 | `tpl.bad_template` | 422 | engine, output, route, standard or e-invoice do not fit |
 | `tpl.target_ambiguous` | 422 | the first object lies in several rooms and not exactly one is readable and allows filing; `params.rooms`, `params.count` |
-| `tpl.no_data` | 422 | `retry`: the failed document holds no data (it failed at a limit of the request); use `request` with `document` |
-| `tpl.data_too_large` | 422 | data text over 4 MiB; not a refusal of `request` or `startRun` but the `errorId` of the failed document |
+| `tpl.no_data` | 422 | `retry`: the failed document holds no data (it failed at a limit of the request); discard it and ask for a new one. `checkRendering`: a rendering without data |
+| `tpl.data_too_large` | 422 | data text over 4 MiB; not a refusal of `request` or `startRun` but the `errorId` of the failed document; a refusal of `checkRendering` and `renderInput` |
 | `tpl.too_many_objects` | 422 | more than 50 objects or documents in one call (refused, `params.param` names the parameter); more than 100 at a followed end (the `errorId` of the failed document) |
-| `tpl.no_target_rights` | 422 | the caller may not create a document in the target room; `request` with `document`: or may not write the document |
+| `tpl.no_target_rights` | 422 | the caller may not create `dms:Document` and `tpl:Rendering` in the target room; `guardRendering`: the attaching identity may not write the document |
 | `tpl.wrong_type` | 422 | an object lacks the template's `forType` |
 | `tpl.bad_asset` | 422 | asset unreadable, unnamed, duplicate or called `template` |
 | `tpl.too_many_assets` | 422 | more than 100 assets |
 | `tpl.not_a_renderer` | 400 | `renderInput`, `store` or `fail` by a caller who may not create `tpl:Attempt` on the document |
-| `tpl.broken_rendering` | 400 | the document lacks template, date or data, or its data are not JSON |
+| `tpl.broken_rendering` | 400 | the document lacks template, date or data, its data are not JSON, or it names another worker than its template gives; from `checkRendering` with `params.reason` |
 | `tpl.order_result` | 400 | the kernel did not report a created object |
 | `tpl.unknown_operation` | 400 | the component has no such operation |
 

@@ -1,4 +1,10 @@
-//! The fixed sequences that take a part type off a document, and the task of a final failure.
+//! The fixed sequences that take a part type off a document, the task of a final failure, and the
+//! failure state of a rendering.
+//!
+//! The failure state (`state`, `attempts`, `errorId` of `tpl:Rendering` and its text
+//! `renderingError`) is read and written only here: [`failure`] reads it, [`failure_ops`],
+//! [`clear_failure_ops`] and [`state_values`] write it. The names are private to this file, so
+//! no other code can reach the attributes past these functions.
 //!
 //! The kernel checks an order on its end state: a link of a type that was taken off, or a type
 //! that requires the one taken off, refuses the whole order. Texts end only while their type is
@@ -6,13 +12,107 @@
 //! `tpl:Rendering` or `tasks:Task` off a document does it in the same steps, from the carrier's
 //! view of the document read before.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::view::{attr, carries, has_text, refs};
+use crate::view::{attr, attr_i64, carries, has_text, part, refs};
 use crate::{
     ATTEMPT, DEADLINE, LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE, RENDERING, RESOLVE,
-    ROLE_STEWARD, TASK, TEXT_DATA, TEXT_ERROR,
+    ROLE_STEWARD, TASK, TEXT_DATA,
 };
+
+/// The attribute of `tpl:Rendering` that tells a waiting document from a failed one.
+const STATE: &str = "state";
+/// The attempts of the drones so far.
+const ATTEMPTS: &str = "attempts";
+/// The error id of the last failure.
+const ERROR_ID: &str = "errorId";
+/// The error of a rendering: `<errorId>: <description>`, the hint on a second line.
+const TEXT_ERROR: &str = "tpl:renderingError";
+
+/// The failure state of a document waiting for its rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// Attempts of the drones so far.
+    pub attempts: i64,
+    /// The error id of the last failure, if one is recorded.
+    pub error_id: Option<String>,
+    /// Failed for good: no drone takes it any more.
+    pub final_: bool,
+}
+
+/// The failure state of the document, as far as the reader sees `tpl:Rendering`: `None` for a
+/// document waiting without a failed attempt (and for one without the part).
+pub fn failure(view: &Value) -> Option<Failure> {
+    part(view, RENDERING)?;
+    let final_ = attr(view, RENDERING, STATE) == Some("failed");
+    let attempts = attr_i64(view, RENDERING, ATTEMPTS).unwrap_or(0);
+    let error_id = attr(view, RENDERING, ERROR_ID).map(String::from);
+    if !final_ && attempts == 0 && error_id.is_none() {
+        return None;
+    }
+    Some(Failure {
+        attempts,
+        error_id,
+        final_,
+    })
+}
+
+/// Whether the document carries `tpl:Rendering` in the failed state.
+pub(crate) fn failed_for_good(view: &Value) -> bool {
+    failure(view).is_some_and(|f| f.final_)
+}
+
+/// The values of the failure state for a new `tpl:Rendering`: waiting without an attempt
+/// (`None`), or the state given.
+pub(crate) fn state_values(failure: Option<&Failure>) -> Map<String, Value> {
+    let mut v = Map::new();
+    match failure {
+        None => {
+            v.insert(STATE.into(), json!("open"));
+            v.insert(ATTEMPTS.into(), json!(0));
+        }
+        Some(f) => {
+            v.insert(
+                STATE.into(),
+                json!(if f.final_ { "failed" } else { "open" }),
+            );
+            v.insert(ATTEMPTS.into(), json!(f.attempts));
+            if let Some(e) = &f.error_id {
+                v.insert(ERROR_ID.into(), json!(e));
+            }
+        }
+    }
+    v
+}
+
+/// Writes the error text of a rendering (also on an object the order creates, by its local name).
+pub(crate) fn error_text_op(id: &str, text: &str) -> Value {
+    json!({ "op": "text", "id": id, "textType": TEXT_ERROR, "content": text })
+}
+
+/// Records a failure on an existing document: attempts, error id, the state, the error text.
+pub(crate) fn failure_ops(
+    id: &str,
+    attempts: i64,
+    error_id: &str,
+    text: &str,
+    final_: bool,
+) -> Vec<Value> {
+    let state = if final_ { "failed" } else { "open" };
+    vec![
+        json!({ "op": "update", "id": id, "types": { RENDERING: { STATE: state, ATTEMPTS: attempts, ERROR_ID: error_id } } }),
+        error_text_op(id, text),
+    ]
+}
+
+/// Ends the failure state of an existing document: waiting again, without attempts and error.
+pub(crate) fn clear_failure_ops(view: &Value, id: &str) -> Vec<Value> {
+    let mut ops = vec![
+        json!({ "op": "update", "id": id, "types": { RENDERING: { STATE: "open", ATTEMPTS: 0, ERROR_ID: null } } }),
+    ];
+    ops.extend(end_text(view, id, TEXT_ERROR));
+    ops
+}
 
 /// Longest subject of a task.
 pub const MAX_SUBJECT: usize = 200;

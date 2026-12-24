@@ -95,7 +95,7 @@ pub(crate) fn request_room(
     }
     // local references hold for the whole module order, across its orders: one per account, so
     // an operation that creates the rooms of several accounts never uses a reference twice
-    let local = format!("rr-{account}");
+    let local = format!("tpl-rr-{account}");
     let result = system.order(&json!([
         { "op": "create", "ref": local, "room": requests, "types": { ROOM: { "name": account } } }
     ]))?;
@@ -130,8 +130,8 @@ pub(crate) fn requester_ops(
     // an assignment names its profile in the attribute `profile` and carries no other type; it
     // acts at the room it lies in
     Ok(vec![
-        json!({ "op": "create", "ref": "as", "room": room, "types": { ASSIGNMENT: { "profile": REQUESTER, "profileRooms": false } } }),
-        json!({ "op": "link", "reference": "base:Assignment.holder", "from": "as", "to": account }),
+        json!({ "op": "create", "ref": format!("tpl-as-{account}"), "room": room, "types": { ASSIGNMENT: { "profile": REQUESTER, "profileRooms": false } } }),
+        json!({ "op": "link", "reference": "base:Assignment.holder", "from": format!("tpl-as-{account}"), "to": account }),
     ])
 }
 

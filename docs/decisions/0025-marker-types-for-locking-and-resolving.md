@@ -1,6 +1,6 @@
 # 0025 — Marker types for locking and resolving
 
-- Status: accepted (`tpl` 0.3.0-alpha.1; open to revision when the kernel offers a right of its own for locking)
+- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1; open to revision when the kernel offers a right of its own for locking)
 - Date: 2026-12-20
 
 ## Context
@@ -21,12 +21,16 @@ In 0.2 the type `tpl:Attempt` served the drone this way, on jobs.
    operations accept only a caller who may create it on the document.
 2. `tpl:Resolve` is new, also requiring `tpl:Rendering`. The profile `tpl:steward` may create it;
    `retry` and `discard` accept such a caller. `discard` also accepts the account that asked for
-   the document.
+   the document. Since 0.4.0 `discard` deletes with the module's carrier where the carrier may
+   delete every type of the document, and otherwise with the caller's own rights (a mark of
+   another module the carrier may not delete); if neither may, it refuses with
+   `tpl.foreign_type`. It first ends the link of a run to the document, as the carrier
+   ([0031](0031-documents-created-with-the-callers-rights.md)).
 3. Neither type is ever attached, and no object of either exists: a `before` hook on `create`
    (`guardMarker`), which the kernel runs on attach as well, refuses both for everyone. Hooks do
    not change what `may` answers, so the right still marks its holder.
 4. Every order that takes `tpl:Rendering` off first takes off a marker type that someone attached
-   all the same. `retry` and `request` with `document` do the same.
+   all the same. `retry` does the same (and did `request` with `document`, until 0.4.0).
 
 ## Alternatives considered
 
@@ -35,10 +39,11 @@ In 0.2 the type `tpl:Attempt` served the drone this way, on jobs.
 - **Check the profile by name:** module code cannot ask for it.
 - **One marker type for both roles:** a drone could end failed documents, and a steward could
   report results.
-- **Require `tpl:Resolve` for `request` with `document` too:** the call rewrites title, date,
-  objects and data of an existing document. It is bound to the rights it uses instead: creating
-  documents in the room and writing this document. So the person who works in the room can ask
-  again for a failed letter a colleague requested.
+- **Require `tpl:Resolve` for `request` with `document` too:** the call rewrote title, date,
+  objects and data of an existing document. It was bound to the rights it used instead: creating
+  documents in the room and writing this document. The call is gone since 0.4.0.
+- **Let `discard` always delete as the carrier:** the carrier would then need `delete` on every
+  mark of every module that asks, or would lend its rights to delete a type of another module.
 
 ## Consequences
 

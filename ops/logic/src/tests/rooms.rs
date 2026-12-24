@@ -1,6 +1,7 @@
 //! Rights through rooms, request rooms and target rooms, against the stateful test host `World`
-//! with the rights of the catalog. Unless a case says otherwise, an account has `tpl:user` and
-//! `dms:clerk` and reads no room objects; "reads rooms" adds `test:roomReader`.
+//! with the rights of the catalog. Unless a case says otherwise, an account has `tpl:user`,
+//! `dms:clerk` and `tpl:issuer` (at the root) and reads no room objects; "reads rooms" adds
+//! `test:roomReader`.
 //!
 //! The case names (R01 and on) are local to this file; they only name the cases.
 
@@ -36,6 +37,8 @@ pub(super) fn user(w: &World, id: &str) {
     w.account(id);
     w.assign(id, "tpl:user", None);
     w.assign(id, "dms:clerk", None);
+    // its right names no room: it acts where the tenant assigns it
+    w.assign(id, "tpl:issuer", Some(ROOT));
 }
 
 pub(super) fn setup(cat: &Catalog) -> Setup {
@@ -212,6 +215,7 @@ pub(super) fn r02(cat: &Catalog) {
     w.assign("Q", "tpl:user", None);
     w.assign("Q", "dms:reader", None);
     w.assign("Q", "dms:clerk", Some(&s.docs));
+    w.assign("Q", "tpl:issuer", Some(&s.docs));
     let q: Vec<String> = [&other, &s.docs, &other, &s.docs]
         .iter()
         .enumerate()
@@ -368,6 +372,7 @@ pub(super) fn r04(cat: &Catalog) {
     w.assign("R", "dms:reader", None);
     w.assign("R", "test:roomReader", None);
     w.assign("R", "dms:clerk", Some(&s.docs));
+    w.assign("R", "tpl:issuer", Some(&s.docs));
     // R2 reads rooms and may file everywhere
     user(w, "R2");
     w.assign("R2", "test:roomReader", None);
@@ -394,6 +399,7 @@ pub(super) fn r04(cat: &Catalog) {
     w.account("AU");
     w.assign("AU", "tpl:author", None);
     w.assign("AU", "dms:clerk", None);
+    w.assign("AU", "tpl:issuer", Some(ROOT));
     w.assign("AU", "test:roomReader", None);
     let e = err(request(&s, "AU", &s.t));
     assert_eq!(e["error_id"], "tpl.target_ambiguous");
@@ -484,6 +490,7 @@ pub(super) fn r06(cat: &Catalog) {
     w.account("AG");
     w.assign("AG", "tpl:user", None);
     w.assign("AG", "dms:clerk", None);
+    w.assign("AG", "tpl:issuer", Some(ROOT));
     w.delegated("AG");
     // a request makes no room: an invited agent may ask for documents
     ok(request(&s, "AG", &s.doc));
@@ -608,15 +615,15 @@ fn the_catalog_has_no_conditions() {
     // the module version in i3cm/module.ts and the crate version move together
     assert_eq!(cat.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(cat.rooms, vec!["tpl", "tpl/active", "tpl/requests"]);
-    // only the guards, all `before`: no lifecycle hook holds a new version back
-    let hooks: Vec<(&str, &str, &str)> = cat
+    // only the guards and the check of a rendering: no lifecycle hook holds a new version back
+    let hooks: Vec<(&str, &str, &str, &str)> = cat
         .hooks
         .iter()
         .map(|h| {
-            assert_eq!(h.phase, "before");
             (
                 h.type_.as_deref().unwrap_or(""),
                 h.on.as_str(),
+                h.phase.as_str(),
                 h.op.as_str(),
             )
         })
@@ -624,18 +631,21 @@ fn the_catalog_has_no_conditions() {
     assert_eq!(
         hooks,
         [
-            (RENDERING, "freeze", "guardFreeze"),
-            ("tpl:Attempt", "create", "guardMarker"),
-            ("tpl:Resolve", "create", "guardMarker"),
+            (RENDERING, "freeze", "before", "guardFreeze"),
+            ("tpl:Attempt", "create", "before", "guardMarker"),
+            ("tpl:Resolve", "create", "before", "guardMarker"),
+            (RENDERING, "create", "before", "guardRendering"),
+            (RENDERING, "create", "commit", "checkRendering"),
         ]
     );
     for p in cat.profiles.iter().filter(|p| p.name.starts_with("tpl:")) {
         for r in &p.rights {
             assert!(r.when.is_none(), "{} has a condition", p.name);
             assert_eq!(r.sign, "+", "{} has a denying row", p.name);
-            // only `requester` and the steward's rows on renderings and tasks act where they are
-            // assigned
-            let roomless = p.name == "tpl:requester"
+            // only `requester`, `issuer`, `generatedReader` and the steward's rows on renderings
+            // and tasks act where they are assigned
+            let roomless = ["tpl:requester", "tpl:issuer", "tpl:generatedReader"]
+                .contains(&p.name.as_str())
                 || (p.name == "tpl:steward" && r.types.iter().any(|t| t != TEMPLATE && t != ASSET));
             assert_eq!(
                 r.room.is_empty(),

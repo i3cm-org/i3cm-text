@@ -78,9 +78,12 @@ not `template`.
 ## `tpl:Rendering`
 
 A part type on a `dms:Document` (`@requires(Document)`): a document still to be made from a
-template, or one whose making failed. `request` and `startRun` create the document without
-content and with this part in one `create`; `store` takes it off when it sets the content. Only
-the module's carrier writes it. It moves with its document (`@movesWithHost`): filing or a
+template, or one whose making failed. `request` creates the document without content and with
+this part in one `create` of the caller's own order (the caller needs `create` on it, from
+`tpl:issuer`); `startRun` does the same through the module's carrier; `store` takes it off when
+it sets the content. After it is created, only the module's carrier writes it. A module that
+attaches it in an order of its own is checked by the hooks `guardRendering` and
+`checkRendering` ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). It moves with its document (`@movesWithHost`): filing or a
 placement rule of another module needs no right on it
 ([0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
 
@@ -95,7 +98,7 @@ placement rule of another module needs no right on it
 | `errorId` | optional, indexed; the last error |
 
 Texts, addressed as `tpl:renderingData` and `tpl:renderingError`: `renderingData`
-(`application/json`, the data read at the request) and `renderingError` (`text/plain`,
+(`application/json`, the data read at the request or given by the caller) and `renderingError` (`text/plain`,
 `<errorId>: <description>`, the hint on a second line). Both are excluded from `grep` and from the
 full-text search: the data can hold personal data, the error fragments of them. The names are not
 `data` and `error` because the kernel resolves a text type by its name, and `tpl:Job`, kept until
@@ -124,7 +127,7 @@ Because both require `tpl:Rendering`, the answer is "no" as soon as the part is 
 `guardMarker` (`before` on `create`, which the kernel also runs on attach) refuses to create or
 attach either type, for everyone (`tpl.marker_type`); `may` does not ask hooks, so the right
 stays. A marker type attached all the same, by a path that runs no hooks, is taken off by every
-order of the module that takes `tpl:Rendering` off, and by `retry` and `request` with `document`
+order of the module that takes `tpl:Rendering` off, and by `retry`
 ([0025](../decisions/0025-marker-types-for-locking-and-resolving.md)).
 
 ## `tpl:Run`
@@ -150,8 +153,10 @@ call. Without the object no data operation is allowed
 
 Attached to the document by `store`. It records what made the document: `templateHash`,
 `dataHash`, `engine` (the template's engine with the tool version, for example
-`typst (templates@0.1.0)`), and the reference `template`. It moves with its document
-(`@movesWithHost`).
+`typst (templates@0.1.0)`), `generatedAt` (optional, indexed: when `store` set the content;
+missing on documents made before 0.4), and the reference `template`. It moves with its document
+(`@movesWithHost`). Read by the carrier and by `tpl:generatedReader`: a module that asked for
+documents finds its finished ones by its mark and `generatedAt.exists()`.
 
 ## `tpl:UpgradeFailure`
 
@@ -162,8 +167,9 @@ task, by a run with `retryFailed`. It cannot be frozen.
 
 ## `tpl:Job` and `tpl:Settings`
 
-The types of 0.2, declared until 0.4 so that `upgradeStock` can read the stock and take it
-apart. `tpl:Job` was one document to make, with the texts `tpl:data` and `tpl:error`;
+The types of 0.2, still declared so that `upgradeStock` can read the stock and take it apart. A
+later version removes them once no tenant holds a job (`jobType: "free"` in the report of
+`upgradeStock`, [0032](../decisions/0032-job-type-goes-once-no-tenant-holds-a-job.md)). `tpl:Job` was one document to make, with the texts `tpl:data` and `tpl:error`;
 `tpl:Settings` held `dataOperations`. Until `upgradeStock` has run, `request` reads the allowed
 data operations from `tpl:Config` and from remaining `tpl:Settings` objects.
 
@@ -174,7 +180,7 @@ The module attaches `tasks:Task` (module `tasks`) in two places and nowhere else
 
 | Where | `subject` | `role` | Ends by |
 |---|---|---|---|
-| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry`, `request` with `document` (task taken off, or left as it is where other tasks link to it), `discard` (document deleted, or task taken off) |
+| a document whose rendering failed for good (`state` `failed`) | `<template name>: <errorId>` | `tpl:steward` | `retry` (task taken off, or left as it is where other tasks link to it), `discard` (document deleted, or task taken off) |
 | a mark of `upgradeStock` | `upgradeStock: <step> – <cause>` | `tpl:admin` | `upgradeStock` with `retryFailed` (mark deleted) |
 
 The subject never holds the document's title or the worker's description: whoever reads tasks
@@ -187,12 +193,18 @@ none of its own.
 | Profile | For | Rights in short |
 |---|---|---|
 | `tpl:user` | people who use templates | read active templates and their assets (room `tpl/active`) |
+| `tpl:issuer` | people and accounts who ask for documents | create `tpl:Rendering`, without a fixed room: where the profile is assigned; nothing to read |
+| `tpl:generatedReader` | the drone of a module that looks for its finished documents | read `tpl:Generated`, without a fixed room: where the profile is assigned |
 | `tpl:requester` | assigned only by the module, at the holder's request room | read own runs (and jobs of 0.2 until they are brought over) |
 | `tpl:author` | people who write templates | everything of `user`; read, write, create, delete templates and assets in every status |
 | `tpl:admin` | people who keep the configuration | read, write, create, delete `tpl:Config`; read `tpl:Settings`, `tpl:UpgradeFailure` and the tasks on the marks, in the room `tpl`; call `upgradeStock` |
 | `tpl:steward` | people responsible for the making of documents | read `tpl:Rendering` and `tasks:Task` and create `tpl:Resolve`, without a fixed room: where the profile is assigned; read templates and assets in `tpl` |
 | `tpl:renderer` | drones | read `tpl:Rendering` in every room, templates and assets; create `tpl:Attempt` |
-| `tpl:keeper` | only the carrier `tpl:system` | read every type; create, write and delete documents, `tpl:Rendering`, `tpl:Generated`, tasks; runs; request rooms and `requester`; the configuration; the stock of earlier versions |
+| `tpl:keeper` | only the carrier `tpl:system` | read every type; create, write and delete documents (those of runs; the caller creates its own), `tpl:Rendering`, `tpl:Generated`, tasks; runs; request rooms and `requester`; the configuration; the stock of earlier versions |
+
+To ask for a document a caller needs, in the target room, `create` on `dms:Document` (from `dms`),
+`tpl:issuer` and read access to the template (`tpl:user`). Asking and finding finished documents
+are separate rights ([0030](../decisions/0030-requesting-separate-from-reading-generated.md)).
 
 `tpl:steward` is assigned per room: at each room where documents are made, so that its holder
 sees and ends only the failed documents of those rooms. An assignment at a room makes every right

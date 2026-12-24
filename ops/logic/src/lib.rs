@@ -3,16 +3,20 @@
 //! kernel's connection and hands in one host per identity: the caller and the module's carrier
 //! `system`.
 //!
-//! A document is made without a queue. `request` (or `startRun` for many objects) reads the data
-//! with the rights of the person asking and creates the `dms:Document` at once, without content,
-//! with the part type `tpl:Rendering` that holds the data. A drone finds open renderings by a named
-//! filter (`@tpl:openRenderings`), locks the document, asks `renderInput` for the worker's task and
-//! inputs, runs the worker and hands the result to `store` (content, `tpl:Generated`) or the
-//! worker's error to `fail`. A final failure attaches a `tasks:Task` for the role `tpl:steward`,
-//! who ends it with `retry`, `discard` or a new `request` for the document (`manage`).
+//! A document is made without a queue. `request` reads the data with the rights of the person
+//! asking (or takes the caller's own data) and the caller creates the `dms:Document` at once, with
+//! its own rights, without content, with the part type `tpl:Rendering` that holds the data (and,
+//! if a module asks, with that module's mark). `startRun` does the same for many objects through
+//! the module's carrier. A drone finds open renderings by a named filter (`@tpl:openRenderings`),
+//! locks the document, asks `renderInput` for the worker's task and inputs, runs the worker and
+//! hands the result to `store` (content, `tpl:Generated`) or the worker's error to `fail`. A final
+//! failure attaches a `tasks:Task` for the role `tpl:steward`, who ends it with `retry` or
+//! `discard` (`manage`). The hooks `guardRendering` and `checkRendering` hold a document made
+//! past `request` to the same rules.
 //!
-//! Every write goes through the module's carrier. The kernel has no savepoints: an order that
-//! fails aborts the whole operation, so every operation reads and checks first and writes last.
+//! The carrier writes everything else: content, failures, `retry`, `discard`, runs and the stock.
+//! The kernel has no savepoints: an order that fails aborts the whole operation, so every
+//! operation reads and checks first and writes last.
 
 pub mod data;
 pub mod drone;
@@ -27,7 +31,7 @@ pub mod view;
 use serde_json::{Value, json};
 
 pub use drone::{fail, render_input, store};
-pub use hooks::{guard_freeze, guard_marker};
+pub use hooks::{check_rendering, guard_freeze, guard_marker, guard_rendering};
 pub use manage::{discard, retry, run_state, state};
 pub use request::{request, start_run};
 pub use upgrade::upgrade_stock;
@@ -64,8 +68,6 @@ pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 
 /// The data of a rendering, read at the request (JSON).
 pub const TEXT_DATA: &str = "tpl:renderingData";
-/// The error of a rendering: `<errorId>: <description>`, the hint on a second line.
-pub const TEXT_ERROR: &str = "tpl:renderingError";
 /// The texts of a job of 0.2.
 pub const TEXT_JOB_DATA: &str = "tpl:data";
 pub const TEXT_JOB_ERROR: &str = "tpl:error";

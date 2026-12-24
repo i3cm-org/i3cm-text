@@ -41,9 +41,12 @@ New records start from [the template](0000-template.md).
 | [0021](0021-rights-through-rooms-without-conditions.md) | Rights through rooms instead of conditions (`tpl` 0.2.0) | accepted; point 7 superseded by 0022 |
 | [0022](0022-the-stock-moves-by-an-operation.md) | The stock of earlier versions moves by a repeatable operation, not a lifecycle hook | accepted |
 | [0023](0023-part-type-on-the-document-instead-of-a-job-queue.md) | A part type on the document instead of a job queue (`tpl` 0.3.0) | accepted |
-| [0024](0024-tasks-only-for-final-failures.md) | Tasks only for final failures | accepted |
-| [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted |
+| [0024](0024-tasks-only-for-final-failures.md) | Tasks only for final failures | accepted; points 2 and 4 changed by 0031 |
+| [0025](0025-marker-types-for-locking-and-resolving.md) | Marker types for locking and resolving | accepted; points 2 and 4 changed by 0031 |
 | [0026](0026-configuration-type-replaces-settings.md) | Configuration type replaces settings | accepted |
 | [0027](0027-a-run-holds-its-documents.md) | A run holds its documents | accepted |
 | [0028](0028-two-work-views-no-page-for-users.md) | Two work views, no page for users | accepted |
 | [0029](0029-transitional-settings-page.md) | A transitional settings page for the module's configuration | accepted, transitional |
+| [0030](0030-requesting-separate-from-reading-generated.md) | The right to request is separate from the right to read generated documents | accepted |
+| [0031](0031-documents-created-with-the-callers-rights.md) | Documents are created with the caller's rights and may carry another module's mark | accepted; changes 0024 and 0025 |
+| [0032](0032-job-type-goes-once-no-tenant-holds-a-job.md) | The job type of 0.2 goes once no tenant holds a job | accepted; removal in a later version |
