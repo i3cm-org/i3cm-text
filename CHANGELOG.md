@@ -53,7 +53,8 @@ already waiting are still rendered. See "Upgrading from 0.3.0-alpha" in [MODULE.
   `tpl:Rendering` included, so in practice a document with such a mark is refused until the mark
   is taken off. Several documents of one run are discarded in one call.
 - **`upgradeStock`**: new step `requestRooms` (an empty request room goes with its assignments; a
-  room that cannot go is passed over and kept);
+  room whose deletion fails with an error of its own is passed over and kept, a missing right of
+  the carrier stops the step);
   the last answer of the report adds `jobs` (`left`, `frozen`, `marked`), `jobType` (`"free"` or
   `"held"`) and `renderingRooms` (where documents wait, so where to assign `tpl:issuer`). The task
   of a mark on a frozen job says that it holds the type `tpl:Job`. `next` carries `"v": 2`; a `next`
@@ -62,6 +63,11 @@ already waiting are still rendered. See "Upgrading from 0.3.0-alpha" in [MODULE.
   ([decision 0032](docs/decisions/0032-job-type-goes-once-no-tenant-holds-a-job.md)).
 - Internally the failure state of a rendering is read and written in one place only, so that it
   can later move into the kernel without touching the operations.
+- Local names in orders are derived from a hash over the caller and the call's parameters and
+  carry the prefix `tpl-`, so they do not collide with those of a calling module. Known limit:
+  two identical `request` calls, or two identical calls that start a new run, in one operation of
+  another module fail as a whole with `order.duplicate_ref`; calls that differ work. A later
+  kernel fixes this.
 
 ### Fixes carried over from 0.3.0-alpha.3 (2026-12-24, not released on its own)
 

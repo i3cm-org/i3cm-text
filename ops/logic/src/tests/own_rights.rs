@@ -827,9 +827,12 @@ fn a_module_asks_with_its_carrier_inside_a_persons_operation() {
     // the carrier of a module that asks, and a person who has no right of this module at all
     marker(w, "FC");
     w.account("P");
+    // two requests that differ in their parameters
     let r = ok(w.operation_as("P", || {
         w.call("FC", "request", marked(&s))?;
-        w.call("FC", "request", marked(&s))
+        let mut other = marked(&s);
+        other["title"] = json!("Second");
+        w.call("FC", "request", other)
     }));
     let d = document(&r);
     let o = w.obj(&d).unwrap();
@@ -905,4 +908,19 @@ fn discard_of_several_documents_of_one_run() {
         assert!(!run_links(w, &run_id).contains(d));
         assert!(!run_links(w, &other).contains(d));
     }
+}
+
+#[test]
+fn two_equal_requests_in_one_operation_fail_as_a_whole() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    marker(w, "FC");
+    w.account("P");
+    let before = ids(w);
+    let e = err(w.operation_as("P", || {
+        w.call("FC", "request", marked(&s))?;
+        w.call("FC", "request", marked(&s))
+    }));
+    assert_eq!(e["error_id"], "order.duplicate_ref");
+    assert_eq!(ids(w), before);
 }

@@ -730,7 +730,7 @@ fn pass_failed(
     let subject = mark_subject(step.name(), &skip.cause);
     system
         .order(
-            &json!([{ "op": "create", "ref": format!("mark-{id}"), "room": tpl, "types": {
+            &json!([{ "op": "create", "ref": format!("tpl-mark-{id}"), "room": tpl, "types": {
             UPGRADE_FAILURE: values, TASK: task_values(&subject, ROLE_ADMIN) } }]),
         )
         .map_err(|e| mark_failed(start, step, id, e))?;
@@ -945,11 +945,10 @@ fn section(
                                 ops.push(json!({ "op": "delete", "id": room }));
                                 match system.order(&Value::Array(ops)) {
                                     Ok(_) => run.report.request_rooms_removed += 1,
-                                    // missing rights of the carrier concern every room
+                                    // a missing right of the carrier stops the step
                                     Err(e) if rights_missing(&e) => return Err(e),
-                                    // the one room (an object the carrier does not see, an
-                                    // assignment it may not end, a run started meanwhile): the
-                                    // next call passes it over and keeps it
+                                    // the room's own error (`room.not_empty`, `object.frozen`):
+                                    // the next call passes it over and keeps it
                                     Err(e) => return Err(room_failed(&start, &room, e)),
                                 }
                             }
@@ -1098,7 +1097,7 @@ fn config(system: &dyn Host, rooms: &ModuleRooms, run: &mut Run) -> Result<(), S
             json!({ "op": "update", "id": c, "types": { CONFIG: { "dataOperations": ops_list } } })
         }
         None => {
-            json!({ "op": "create", "ref": "cfg", "room": rooms.tpl, "types": { CONFIG: { "dataOperations": ops_list } } })
+            json!({ "op": "create", "ref": "tpl-cfg", "room": rooms.tpl, "types": { CONFIG: { "dataOperations": ops_list } } })
         }
     }];
     for s in &settings {
@@ -1232,7 +1231,7 @@ fn handle_job(
             if let Some(h) = attr(&view, JOB, "dataHash") {
                 values["dataHash"] = json!(h);
             }
-            let local = format!("doc-{id}");
+            let local = format!("tpl-doc-{id}");
             let mut ops = vec![
                 json!({ "op": "create", "ref": local, "room": room, "types": {
                     DOCUMENT: { "title": title, "documentDate": date }, RENDERING: values } }),

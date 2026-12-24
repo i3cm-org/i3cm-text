@@ -133,6 +133,9 @@ it ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). In 
   also the module's carrier when the operation writes as its carrier. `checkRendering` runs at
   the end of the whole operation in the identity of its caller (a person, say) and accepts as
   requester that caller or the identity that created the document (the module's carrier).
+  It then asks the template's rights of that caller only if the caller created the document: a
+  module that asks with its carrier on behalf of a person must itself check the person's rights
+  on the template and on the target room before it calls.
 - A document with the mark is discarded by `tpl:discard` only once the mark is off, or if the
   module's carrier `tpl:system` may delete the mark's type: the caller would need `delete` on
   every type, `tpl:Rendering` included, and no profile but the carrier's may hold that.

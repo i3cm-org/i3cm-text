@@ -152,9 +152,10 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  *   right that `may` asks for;
  * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
  *   identity may not write, or that has content or `tpl:Generated`;
- * - `checkRendering` checks, at the end of the order, every document `tpl:Rendering` was created
- *   or attached on by someone else than the module's carrier: template, its state, worker,
- *   requester and data.
+ * - `checkRendering` checks, at the end of the operation and in the identity of its caller,
+ *   every document `tpl:Rendering` was created or attached on by someone else than the module's
+ *   carrier: template, its state, worker, data, and one requester, who is the operation's caller
+ *   or the identity that created the document.
  */
 export const operations: OperationDef[] = [
   { name: "request", impersonates: ["system"] },
@@ -176,7 +177,7 @@ export const operations: OperationDef[] = [
 /** No lifecycle hook: nothing holds a new version back in a tenant; the stock moves through
  *  `upgradeStock`. A document waiting for its rendering is not frozen. Attaching
  *  `tpl:Rendering` is checked twice: before (`guardRendering`, the document) and at the end of the
- *  order (`checkRendering`, what the part says), so that a document made past `tpl:request` is
+ *  operation (`checkRendering`, what the part says, in the identity of the operation's caller), so that a document made past `tpl:request` is
  *  held to the same rules. */
 export const hooks: HookDef[] = [
   { type: "tpl:Rendering", on: "freeze", phase: "before", op: "guardFreeze" },

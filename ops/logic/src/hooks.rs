@@ -29,8 +29,9 @@
 //!   link stands for them. Documents the module's carrier created itself (`startRun`,
 //!   `upgradeStock`) were checked when they were made and are left out.
 //!
-//! Both read the document with the carrier's handle (the order's identity need not read
-//! `tpl:Rendering`), and ask for rights with the handle of the order's identity.
+//! Both read the document with the carrier's handle (the identity checked need not read
+//! `tpl:Rendering`). `guardRendering` asks for rights with the handle of the order's identity,
+//! `checkRendering` with the handle of the operation's caller.
 
 use serde_json::{Value, json};
 

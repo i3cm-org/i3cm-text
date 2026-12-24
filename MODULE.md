@@ -971,12 +971,12 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
 - `requestRooms`: request rooms deleted (`removed`) and kept (`kept`) in this call; `more: true`
   when the listing of `tpl/requests` named not all of them (the kernel names the rooms below a
   room on its first page only); the rooms beyond are not handled in this run (see
-  [Known limitations](#known-limitations)). A room whose deletion fails for a reason of its own
-  (an object the carrier does not see, an assignment it may not end or that is frozen, a run
-  started meanwhile) makes the call answer `tpl.upgrade_object_failed` with a `next` whose
-  `skip` names the room; the call with that `next` keeps it (counted in `kept`), without a
-  failure mark and without counting towards a systemic stop. `rights.denied`, `order.retry` and
-  `module.…` are passed on unchanged: they concern every room.
+  [Known limitations](#known-limitations)). A room whose deletion fails with an error of the room
+  itself (such as `room.not_empty` or `object.frozen`) makes the call answer
+  `tpl.upgrade_object_failed` with a `next` whose `skip` names the room; the call with that
+  `next` keeps it (counted in `kept`), without a failure mark and without counting towards a
+  systemic stop. If the carrier lacks a right (`rights.denied`), the step stops and the call
+  reports it; `order.retry` and `module.…` are passed on unchanged as well.
 - `marks.tasked`: marks of 0.2 that got their task in this call.
 - `jobs.left`, `jobs.frozen`, `jobs.marked` (last answer only): the jobs still there, those of
   them that are frozen, and the failure marks of the step `jobs`, each counted up to 1000; above,
@@ -2436,12 +2436,18 @@ kernel is still to come; see [Known limitations](#known-limitations).
 - **Documents made before 0.4 have no `generatedAt`.** `upgradeStock` does not add it (there is
   no reliable time). A requesting module's filter does not find them; none of them carries a
   mark anyway.
+- **Two equal calls in one operation of another module fail as a whole.** The kernel keeps the
+  local names of an order for the whole operation and starts every call of a module afresh.
+  `request` and `startRun` derive their local names from a hash over the caller and the call's
+  parameters, so two calls that differ (another object, title, data, mark or run) work in one
+  operation. Two identical `request` calls, or two identical calls that start a new run, fail
+  with `order.duplicate_ref`, and the operation writes nothing. A later kernel fixes this.
 - **Request rooms stay** while they hold runs. The step `requestRooms` of `upgradeStock` removes
   only rooms that hold nothing but assignments. It reads only the first listing of
   `tpl/requests` (the kernel names the rooms below a room on the first page only, up to 500);
   with more, `requestRooms.more` is `true` and the rooms beyond are not handled in this run; a
-  later full run handles them once earlier ones are gone. A room whose deletion fails for a
-  reason of its own is kept.
+  later full run handles them once earlier ones are gone. A room whose deletion fails with an
+  error of the room itself is kept; a missing right of the carrier stops the step.
 - **The last call of the step `report` is not bounded in time.** It reads up to 1000 jobs and
   up to 1000 waiting documents with one read each (up to about 2000 reads) and does not stop at
   the call's time limit of 5 s.

@@ -470,8 +470,8 @@ fn start_run_opens_one_job_per_readable_object() {
     assert!(
         ops.iter()
             .any(|o| o["reference"] == "tpl:Run.renderedDocuments"
-                && o["from"] == "run"
-                && o["to"] == "doc0")
+                && o["from"].as_str().unwrap().ends_with("-run")
+                && o["to"].as_str().unwrap().ends_with("-doc0"))
     );
     assert_eq!(ops.last().unwrap()["types"]["tpl:Run"]["total"], 1);
     assert_eq!(

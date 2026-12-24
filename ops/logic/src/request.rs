@@ -685,17 +685,16 @@ fn chosen_room(
     }
 }
 
-/// A local name for the document `request` creates, its own in the operation: the kernel keeps
-/// local names for all orders of an operation, and a module may call `tpl:request` several times
-/// in one of its own.
-fn local_ref(system: &dyn Host) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "tpl-request-{}-{}",
-        system.clock_ms(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+/// The start of the local names of one call: `tpl-` and 16 hex digits of a hash over the
+/// operation, the caller and the parameters. The kernel keeps local names for every order of an
+/// operation and starts every call of a module afresh, so a counter would always begin at 0: a
+/// module that calls `tpl:request` or `startRun` twice in one operation of its own needs the two
+/// calls to differ in their parameters (two equal calls fail with `order.duplicate_ref`).
+pub(crate) fn local_prefix(op: &str, me: &str, params: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("{op}\n{me}\n{params}").as_bytes());
+    let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("tpl-{hex}")
 }
 
 pub fn request(
@@ -727,7 +726,7 @@ pub fn request(
         None => data::read(caller, &template.rule, &ids),
     };
     let prepared = prepare_data(&template, read, opt_str(params, "title")?)?;
-    let local = local_ref(system);
+    let local = format!("{}-doc", local_prefix("request", &caller.me(), params));
     let mut ops = document_ops(
         &local,
         &target,
@@ -832,6 +831,8 @@ pub fn start_run(
     let next = page.get("next").cloned().unwrap_or(Value::Null);
 
     let me = caller.me();
+    let prefix = local_prefix("startRun", &me, params);
+    let run_local = format!("{prefix}-run");
     // The run: a new one, or one this caller started earlier.
     // a continued run is updated only at the version read, so two continuations never lose a total
     let mut guard: Option<(String, i64)> = None;
@@ -878,12 +879,12 @@ pub fn start_run(
         }
         None => {
             let ops = vec![
-                json!({ "op": "create", "ref": "run", "types": { RUN: {
+                json!({ "op": "create", "ref": run_local, "types": { RUN: {
                     "filter": condition, "requestedAt": now, "total": 0, "cursor": null } } }),
-                json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": "run", "to": template.id }),
-                json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": "run", "to": me }),
+                json!({ "op": "link", "reference": LINK_RUN_TEMPLATE, "from": run_local, "to": template.id }),
+                json!({ "op": "link", "reference": LINK_RUN_REQUESTER, "from": run_local, "to": me }),
             ];
-            ("run".to_string(), ops, 0)
+            (run_local.clone(), ops, 0)
         }
     };
     let mut skipped = vec![];
@@ -915,7 +916,7 @@ pub fn start_run(
                 continue;
             }
         };
-        let local = format!("doc{i}");
+        let local = format!("{prefix}-doc{i}");
         ops.extend(document_ops(
             &local, &target, &template, &ids, &prepared, &me, now, &date, true,
         ));
@@ -924,14 +925,15 @@ pub fn start_run(
         );
         locals.push((id.clone(), local, prepared.error_id().map(String::from)));
     }
-    if locals.is_empty() && run_id == "run" {
+    let new_run = guard.is_none();
+    if locals.is_empty() && new_run {
         // nothing to do on this page: no empty run is left behind
         return Ok(
             json!({ "run": null, "documents": [], "failed": [], "skipped": skipped, "next": next }),
         );
     }
     // a new run goes to the caller's request room; the room work comes last, after every read
-    if run_id == "run" {
+    if new_run {
         let (room, mut all) = prepare(caller, system)?;
         ops[0]["room"] = json!(room);
         all.extend(ops);
@@ -945,8 +947,8 @@ pub fn start_run(
         None => Value::Array(ops),
     };
     let result = system.order(&order).map_err(reserved)?;
-    let run = if run_id == "run" {
-        created(&result, "run")?
+    let run = if new_run {
+        created(&result, &run_local)?
     } else {
         run_id
     };

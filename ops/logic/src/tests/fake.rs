@@ -96,7 +96,7 @@ impl Host for Fake {
         } else {
             self.created.clone()
         };
-        // the document of `request` has a local name of its own: answered as `doc`
+        // local names `tpl-<hash>-<name>`: answered as the `created` entry `<name>`
         for o in ops
             .get("ops")
             .unwrap_or(ops)
@@ -104,8 +104,8 @@ impl Host for Fake {
             .into_iter()
             .flatten()
         {
-            if let Some(r) = o["ref"].as_str().filter(|r| r.starts_with("tpl-request-"))
-                && let Some(d) = self.created.get("doc")
+            if let Some(r) = o["ref"].as_str().filter(|r| r.starts_with("tpl-"))
+                && let Some(d) = r.rsplit('-').next().and_then(|n| self.created.get(n))
             {
                 out[r] = d.clone();
             }
