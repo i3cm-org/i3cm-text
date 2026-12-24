@@ -142,7 +142,7 @@ One state of a series: the template file (content), its technique and its parts.
 | `dataRule` | JSON, how the data of a document are read (see [The data of a document](#the-data-of-a-document)) |
 | `titlePattern` | Title and file name of documents, for example `Invoice {number}` |
 | `proof` | `true` on a proof edition: frozen, never numbered, never in force |
-| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for |
+| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`). Only a published edition (frozen, numbered) stands for documents of 0.4 |
 
 Texts: `description` (Markdown, for people) and `sample` (example data, JSON, used by `proof`).
 
@@ -805,7 +805,9 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
     `base:Room` search: the kernel names only declared rooms). Empty and without assignments, it is
     deleted; otherwise it is kept and reported with the number of its assignments and other
     objects.
-11. `report`: only reads, in a call of its own.
+11. `report`: only reads, in calls of its own: the marks, jobs, waiting documents, series, made
+    documents and runs, section by section and page by page, without a limit of count; a call
+    reads nothing more after 5 seconds and the next one goes on where it stopped (in `next`).
 
 A run from the beginning over a stock that was brought over writes nothing. A run over a stock that
 was taken over needs at least two calls (the step `templates` reads every series; the report comes
@@ -816,13 +818,12 @@ The answer of a call:
 ```json
 {
   "config": { "merged": 0, "removed": 0 },
-  "runs": { "moved": 0, "orphans": 0 },
+  "runs": { "moved": 0, "orphans": 0, "reported": 3, "closed": 1, "ids": ["…"] },
   "jobs": { "converted": 0, "finished": 0, "dropped": { "failed": 0, "incomplete": 0 }, "rehomed": 0 },
   "requestRooms": { "removed": 0, "kept": 0 },
   "marks": { "tasked": 0 },
   "templates": { "converted": 12 },
   "documents": { "linked": 30, "rejected": 2, "kept": 0, "frozen": 1 },
-  "openRuns": { "reported": 3, "closed": 1, "ids": ["…"] },
   "failed": 0,
   "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
   "more": true,
@@ -843,9 +844,8 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
   "renderingRooms": { "rooms": [ { "room": "…", "open": 4, "failed": 1 } ] },
   "templates": { "converted": 0, "left": 0, "duplicatePurpose": [], "marked": 0 },
   "documents": { "linked": 0, "rejected": 0, "kept": 0, "frozen": 0, "left": 0, "converted": 32 },
-  "runs": { "moved": 0, "orphans": 0, "closed": { "count": 1, "ids": ["…"] } },
+  "runs": { "moved": 0, "orphans": 0, "reported": 0, "closed": 1, "ids": ["…"] },
   "activeRoom": { "removed": true },
-  "series": {},
   "stock": "converted"
 }
 ```
@@ -856,16 +856,15 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
 - `documents.linked`: documents that now name their edition; `rejected`: waiting documents that
   got `rejectedWith`; `frozen`: made documents left as they are because they are frozen; `left` and
   `converted` (last answer): documents still to bring over and brought over.
-- `openRuns`: runs of 0.4 given a report in this call, `closed` of them not through, with ids.
-  `runs.closed` (last answer): all closed runs, at most 50 ids. Have them started again.
+- `runs`: `moved` and `orphans` (runs of 0.1), `reported` (runs of 0.4 given a report in this
+  call), `closed` and `ids` (at most 50): in a call the runs of 0.4 closed in it, in the last
+  answer all closed runs of the tenant. Have them started again.
 - `activeRoom`: `{"removed": true}`, or `{"kept": true, "assignments": n, "objects": m}`. Assign
   `tpl:user` again elsewhere, empty the room, and run again.
 - `renderingRooms`: the rooms where documents with `tpl:Rendering` lie, with waiting (`open`) and
-  failed ones; at most 1 000 documents read and 50 rooms named.
-- `stock`: `"converted"` once nothing is left, else `"open"`. **The report counts at most 1 000
-  objects of each type per call** (series, waiting documents, made documents, runs); above that
-  `series.more` is `true` and `stock` stays `"open"`. In a large tenant read `templates.left` and
-  `documents.left` instead, which count only within that limit.
+  failed ones; at most 50 rooms named (`more: true` if there are more).
+- `stock`: `"converted"` once no template of 0.4, no document to bring over and no mark of a
+  series is left, else `"open"`; from the full counts.
 - `failed`, `failedIds` (at most 50): objects passed over; in the last answer the totals of the
   failure marks in the tenant.
 
@@ -1109,10 +1108,10 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A series of 0.4 loses its field `status` with it and stays brought over |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
-| `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity, else the draft's text `sample`, else `{}`. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
+| `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
 | `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a copy of the edition, in the caller's order; default room is the room of the old series |
 
 `check` answers a list of findings `{level, id, params}`:
@@ -1215,9 +1214,11 @@ With `more: true` the answer carries `next`; call again with `{"template", "room
 an `after` that is not where the selection stands writes nothing and answers where it stands, so a
 lost answer can be repeated.
 
-Errors: `tpl.bad_params` (also an object given twice), `tpl.bad_run` (the parameter `limit` of 0.4,
-or a run of 0.4), `tpl.no_target_rights`, `tpl.mark_denied` (the carrier may not attach the mark in
-the target room), `tpl.wrong_type`, `tpl.not_readable` (an object of the list cannot be read or is
+Errors: `tpl.bad_params` (also an object given twice, or a link of the mark under a reference its
+type does not declare), `tpl.bad_run` (the parameter `limit` of 0.4, or a run of 0.4),
+`tpl.no_target_rights`, `tpl.mark_denied` (the carrier may not attach the mark in the target room,
+or the caller may not read the target of a link of the mark: the carrier sets the links on every
+document), `tpl.wrong_type`, `tpl.not_readable` (an object of the list cannot be read or is
 of the wrong type), `tpl.run_too_large` (more than 20 000 objects), `tpl.not_requester` (continuing
 someone else's run), and those of the series as for `request`. A selection that fails while it is
 continued deletes the run.
@@ -1506,8 +1507,9 @@ Parameters: `id`, the document. Answer:
   drone reads each content with its own right and compares it with `sha256`.
 
 The edition is read by its id and is frozen, so the answer stays the same for the same document.
-A document of 0.4 not brought over yet (without `edition`) is read through the edition whose
-`legacyHash` is its template hash.
+A document of 0.4 not brought over yet (without `edition`) is read through the published edition
+of its series whose `legacyHash` is its template hash. `state` finds the edition of a made
+document of 0.4 the same way, only in the document's series.
 
 Errors:
 
@@ -1738,8 +1740,8 @@ Error ids no longer answered in this version: `tpl.template_inactive`, `tpl.rend
 | Links of a mark | 20 |
 | Objects handled by one `upgradeStock` call | 50 by default, `limit` up to 100 |
 | Time after which an `upgradeStock` call starts no further object | 5 s |
-| Objects of each type the report of `upgradeStock` counts | 1 000 |
-| Ids in `failedIds`, `duplicatePurpose`, `runs.closed.ids` | 50 |
+| Time after which a call of the report of `upgradeStock` reads nothing more | 5 s |
+| Ids in `failedIds`, `duplicatePurpose`, `runs.ids` | 50 |
 
 ## Building, packing, tests
 
@@ -1830,9 +1832,8 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   `order.duplicate_ref`: the kernel keeps the local names of an order for the whole operation, and
   `request`, `startRun`, `draft`, `proof` and `cloneAsNew` derive theirs from a hash over the caller
   and the parameters. Calls that differ in a parameter work.
-- **The report of `upgradeStock` counts at most 1 000 objects of each type and is not read in
-  sections**; in a larger tenant `stock` stays `"open"` (see [`upgradeStock`](#upgradestock)), and
-  the last call of the report is not bounded in time.
+- **The report of `upgradeStock` names a shared purpose** only among the first 1 000 pairs of
+  room and purpose it meets.
 - **A waiting document cannot be deleted by hand**: the kernel wants `delete` on every explicit type,
   and people hold none on `tpl:Rendering`. Use `discard`. A made document with `tpl:Generated` is
   deleted only by someone with `delete` on `*`.

@@ -337,7 +337,9 @@ pub fn publish(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     number += 1;
     let ops = vec![
         hold(id),
-        json!({ "op": "update", "id": draft_id, "types": { EDITION: { "number": number } } }),
+        // a draft of the upgrade changed or not: once published, it stands for no state of 0.4
+        json!({ "op": "update", "id": draft_id,
+            "types": { EDITION: { "number": number, "legacyHash": null } } }),
         json!({ "op": "freeze", "id": draft_id }),
         crate::parts::unlink_all(id, LINK_TEMPLATE_CURRENT),
         json!({ "op": "link", "reference": LINK_TEMPLATE_CURRENT, "from": id, "to": draft_id }),
@@ -365,6 +367,11 @@ pub fn discard_draft(
         ops.push(json!({ "op": "delete", "id": a }));
     }
     ops.push(json!({ "op": "delete", "id": draft_id }));
+    // a series of 0.4 stays brought over without its edition 1
+    if crate::legacy::template_status(&view).is_some() {
+        ops.push(json!({ "op": "update", "id": id,
+            "types": { TEMPLATE: crate::legacy::clear_template_status() } }));
+    }
     caller.order(&json!({ "ops": ops }))?;
     Ok(json!({ "edition": draft_id, "discarded": true }))
 }
@@ -433,7 +440,10 @@ pub fn proof(
         id: id.to_string(),
         edition: String::new(),
         worker: worker_of(&draft),
-        for_type: None,
+        for_type: attr(&view, TEMPLATE, "forType")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from),
         rule: data::parse_rule(attr(&draft, EDITION, "dataRule"))?,
         title_pattern: attr(&draft, EDITION, "titlePattern")
             .unwrap_or(&name)
@@ -443,7 +453,9 @@ pub fn proof(
     let read = if let Some(d) = crate::request::given_data(params)? {
         Ok(d)
     } else if let Some(o) = opt_str(params, "object")? {
-        caller.get(o).map_err(|_| unreadable(o))?;
+        let object = caller.get(o).map_err(|_| unreadable(o))?;
+        // the object must be of the type the series is for, as for a request
+        crate::request::check_type(&info, &object, o)?;
         data::read(caller, &info.rule, &[o.to_string()])
     } else if has_text(&draft, TEXT_SAMPLE) {
         serde_json::from_str::<Value>(&system.text(&draft_id, TEXT_SAMPLE)?)
@@ -488,10 +500,11 @@ pub fn proof(
     );
     doc[0]["types"][crate::RENDERING]["proof"] = json!(true);
     ops.extend(doc);
+    let checked = findings(system, &draft, &draft_id)?;
     let r = system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
     Ok(
         json!({ "document": created(&r, &local_d)?, "edition": created(&r, &local_e)?,
-        "state": prepared.state() }),
+        "state": prepared.state(), "findings": checked }),
     )
 }
 

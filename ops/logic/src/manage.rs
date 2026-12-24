@@ -42,22 +42,24 @@ fn no_document(id: &str) -> String {
     )
 }
 
-/// The edition a document of 0.4 was made from: the edition whose `legacyHash` is the document's
-/// template hash.
-pub(crate) fn legacy_edition(system: &dyn Host, template_hash: &str) -> Option<String> {
-    let found = system
-        .query(
-            EDITION,
-            &json!({ "equals": { "legacyHash": template_hash } }),
-        )
-        .ok()?;
-    let items = match &found {
-        Value::Array(a) => a.clone(),
-        other => other.get("items")?.as_array()?.clone(),
-    };
-    items
-        .first()
-        .and_then(|i| i.get("id").and_then(Value::as_str).map(String::from))
+/// The edition a document of 0.4 was made from: the published edition of its series `series`
+/// whose `legacyHash` is the document's template hash.
+pub(crate) fn legacy_edition(
+    system: &dyn Host,
+    series: &str,
+    template_hash: &str,
+) -> Option<String> {
+    let view = system.get(series).ok()?;
+    crate::series::editions(system, &view)
+        .ok()?
+        .into_iter()
+        .find(|e| {
+            system.get(e).ok().is_some_and(|v| {
+                attr(&v, EDITION, "legacyHash") == Some(template_hash)
+                    && frozen(&v)
+                    && attr_number(&v).is_some()
+            })
+        })
 }
 
 pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -88,7 +90,9 @@ pub fn state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     } else if part(&view, GENERATED).is_some() {
         out = json!({ "state": "done" });
         if edition.is_none() {
-            edition = legacy::generated_hash(&view).and_then(|h| legacy_edition(system, h));
+            edition = legacy::generated_hash(&view).and_then(|h| {
+                legacy::generated_template(&view).and_then(|t| legacy_edition(system, &t, h))
+            });
         }
     } else {
         out = json!({ "state": "none" });

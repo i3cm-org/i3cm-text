@@ -822,7 +822,7 @@ fn seen_stays_within_one_page_over_many_stops() {
             .map_or(0, Vec::len);
         assert!(seen <= 100, "seen {seen} after call {calls}");
         params = json!({ "next": next, "limit": 100 });
-        assert!(calls < 60);
+        assert!(calls < 200);
     }
     assert!(calls > 21, "{calls}");
     assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
@@ -1042,18 +1042,81 @@ fn a_next_of_an_earlier_form_is_refused() {
     assert_eq!(w.snapshot_ids(), before);
 }
 
+/// The report alone, call after call; every reading of the clock moves it on by `tick` ms.
+fn report_through(w: &World, tick: u64) -> Vec<Value> {
+    w.tick_ms(tick);
+    let mut next = json!({ "v": 4, "step": "report", "after": null });
+    let mut answers = vec![];
+    loop {
+        let r = ok(call(w, json!({ "next": next })));
+        answers.push(r.clone());
+        if r.get("more").is_none() {
+            w.tick_ms(0);
+            return answers;
+        }
+        assert!(answers.len() < 2000, "the report does not end");
+        next = r["next"].clone();
+    }
+}
+
 #[test]
-fn the_report_counts_up_to_a_thousand_jobs() {
+fn the_report_counts_in_sections_without_a_limit() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     let tpl = w.room("tpl");
-    for _ in 0..1001 {
+    for i in 0..2500 {
+        w.object(
+            &[(
+                UPGRADE_FAILURE,
+                json!({ "objectId": format!("o{i}"), "step": "jobs", "cause": "x" }),
+            )],
+            &[&tpl],
+        );
+    }
+    for _ in 0..1200 {
         w.object(&[(JOB, json!({ "state": "failed" }))], &[&tpl]);
     }
-    let r = report_only(w);
-    assert_eq!(r["jobs"]["left"], 1000);
-    assert_eq!(r["jobs"]["more"], true);
+    for _ in 0..1500 {
+        w.object(
+            &[(
+                RENDERING,
+                json!({ "worker": "templates", "dataHash": "sha256:d" }),
+            )],
+            &[&s.docs],
+        );
+    }
+    let answers = report_through(w, 300);
+    assert!(answers.len() > 3, "{}", answers.len());
+    let r = last(&answers);
+    assert_eq!(r["failed"], 2500);
+    assert_eq!(r["jobs"]["left"], 1200);
+    assert_eq!(r["jobs"]["marked"], 2500);
+    assert!(r["jobs"].get("more").is_none());
+    assert_eq!(r["documents"]["left"], 1500, "{r}");
     assert_eq!(r["jobType"], "held");
+    assert_eq!(r["stock"], "open");
+    assert!(r.get("series").is_none());
+}
+
+#[test]
+fn a_large_converted_stock_is_reported_converted() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    for _ in 0..2500 {
+        let d = w.object(
+            &[(
+                RENDERING,
+                json!({ "worker": "templates", "dataHash": "sha256:d" }),
+            )],
+            &[&s.docs],
+        );
+        w.link(&d, "tpl:Rendering.edition", &s.e);
+    }
+    let answers = report_through(w, 300);
+    let r = last(&answers);
+    assert_eq!(r["documents"]["converted"], 2500, "{r}");
+    assert_eq!(r["documents"]["left"], 0);
+    assert_eq!(r["stock"], "converted");
 }
 
 #[test]
@@ -1540,10 +1603,12 @@ fn open_runs_of_0_4_get_their_report() {
         w.obj(&done).unwrap().parts[RUN_REPORT]["outcome"],
         "created"
     );
-    assert_eq!(total(&answers, "openRuns.closed"), 1);
+    assert_eq!(total(&answers, "runs.reported"), 2);
+    // one key for runs: the last answer names all closed runs of the tenant
     let last = last(&answers);
-    assert_eq!(last["runs"]["closed"]["count"], 1);
-    assert_eq!(last["runs"]["closed"]["ids"], json!([open]));
+    assert_eq!(last["runs"]["closed"], 1);
+    assert_eq!(last["runs"]["ids"], json!([open]));
+    assert!(last.get("openRuns").is_none());
 }
 
 #[test]

@@ -1187,3 +1187,149 @@ fn a_whole_run_from_start_to_report() {
 fn a_failed_run_goes_through_the_kernels_failure_list() {
     run_failure(&Catalog::load());
 }
+
+#[test]
+fn the_links_of_a_runs_mark_are_its_types_and_reach_only_what_the_caller_reads() {
+    let s = world();
+    let w = &s.w;
+    w.assign("N", "test:marker", None);
+    w.assign(SYSTEM, "test:marker", None);
+    let list = objects(&s, "ml", 1);
+    // a target the caller does not read
+    let hidden = w.object(
+        &[(
+            crate::UPGRADE_FAILURE,
+            json!({ "objectId": "x", "step": "jobs" }),
+        )],
+        &[&w.room("tpl")],
+    );
+    assert!(!crate::Host::may(&w.handle("N"), &hidden, "read").unwrap());
+    let before = runs(w).len();
+    let e: Value = serde_json::from_str(
+        &start(
+            &s,
+            "N",
+            json!({ "objects": list,
+                "mark": { "type": MARK, "links": { "fibu:Unsent.recipient": hidden } } }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
+    assert_eq!(eid(&e), "tpl.mark_denied", "{e}");
+    // a reference its type does not declare
+    let e: Value = serde_json::from_str(
+        &start(
+            &s,
+            "N",
+            json!({ "objects": list,
+                "mark": { "type": MARK, "links": { "dms:Document.concerns": s.doc2 } } }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
+    assert_eq!(eid(&e), "tpl.bad_params", "{e}");
+    assert_eq!(runs(w).len(), before, "no run started");
+    // a declared reference to a target the caller reads
+    ok(start(
+        &s,
+        "N",
+        json!({ "objects": list,
+            "mark": { "type": MARK, "links": { "fibu:Unsent.recipient": s.doc2 } } }),
+    ));
+}
+
+#[test]
+fn a_list_with_an_id_twice_or_an_object_of_another_type_starts_or_keeps_no_run() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "d", 3);
+    let twice = vec![list[0].clone(), list[1].clone(), list[0].clone()];
+    let before = runs(w).len();
+    let e = err(start(&s, "N", json!({ "objects": twice })));
+    assert_eq!(eid(&e), "tpl.bad_params");
+    assert_eq!(runs(w).len(), before);
+    // the series is for another type now: a continuation meets an object that does not fit
+    w.tick_ms(1000);
+    let r = ok(start(&s, "N", json!({ "objects": list })));
+    w.tick_ms(0);
+    let run = run_id(&r);
+    if r["more"] == true {
+        w.set_attr(&s.t, crate::TEMPLATE, "forType", json!("fibu:Invoice"));
+        let e = err(start(
+            &s,
+            "N",
+            json!({ "objects": list, "run": run, "after": r["next"] }),
+        ));
+        assert!(
+            ["tpl.not_readable", "tpl.wrong_type"].contains(&eid(&e)),
+            "{e}"
+        );
+        assert!(w.obj(&run).is_none(), "the run is deleted");
+    }
+}
+
+#[test]
+fn a_thousand_unreadable_objects_end_the_check_of_five_thousand() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "x", 5000);
+    let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+    for id in &list {
+        w.fail_get(id, Some("object.not_found"));
+    }
+    let mut steps = 0;
+    while !w.obj(&run).unwrap().carries(RUN_PENDING_FAILURE) {
+        let r = ok(step(w, &run));
+        steps += 1;
+        assert!(steps < 40, "{r}");
+        if r["more"] == false {
+            break;
+        }
+    }
+    let o = w.obj(&run).unwrap();
+    assert_eq!(o.parts[RUN_MISSING]["count"], 1000);
+    let missing: Value = serde_json::from_str(&o.texts["tpl:missing"]).unwrap();
+    assert_eq!(missing.as_array().unwrap().len(), 1000);
+    assert!(o.parts[RUN_PENDING]["done"].as_u64().unwrap() <= 1000);
+    assert_eq!(o.parts[RUN_PENDING_FAILURE]["final"], true);
+    assert!(
+        o.parts[RUN_PENDING_FAILURE]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("tpl.not_readable: ")
+    );
+    assert_eq!(o.parts[TASK]["role"], "tpl:admin");
+}
+
+#[test]
+fn the_create_phase_starts_at_created_and_a_retry_checks_again_from_there() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "c", 120);
+    let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+    // the check of all 120 objects, then the change to the phase create
+    loop {
+        let r = ok(step(w, &run));
+        if part(w, &run, RUN_PENDING)["phase"] == "create" {
+            break;
+        }
+        assert_eq!(r["more"], true);
+    }
+    // the create phase begins at the start of the list: portions until documents are made
+    assert_eq!(part(w, &run, RUN_PENDING)["done"], 0);
+    let mut n = 0;
+    while run_documents(w, &run).is_empty() {
+        assert_eq!(ok(step(w, &run))["more"], true);
+        n += 1;
+        assert!(n < 10);
+    }
+    let made = run_documents(w, &run).len() as u64;
+    assert!(made < 120);
+    // a retry in the middle of create checks again from what was created
+    let r = ok(w.call("N", "retryRun", json!({ "run": run })));
+    assert_eq!(part(w, &run, RUN_PENDING)["phase"], "check", "{r}");
+    assert_eq!(part(w, &run, RUN_PENDING)["done"], made);
+    let answers = drive(w, &run);
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(run_documents(w, &run).len(), 120);
+}

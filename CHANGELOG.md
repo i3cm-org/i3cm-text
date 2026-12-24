@@ -16,12 +16,25 @@ locks by filter through a marker type).
 - **`stepRun` reports an error that ends a run itself** (the kernel's `fail` with `final`, under the
   drone's lock) and answers `{"more": false}`; the error with `params.final` comes only when that
   report fails.
+- **The report of `upgradeStock` has one key for runs**: `runs: {moved, orphans, reported, closed,
+  ids}`; `openRuns` and `runs.closed: {count, ids}` are gone, and so is `series` (`series.more`).
+  The report is read in sections over several calls, without a limit of 1 000 objects; `stock`
+  comes from the full counts.
+- **`startRun` checks the links of a mark**: only references the mark's type declares
+  (`tpl.bad_params`), only to targets the caller reads (`tpl.mark_denied`).
 - **The filter aliases `@tpl:openRenderings`, `@tpl:openOfficeRenderings`,
   `@tpl:openLatexRenderings` are gone**; `@tpl:toRender`, `@tpl:toRenderOffice` and
   `@tpl:toRenderLatex` leave out documents the module rejected.
 
 Changes:
 
+- **`legacyHash` stays only on edition 1 as `upgradeStock` made it**: `publish` clears it, an
+  author who changes such a draft clears it in the same order (`checkEdition` refuses otherwise),
+  and only a published edition stands for documents of 0.4. `state` looks for it only in the
+  document's series.
+- **`discardDraft` on a series of 0.4** clears its field `status`: the series stays brought over.
+- **`proof`** refuses an object not of the series' `forType` (`tpl.wrong_type`) and answers the
+  findings of `check`.
 - **`upgradeStock` brings each template of 0.4 over in one transaction with its waiting
   documents**: one end, all of it or nothing; a refusal marks the series in the same call and the
   step goes on. New type `tpl:UpgradeState` keeps the id of the open transaction at the server;

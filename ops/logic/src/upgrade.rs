@@ -105,8 +105,6 @@ pub const DEADLINE_MS: u64 = 5_000;
 pub const SYSTEMIC_AFTER: u64 = 3;
 /// Pages of the room `tpl` read in one call, whatever they hold.
 pub const PAGES_PER_CALL: usize = 20;
-/// Failure marks read in one call of the step `report`.
-pub const MARKS_PER_REPORT_CALL: usize = 1000;
 /// Data of open jobs copied in one call, after which no further open job is started.
 pub const DATA_BYTES_PER_CALL: usize = 8 << 20;
 /// Settings objects of earlier versions read in the step `config`.
@@ -115,8 +113,6 @@ const SETTINGS_READ: usize = 10;
 pub const MAX_FAILED_IDS: usize = 50;
 /// Failure marks per query.
 const MARKS_PER_PAGE: u32 = 200;
-/// Jobs, and documents waiting for their rendering, the last call of `report` reads at most.
-pub const REPORT_READ: usize = 1000;
 /// Rooms `renderingRooms` names at most.
 pub const REPORT_ROOMS: usize = 50;
 /// The form of `next`; a `next` without it, or of another form, is refused.
@@ -290,6 +286,8 @@ pub struct Cursor {
     /// their count.
     pub would_fail: Vec<Value>,
     pub would_count: u64,
+    /// What the step `report` counted so far, and its section ([`new_count`]).
+    pub count: Option<Value>,
 }
 
 impl Cursor {
@@ -305,6 +303,7 @@ impl Cursor {
             dry: false,
             would_fail: vec![],
             would_count: 0,
+            count: None,
         }
     }
 
@@ -344,6 +343,9 @@ impl Cursor {
         if let Some(t) = &self.tx {
             v["tx"] = t.to_json();
         }
+        if let Some(c) = &self.count {
+            v["count"] = c.clone();
+        }
         if self.dry {
             v["dryRun"] = json!(true);
             v["wouldFail"] = json!(self.would_fail);
@@ -371,6 +373,7 @@ impl Cursor {
                     | "dryRun"
                     | "wouldFail"
                     | "wouldCount"
+                    | "count"
             )
         }) {
             return None;
@@ -461,6 +464,25 @@ impl Cursor {
             None | Some(Value::Null) => 0,
             Some(n) => n.as_u64()?,
         };
+        let count = match state.get("count") {
+            None | Some(Value::Null) => None,
+            Some(c @ Value::Object(o))
+                if step == Step::Report
+                    && o.get("section").and_then(Value::as_str).is_some_and(|s| {
+                        s == "done" || REPORT_SECTIONS.iter().any(|(n, _)| *n == s)
+                    })
+                    && new_count().as_object().is_some_and(|n| {
+                        n.iter().all(|(k, v)| {
+                            o.get(k).is_some_and(|x| {
+                                std::mem::discriminant(x) == std::mem::discriminant(v)
+                            })
+                        })
+                    }) =>
+            {
+                Some(c.clone())
+            }
+            Some(_) => return None,
+        };
         Some(Cursor {
             step,
             after,
@@ -468,6 +490,7 @@ impl Cursor {
             tally,
             causes,
             seen,
+            count,
             tx,
             dry,
             would_fail,
@@ -558,7 +581,9 @@ impl Report {
     pub fn to_json(&self) -> Value {
         let mut v = json!({
             "config": { "merged": self.config_merged, "removed": self.config_removed },
-            "runs": { "moved": self.runs_moved, "orphans": self.runs_orphans },
+            "runs": { "moved": self.runs_moved, "orphans": self.runs_orphans,
+                "reported": self.runs_reported, "closed": self.runs_closed,
+                "ids": self.runs_closed_ids },
             "jobs": { "converted": self.jobs_converted, "finished": self.jobs_finished,
                 "dropped": { "failed": self.jobs_dropped_failed, "incomplete": self.jobs_dropped_incomplete },
                 "rehomed": self.jobs_rehomed },
@@ -567,8 +592,6 @@ impl Report {
             "templates": { "converted": self.templates_converted },
             "documents": { "linked": self.documents_linked, "rejected": self.documents_rejected,
                 "kept": self.documents_kept, "frozen": self.documents_frozen },
-            "openRuns": { "reported": self.runs_reported, "closed": self.runs_closed,
-                "ids": self.runs_closed_ids },
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
@@ -768,16 +791,16 @@ pub fn upgrade_stock(
                 }
                 out["jobType"] = stock["jobType"].clone();
                 out["renderingRooms"] = stock["renderingRooms"].clone();
-                for k in ["series", "stock"] {
-                    out[k] = stock[k].clone();
-                }
+                out["stock"] = stock["stock"].clone();
                 for (k, v) in stock["templates"].as_object().into_iter().flatten() {
                     out["templates"][k] = v.clone();
                 }
                 for (k, v) in stock["documentsLeft"].as_object().into_iter().flatten() {
                     out["documents"][k] = v.clone();
                 }
-                out["runs"]["closed"] = stock["runsClosed"].clone();
+                // the totals of the tenant, in place of those of this call
+                out["runs"]["closed"] = stock["runsClosed"]["closed"].clone();
+                out["runs"]["ids"] = stock["runsClosed"]["ids"].clone();
                 if out.get("activeRoom").is_none() {
                     out["activeRoom"] = stock["activeRoom"].clone();
                 }
@@ -2105,6 +2128,12 @@ fn purpose_free(system: &dyn Host, id: &str, view: &Value) -> Result<(), String>
 }
 
 /// The edition of a series whose `legacyHash` is `hash`, with its view.
+/// The published edition of `series` whose `legacyHash` is `hash`: frozen and numbered.
+fn published_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
+    edition_by_hash(system, series, hash)
+        .filter(|(_, v)| frozen(v) && crate::series::attr_number(v).is_some())
+}
+
 fn edition_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
     crate::series::editions(system, series)
         .ok()?
@@ -2225,7 +2254,7 @@ fn handle_generated(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), St
     let Ok(series) = system.get(&series_id) else {
         return Ok(());
     };
-    match edition_by_hash(system, &series, hash) {
+    match published_by_hash(system, &series, hash) {
         Some((e, _)) => {
             system.order(&json!({ "ops": [
                 { "op": "link", "reference": LINK_GENERATED_EDITION, "from": id, "to": e }
@@ -2597,232 +2626,248 @@ fn handle_job(
     Ok(true)
 }
 
-/// The step `report`: reads at most [`MARKS_PER_REPORT_CALL`] marks in this call and goes on in
-/// the next while there are more; the last call reads the stock besides ([`stock`]).
-fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
-    let mut tally = cursor.tally.take().unwrap_or_default();
-    let mut read = 0usize;
-    loop {
-        let mut q = json!({ "limit": MARKS_PER_PAGE });
-        if let Some(a) = &cursor.after {
-            q["after"] = json!(a);
-        }
-        let page = system.query(UPGRADE_FAILURE, &q)?;
-        let marks = items(&page);
-        for m in &marks {
-            // a query names ids only: read the mark
-            let view = match part(m, UPGRADE_FAILURE) {
-                Some(_) => m.clone(),
-                None => match m.get("id").and_then(Value::as_str) {
-                    Some(id) => system.get(id)?,
-                    None => continue,
-                },
-            };
-            if let Some(o) = attr(&view, UPGRADE_FAILURE, "objectId") {
+/// The sections of the step `report`, in order, with the type each reads.
+const REPORT_SECTIONS: [(&str, &str); 6] = [
+    ("marks", UPGRADE_FAILURE),
+    ("jobs", JOB),
+    ("renderings", RENDERING),
+    ("templates", TEMPLATE),
+    ("generated", GENERATED),
+    ("runs", RUN),
+];
+/// Pairs of room and purpose the section `templates` keeps across calls; beyond, a shared
+/// purpose of further pairs is not named.
+const REPORT_PURPOSES: usize = 1000;
+
+/// The counts of the step `report` so far: `{"section", "jobsLeft", "jobsFrozen", "rooms",
+/// "roomsMore", "templatesLeft", "purposes", "duplicate", "docsLeft", "docsConverted",
+/// "closed", "closedIds"}`.
+fn new_count() -> Value {
+    json!({ "section": "marks", "jobsLeft": 0, "jobsFrozen": 0, "rooms": [], "roomsMore": false,
+        "templatesLeft": 0, "purposes": {}, "duplicate": [], "docsLeft": 0, "docsConverted": 0,
+        "closed": 0, "closedIds": [] })
+}
+
+fn bump(c: &mut Value, key: &str) {
+    c[key] = json!(c[key].as_u64().unwrap_or(0) + 1);
+}
+
+fn push_id(c: &mut Value, key: &str, id: &str) {
+    if let Some(a) = c[key].as_array_mut()
+        && a.len() < REPORT_IDS
+        && !a.iter().any(|i| i == id)
+    {
+        a.push(json!(id));
+    }
+}
+
+/// Counts one object of the section `section` of the step `report`.
+fn count_one(
+    system: &dyn Host,
+    section: &str,
+    view: &Value,
+    id: &str,
+    c: &mut Value,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    match section {
+        "marks" => {
+            if let Some(o) = attr(view, UPGRADE_FAILURE, "objectId") {
                 tally.failed += 1;
                 if tally.ids.len() < MAX_FAILED_IDS && !tally.ids.iter().any(|i| i == o) {
                     tally.ids.push(o.to_string());
                 }
-                if attr(&view, UPGRADE_FAILURE, "step") == Some(Step::Jobs.name()) {
+                if attr(view, UPGRADE_FAILURE, "step") == Some(Step::Jobs.name()) {
                     tally.jobs += 1;
                 }
                 if matches!(
-                    attr(&view, UPGRADE_FAILURE, "step"),
+                    attr(view, UPGRADE_FAILURE, "step"),
                     Some("templates" | "documents")
                 ) {
                     tally.series += 1;
                 }
             }
-            if let Some(id) = m.get("id").and_then(Value::as_str) {
-                cursor.after = Some(id.to_string());
+        }
+        "jobs" => {
+            bump(c, "jobsLeft");
+            if frozen(view) {
+                bump(c, "jobsFrozen");
             }
         }
-        read += marks.len();
-        match page.get("next").and_then(Value::as_str) {
-            None => {
-                run.stock = Some(stock(system, tally.jobs, tally.series)?);
-                run.tally = Some(tally);
-                return Ok(None);
+        "renderings" => {
+            // where documents wait, and whether they are brought over
+            if let Some(room) = rooms(view).into_iter().next() {
+                // failed: the kernel's failure is attached, or the document failed for good in 0.4
+                let failed = carries(view, RENDERING_FAILURE) || failed_for_good(view);
+                let slot = if failed { 2 } else { 1 };
+                let list = c["rooms"].as_array_mut().expect("rooms");
+                let full = list.len() == REPORT_ROOMS;
+                match list.iter_mut().find(|r| r[0] == json!(room)) {
+                    Some(r) => r[slot] = json!(r[slot].as_u64().unwrap_or(0) + 1),
+                    None if full => c["roomsMore"] = json!(true),
+                    None => list.push(json!([room, u64::from(!failed), u64::from(failed)])),
+                }
             }
-            Some(n) => {
-                cursor.after = Some(n.to_string());
-                if read >= MARKS_PER_REPORT_CALL {
-                    cursor.tally = Some(tally);
-                    return Ok(Some(cursor));
+            let open =
+                refs(view, "edition").is_empty() && attr(view, RENDERING, "rejectedWith").is_none();
+            bump(c, if open { "docsLeft" } else { "docsConverted" });
+        }
+        "templates" => {
+            if !converted(view) {
+                bump(c, "templatesLeft");
+            }
+            if carries(view, RETIRED) || legacy::template_status(view) == Some("retired") {
+                return Ok(());
+            }
+            if let Some(p) = attr(view, TEMPLATE, "purpose")
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                for room in rooms(view) {
+                    let key = format!("{room}\n{p}");
+                    match c["purposes"]
+                        .get(&key)
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                    {
+                        Some(first) if first != id => {
+                            push_id(c, "duplicate", &first);
+                            push_id(c, "duplicate", id);
+                        }
+                        Some(_) => {}
+                        None => {
+                            let full =
+                                c["purposes"].as_object().map_or(0, Map::len) >= REPORT_PURPOSES;
+                            if !full {
+                                c["purposes"][&key] = json!(id);
+                            }
+                        }
+                    }
                 }
             }
         }
+        "generated" => {
+            let open = refs(view, "edition").is_empty()
+                && !frozen(view)
+                && legacy::generated_hash(view).is_some_and(|h| {
+                    legacy::generated_template(view)
+                        .and_then(|t| system.get(&t).ok())
+                        .and_then(|s| published_by_hash(system, &s, h))
+                        .is_some()
+                });
+            bump(c, if open { "docsLeft" } else { "docsConverted" });
+        }
+        "runs" if attr(view, RUN_REPORT, "outcome") == Some("closed") => {
+            bump(c, "closed");
+            push_id(c, "closedIds", id);
+        }
+        _ => {}
     }
+    Ok(())
 }
 
-/// Reads up to `max` objects of `type_`, page by page; the second value says whether there are
-/// more.
-fn read_all(system: &dyn Host, type_: &str, max: usize) -> Result<(Vec<String>, bool), String> {
-    let mut out = vec![];
-    let mut after: Option<String> = None;
+/// The step `report`, in sections (marks, jobs, waiting documents, series, made documents, runs),
+/// each read page by page to its end without a limit of count. A call reads nothing more once
+/// [`DEADLINE_MS`] passed and goes on in the next one from the last object it counted; the last
+/// call adds what is left of the stock ([`stock_of`]).
+fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
+    let mut tally = cursor.tally.take().unwrap_or_default();
+    let mut c = cursor.count.take().unwrap_or_else(new_count);
+    let mut reads = 0usize;
+    let late = |system: &dyn Host, reads: usize| {
+        reads > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS
+    };
     loop {
+        let section = c["section"].as_str().unwrap_or("").to_string();
+        let Some(n) = REPORT_SECTIONS.iter().position(|(s, _)| *s == section) else {
+            run.stock = Some(stock_of(system, &c, &tally)?);
+            run.tally = Some(tally);
+            return Ok(None);
+        };
+        let type_ = REPORT_SECTIONS[n].1;
+        if late(system, reads) {
+            cursor.tally = Some(tally);
+            cursor.count = Some(c);
+            return Ok(Some(cursor));
+        }
         let mut q = json!({ "where": "", "limit": MARKS_PER_PAGE });
-        if let Some(a) = &after {
+        if let Some(a) = &cursor.after {
             q["after"] = json!(a);
         }
         let page = system.query(type_, &q)?;
+        reads += 1;
         for o in items(&page) {
-            if let Some(id) = o.get("id").and_then(Value::as_str) {
-                if out.len() == max {
-                    return Ok((out, true));
-                }
-                out.push(id.to_string());
+            let Some(id) = o.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if late(system, reads) {
+                cursor.tally = Some(tally);
+                cursor.count = Some(c);
+                return Ok(Some(cursor));
             }
+            // a query names ids only: read the object
+            let view = match part(&o, type_) {
+                Some(_) if section == "marks" => o.clone(),
+                _ => match system.get(id) {
+                    Ok(v) => v,
+                    // gone since the page was read
+                    Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => {
+                        cursor.after = Some(id.to_string());
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            reads += 1;
+            count_one(system, &section, &view, id, &mut c, &mut tally)?;
+            cursor.after = Some(id.to_string());
         }
         match page
             .get("next")
             .and_then(Value::as_str)
             .filter(|n| !n.is_empty())
         {
-            Some(n) => after = Some(n.to_string()),
-            None => return Ok((out, false)),
+            Some(next) => cursor.after = Some(next.to_string()),
+            None => {
+                c["section"] = json!(REPORT_SECTIONS.get(n + 1).map_or("done", |(s, _)| *s));
+                cursor.after = None;
+            }
         }
     }
 }
 
-/// What is left of the stock, read only: the jobs (whether the type `tpl:Job` can go) and the
-/// rooms where documents wait for their rendering (where the tenant assigns `tpl:issuer`).
-fn stock(system: &dyn Host, jobs_marked: u64, series_marked: u64) -> Result<Value, String> {
-    let (jobs, jobs_more) = read_all(system, JOB, REPORT_READ)?;
-    let mut frozen_jobs = 0u64;
-    for id in &jobs {
-        if frozen(&system.get(id)?) {
-            frozen_jobs += 1;
-        }
-    }
-    let mut j = json!({ "left": jobs.len(), "frozen": frozen_jobs, "marked": jobs_marked });
-    if jobs_more {
-        j["more"] = json!(true);
-    }
-    let free = jobs.is_empty() && frozen_jobs == 0 && jobs_marked == 0;
-    let (docs, mut more) = read_all(system, RENDERING, REPORT_READ)?;
-    // room -> (open, failed), in the order the rooms are first met
-    let mut counts: Vec<(String, u64, u64)> = vec![];
-    for id in &docs {
-        let view = system.get(id)?;
-        let Some(room) = rooms(&view).into_iter().next() else {
-            continue;
-        };
-        // failed: the kernel's failure is attached, or the document failed for good in 0.4
-        let failed = carries(&view, RENDERING_FAILURE) || failed_for_good(&view);
-        let full = counts.len() == REPORT_ROOMS;
-        match counts.iter_mut().find(|(r, _, _)| *r == room) {
-            Some(c) if failed => c.2 += 1,
-            Some(c) => c.1 += 1,
-            None if full => more = true,
-            None => counts.push((room, u64::from(!failed), u64::from(failed))),
-        }
-    }
-    let mut r = json!({ "rooms": counts.iter().map(|(room, open, failed)| json!({ "room": room, "open": open, "failed": failed })).collect::<Vec<_>>() });
-    if more {
+/// What is left of the stock, from the full counts of the step `report`: the jobs (whether the
+/// type `tpl:Job` can go), the rooms where documents wait for their rendering (where the tenant
+/// assigns `tpl:issuer`), the series and documents left, the closed runs, the room `tpl/active`;
+/// `stock` is `"converted"` once nothing is left.
+fn stock_of(system: &dyn Host, c: &Value, tally: &Tally) -> Result<Value, String> {
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    let j = json!({ "left": n("jobsLeft"), "frozen": n("jobsFrozen"), "marked": tally.jobs });
+    let free = n("jobsLeft") == 0 && n("jobsFrozen") == 0 && tally.jobs == 0;
+    let rooms: Vec<Value> = c["rooms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| json!({ "room": r[0], "open": r[1], "failed": r[2] }))
+        .collect();
+    let mut r = json!({ "rooms": rooms });
+    if c["roomsMore"] == true {
         r["more"] = json!(true);
-    }
-    let series = series_stock(system, series_marked)?;
-    let mut out =
-        json!({ "jobs": j, "jobType": if free { "free" } else { "held" }, "renderingRooms": r });
-    for (k, v) in series.as_object().into_iter().flatten() {
-        out[k] = v.clone();
-    }
-    Ok(out)
-}
-
-/// How far the series are brought over: templates of 0.4 left, documents left and brought over
-/// (made in this version, or deliberately kept), templates in use that share a purpose in a
-/// room, runs closed, the room `tpl/active`; `stock` is `"converted"` once nothing is left.
-fn series_stock(system: &dyn Host, series_marked: u64) -> Result<Value, String> {
-    let mut more = false;
-    let (templates, m) = read_all(system, TEMPLATE, REPORT_READ)?;
-    more |= m;
-    let mut left = 0u64;
-    let mut purposes: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for t in &templates {
-        let v = system.get(t)?;
-        if !converted(&v) {
-            left += 1;
-        }
-        if carries(&v, RETIRED) || legacy::template_status(&v) == Some("retired") {
-            continue;
-        }
-        if let Some(p) = attr(&v, TEMPLATE, "purpose")
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        {
-            for room in rooms(&v) {
-                purposes
-                    .entry((room, p.to_string()))
-                    .or_default()
-                    .push(t.clone());
-            }
-        }
-    }
-    let mut duplicate: Vec<String> = vec![];
-    for ids in purposes.values().filter(|ids| ids.len() > 1) {
-        for i in ids {
-            if duplicate.len() < REPORT_IDS && !duplicate.contains(i) {
-                duplicate.push(i.clone());
-            }
-        }
-    }
-    let (renderings, m) = read_all(system, RENDERING, REPORT_READ)?;
-    more |= m;
-    let (generated, m) = read_all(system, GENERATED, REPORT_READ)?;
-    more |= m;
-    let mut docs_left = 0u64;
-    let mut docs_converted = 0u64;
-    for d in &renderings {
-        let v = system.get(d)?;
-        let open = refs(&v, "edition").is_empty() && attr(&v, RENDERING, "rejectedWith").is_none();
-        if open {
-            docs_left += 1;
-        } else {
-            docs_converted += 1;
-        }
-    }
-    for d in &generated {
-        let v = system.get(d)?;
-        let open = refs(&v, "edition").is_empty()
-            && !frozen(&v)
-            && legacy::generated_hash(&v).is_some_and(|h| {
-                legacy::generated_template(&v)
-                    .and_then(|t| system.get(&t).ok())
-                    .and_then(|s| edition_by_hash(system, &s, h))
-                    .is_some()
-            });
-        if open {
-            docs_left += 1;
-        } else {
-            docs_converted += 1;
-        }
-    }
-    let (runs, m) = read_all(system, RUN, REPORT_READ)?;
-    more |= m;
-    let mut closed = vec![];
-    for r in &runs {
-        let v = system.get(r)?;
-        if attr(&v, RUN_REPORT, "outcome") == Some("closed") && closed.len() < REPORT_IDS {
-            closed.push(r.clone());
-        }
     }
     let active = match active_room_id(system)? {
         None => json!({ "removed": true }),
         Some(room) => json!({ "kept": true, "room": room }),
     };
-    let converted_all = left == 0 && docs_left == 0 && series_marked == 0 && !more;
-    let mut s = json!({ "more": more });
-    if !more {
-        s = json!({});
-    }
+    let converted_all = n("templatesLeft") == 0 && n("docsLeft") == 0 && tally.series == 0;
     Ok(json!({
-        "templates": { "left": left, "duplicatePurpose": duplicate, "marked": series_marked },
-        "documentsLeft": { "left": docs_left, "converted": docs_converted },
-        "runsClosed": { "count": closed.len(), "ids": closed },
+        "jobs": j,
+        "jobType": if free { "free" } else { "held" },
+        "renderingRooms": r,
+        "templates": { "left": n("templatesLeft"), "duplicatePurpose": c["duplicate"],
+            "marked": tally.series },
+        "documentsLeft": { "left": n("docsLeft"), "converted": n("docsConverted") },
+        "runsClosed": { "closed": n("closed"), "ids": c["closedIds"] },
         "activeRoom": active,
-        "series": s,
         "stock": if converted_all { "converted" } else { "open" },
     }))
 }

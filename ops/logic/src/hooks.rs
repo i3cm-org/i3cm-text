@@ -569,6 +569,18 @@ pub fn check_edition(system: &dyn Host, params: &Value) -> Result<Value, String>
             return Err(broken_template(c.id, reason, description, hint));
         }
         series::assets(system, &view)?;
+        // the template hash of 0.4 stays only on edition 1 as upgradeStock made it: whoever else
+        // writes the edition clears it in the same order
+        if !c.carrier_only(&carrier)
+            && attr(&view, EDITION, "legacyHash").is_some_and(|h| !h.is_empty())
+        {
+            return Err(broken_template(
+                c.id,
+                "legacyHash",
+                "an edition keeps the template hash of 0.4 only as the upgrade made it",
+                "clear legacyHash in the same order that changes the draft",
+            ));
+        }
         let number = attr_number(&view).is_some();
         let proof = is_proof(&view);
         if c.kinds.contains("freeze") && !c.carrier_only(&carrier) {

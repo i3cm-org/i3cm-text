@@ -420,6 +420,29 @@ fn run_template(system: &dyn Host, view: &Value) -> Result<TemplateInfo, String>
     })
 }
 
+/// The links of the mark of a run: the carrier sets them on every document, so each names a
+/// reference the mark's type declares, and the caller reads its target.
+fn mark_links_allowed(caller: &dyn Host, m: &crate::request::Mark) -> Result<(), String> {
+    let declared = format!("{}.", m.type_);
+    for (reference, to) in &m.links {
+        if !reference.starts_with(&declared) {
+            return Err(bad_param(
+                "mark",
+                "a link of mark names a reference its type does not declare",
+                "give references of the mark's type, as <type>.<field>",
+            ));
+        }
+        if !caller.may(to, "read").unwrap_or(false) {
+            return Err(error(
+                "tpl.mark_denied",
+                "you may not read the target of a link of the mark",
+                json!({ "reference": reference, "target": to, "hint": "link the mark only to objects you may read" }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn start_run(
     caller: &dyn Host,
     system: &dyn Host,
@@ -467,6 +490,9 @@ pub fn start_run(
             "the module's carrier may not attach this mark in the room",
             json!({ "type": m.type_, "room": room, "hint": "give the carrier tpl:system create on the mark's type there" }),
         ));
+    }
+    if let Some(m) = &mark {
+        mark_links_allowed(caller, m)?;
     }
     let selection = selection_of(params)?;
     let (ids, next) = select(caller, &template, &selection, "", 0)?;

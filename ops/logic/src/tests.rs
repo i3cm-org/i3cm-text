@@ -4,6 +4,7 @@ mod failure_state;
 mod flow;
 mod own_rights;
 mod rejected;
+mod remnants;
 mod rooms;
 mod runs;
 mod spec;
