@@ -1556,7 +1556,17 @@ impl World {
                         .any(|r| *r == format!("{rtype}.{end}"));
                     self.record(&st, &id, "unlink", who, None);
                     if part {
-                        st.objects.get_mut(&id).unwrap().whole = None;
+                        // the part stays with a whole it is still linked to under another
+                        // reference with `@partOf`
+                        let other = {
+                            let cat = self.cat.borrow();
+                            let o = &st.objects[&id];
+                            o.refs
+                                .iter()
+                                .filter(|(k, _)| cat.part_refs.iter().any(|r| r == *k))
+                                .find_map(|(_, v)| v.first().cloned())
+                        };
+                        st.objects.get_mut(&id).unwrap().whole = other;
                     }
                     touched.insert(id);
                 }

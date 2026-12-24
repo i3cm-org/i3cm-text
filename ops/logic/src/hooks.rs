@@ -687,7 +687,9 @@ fn check_series(system: &dyn Host, id: &str, series: &Value) -> Result<(), Strin
                 continue;
             }
             let Ok(ov) = system.get(other) else { continue };
-            if carries(&ov, RETIRED) {
+            // a template of 0.4 not brought over yet is in no use: `upgradeStock` checks it
+            // when it brings it over
+            if carries(&ov, RETIRED) || !crate::series::converted(&ov) {
                 continue;
             }
             if rooms(&ov).iter().any(|r| mine.contains(r)) {

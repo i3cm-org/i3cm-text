@@ -76,9 +76,9 @@ use crate::{
     CONFIG, DOCUMENT, EDITION, GENERATED, Host, JOB, LINK_ASSET_EDITION, LINK_CONCERNS,
     LINK_EDITION_TEMPLATE, LINK_GENERATED_EDITION, LINK_RENDERING_EDITION,
     LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE, LINK_RUN_EDITION, LINK_TEMPLATE_CURRENT,
-    RENDERING, RETIRED, ROLE_ADMIN, RUN, RUN_PENDING, RUN_REPORT, SETTINGS, TASK, TEMPLATE,
-    TEXT_DATA, TEXT_DESCRIPTION, TEXT_JOB_DATA, TEXT_JOB_ERROR, TEXT_REJECTED, TEXT_SAMPLE,
-    UPGRADE_FAILURE, WORKER, bad_param, error,
+    RENDERING, RENDERING_FAILURE, RETIRED, ROLE_ADMIN, RUN, RUN_PENDING, RUN_REPORT, SETTINGS,
+    TASK, TEMPLATE, TEXT_DATA, TEXT_DESCRIPTION, TEXT_JOB_DATA, TEXT_JOB_ERROR, TEXT_REJECTED,
+    TEXT_SAMPLE, UPGRADE_FAILURE, WORKER, bad_param, error,
 };
 
 /// The path of the room for active templates of 0.4.
@@ -124,6 +124,7 @@ const CURSOR_VERSION: u64 = 3;
 /// Objects of one request room read to see whether it is empty.
 const ROOM_PAGE: u32 = 500;
 const ASSIGNMENT: &str = "base:Assignment";
+const ROOM: &str = "base:Room";
 
 /// The steps, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1185,13 +1186,33 @@ fn section(
     }
 }
 
-/// The room `tpl/active` of 0.4, if it is still there.
+/// The room `tpl/active` of 0.4, if it is still there. The module no longer declares it, so the
+/// kernel's `rooms()` need not name it any more: then it is the room below `tpl` named `active`
+/// (or by its path).
 fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
-    Ok(system
-        .rooms()?
-        .get(ACTIVE_ROOM)
-        .and_then(Value::as_str)
-        .map(String::from))
+    let rooms_ = system.rooms()?;
+    if let Some(id) = rooms_.get(ACTIVE_ROOM).and_then(Value::as_str) {
+        return Ok(Some(id.to_string()));
+    }
+    let Some(tpl) = rooms_.get("tpl").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut found = vec![];
+    for name in ["active", ACTIVE_ROOM] {
+        for item in items(&system.query(ROOM, &json!({ "equals": { "name": name } }))?) {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            match system.get(id) {
+                Ok(v) if rooms(&v).iter().any(|r| r == tpl) => found.push(id.to_string()),
+                Ok(_) => {}
+                Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().next())
 }
 
 /// The step `templates` for one template: edition 1 in one order, read and hashed first.
@@ -1209,6 +1230,9 @@ fn handle_template(
     if converted(&view) {
         return Ok(());
     }
+    // what the hooks would refuse at the end of the whole call fails this template alone
+    crate::series::assets(system, &view)?;
+    purpose_free(system, id, &view)?;
     // the hash of exactly the state read; the order is guarded by its version
     let hash = legacy::template_hash(system, &view)?;
     let status = legacy::template_status(&view).unwrap_or("draft");
@@ -1251,10 +1275,11 @@ fn handle_template(
     }
     // the assets move over to the edition
     for aid in refs(&view, "assets") {
-        ops.push(json!({ "op": "unlink", "id": aid, "end": "template", "reference": LINK_ASSET_TEMPLATE }));
+        // linked to the edition first: the asset is never without a whole in the order
         ops.push(
             json!({ "op": "link", "reference": LINK_ASSET_EDITION, "from": aid, "to": local }),
         );
+        ops.push(json!({ "op": "unlink", "id": aid, "end": "template", "reference": LINK_ASSET_TEMPLATE }));
     }
     if published {
         ops.push(json!({ "op": "freeze", "id": local }));
@@ -1273,6 +1298,42 @@ fn handle_template(
     }
     system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
     run.report.templates_converted += 1;
+    Ok(())
+}
+
+/// `tpl.purpose_taken` when a series in use (brought over, not retired) shares a room and the
+/// purpose with the template of 0.4 `id`; a retired template takes no purpose.
+fn purpose_free(system: &dyn Host, id: &str, view: &Value) -> Result<(), String> {
+    let Some(p) = attr(view, TEMPLATE, "purpose")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(());
+    };
+    if legacy::template_status(view) == Some("retired") {
+        return Ok(());
+    }
+    let mine = rooms(view);
+    for item in items(&system.query(TEMPLATE, &json!({ "equals": { "purpose": p } }))?) {
+        let Some(other) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if other == id {
+            continue;
+        }
+        let Ok(ov) = system.get(other) else { continue };
+        if !converted(&ov) || carries(&ov, RETIRED) {
+            continue;
+        }
+        if rooms(&ov).iter().any(|r| mine.contains(r)) {
+            return Err(error(
+                "tpl.purpose_taken",
+                "another template in use in this room has the same purpose",
+                json!({ "template": id, "other": other, "purpose": p,
+                    "hint": "give the template another purpose, then run upgradeStock with retryFailed" }),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1867,7 +1928,8 @@ fn stock(system: &dyn Host, jobs_marked: u64, series_marked: u64) -> Result<Valu
         let Some(room) = rooms(&view).into_iter().next() else {
             continue;
         };
-        let failed = failed_for_good(&view);
+        // failed: the kernel's failure is attached, or the document failed for good in 0.4
+        let failed = carries(&view, RENDERING_FAILURE) || failed_for_good(&view);
         let full = counts.len() == REPORT_ROOMS;
         match counts.iter_mut().find(|(r, _, _)| *r == room) {
             Some(c) if failed => c.2 += 1,
