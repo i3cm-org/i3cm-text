@@ -1,11 +1,12 @@
 import { I3cmElement, el } from "@i3cm/ui";
-import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question, redraw } from "./common.ts";
+import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question, redraw, resolveFailures } from "./common.ts";
 
 /**
  * `<tpl-resolve>`: ends one failed or waiting document. "Retry" only for `failed`, "Discard"
  * for `open` and `failed`, after a question. The document is the node's object, or the attribute
- * `document` (with `state`) in a row of the steward's list. A refusal in the answer is shown as a
- * refusal, not as a success.
+ * `document` (with `state`) in a row of the steward's list. A document whose failure the kernel
+ * holds (attribute `kernel`) is resolved through the kernel's failure list. A refusal in the
+ * answer is shown as a refusal, not as a success.
  */
 export class ResolveElement extends I3cmElement {
   busy = false;
@@ -35,7 +36,9 @@ export class ResolveElement extends I3cmElement {
     this.result = null;
     this.draw();
     try {
-      const out = addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
+      const out = this.getAttribute("kernel") !== null
+        ? await resolveFailures(this.api, op, [id])
+        : addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
       this.result = outcomeView(this.t, out);
       if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: [id] });
     } catch (e) {

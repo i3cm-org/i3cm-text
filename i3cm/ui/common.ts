@@ -141,7 +141,7 @@ export const REFUSED_TEXTS = [
   "tpl.no_data", "tpl.document_frozen", "tpl.content_present", "tpl.rendering_open", "tpl.not_found",
   "tpl.foreign_type", "tpl.template_inactive", "tpl.no_content", "tpl.bad_template", "tpl.bad_data_rule",
   "tpl.operation_not_allowed", "tpl.bad_asset", "tpl.too_many_assets", "tpl.template_changed",
-  "tpl.wrong_type", "tpl.no_target_rights",
+  "tpl.wrong_type", "tpl.no_target_rights", "tpl.kernel_resolves", "tpl.not_retryable", "tpl.no_current",
 ];
 
 /** The text of an error id in `refused`. */
@@ -186,6 +186,24 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
   }
   if (!lines.length) lines.push(el("p", {}, t("tpl-ui-nothing-done")));
   return el("div", { class: "tpl-outcome", role: "status" }, lines);
+}
+
+/**
+ * Retry or discard documents whose failure the kernel holds (`tpl:RenderingFailure`), one call
+ * per document, through the kernel's failure list. It needs `delete` on the failure type at the
+ * root room; a refusal of the kernel stands in `refused` with its error id.
+ */
+export async function resolveFailures(api: Api, op: "retry" | "discard", ids: string[]): Promise<Outcome> {
+  const out = emptyOutcome();
+  for (const id of ids) {
+    try {
+      await api(`/v1/failures/${encodeURIComponent(id)}/tpl%3ARendering/${op}`, { method: "POST" });
+      (op === "retry" ? out.retried : out.discarded).push(id);
+    } catch (e) {
+      out.refused.push({ document: id, errorId: (e as { error_id?: string | null })?.error_id ?? "" });
+    }
+  }
+  return out;
 }
 
 /** Split a list into pieces of at most `size`. */

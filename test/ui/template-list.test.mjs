@@ -8,7 +8,7 @@ const tpl = (n, name, status, extra = {}) => ({ id: uid(n), _version: 1, parts: 
 
 function routes(objects, { locate } = {}) {
   return (req) => {
-    if (req.method === "GET" && req.path.startsWith(LIST)) return { body: req.path.includes("offset=0") ? objects.map((o) => ({ id: o.id, displayName: "x", types: ["tpl:Template"] })) : [] };
+    if (req.method === "GET" && req.path.startsWith(LIST)) return { body: req.path.includes("offset=0") ? objects.filter((o) => o.parts[0].type === "tpl:Template").map((o) => ({ id: o.id, displayName: "x", types: ["tpl:Template"] })) : [] };
     if (req.method === "POST" && req.path === "/v1/objects/batch") return { body: { objects: objects.filter((o) => req.body.ids.includes(o.id)), missing: [] } };
     if (req.method === "POST" && req.path === "/v1/aspects/tpl%3Atemplates/locate") return { body: locate ? locate(req.body.ids) : {} };
     return undefined;
@@ -100,4 +100,22 @@ test("a name with mark-up is shown as text", async () => {
   const e = await mount("tpl-template-list", { api: fakeApi(routes([tpl(1, evil, "active")])) });
   assert.equal(textOf(byClass(e, "tpl-link")[0]), evil);
   assert.equal(walk(e).filter((x) => x.localName === "img").length, 0);
+});
+
+test("a series: active with an edition in force (engine, output and number from it), retired with its mark, else draft", async () => {
+  const ED = uid(50);
+  const series = (n, name, { current, retired } = {}) => ({
+    id: uid(n), _version: 1,
+    parts: [{ type: "tpl:Template", attributes: { name, kind: "invoice", forType: "sales:Invoice" } }, ...(retired ? [{ type: "tpl:Retired", attributes: {} }] : [])],
+    references: current ? { current: [current] } : {},
+  });
+  const edition = { id: ED, _version: 1, parts: [{ type: "tpl:Edition", attributes: { number: 4, engine: "docx", output: "pdf" } }] };
+  const objects = [series(1, "Invoice", { current: ED }), series(2, "Old", { current: ED, retired: true }), series(3, "New")];
+  const api = fakeApi(routes([...objects, edition]));
+  const e = await mount("tpl-template-list", { api });
+  const group = (s) => byTag(e, "details").find((g) => g.getAttribute("data-status") === s);
+  assert.match(textOf(group("active")), /Invoice/);
+  assert.match(textOf(group("active")), /docx → pdf \(4\)/);
+  assert.match(textOf(group("retired")), /Old/);
+  assert.match(textOf(group("draft")), /New/);
 });

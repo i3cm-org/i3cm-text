@@ -104,12 +104,12 @@ function templates() {
 }
 
 /** The attribute keys of an aspect, from i3cm/aspects/templates.ts. */
-function aspectKeys(aspect) {
+function aspectKeys(aspect, type) {
   const start = aspects.indexOf(`aspect("${aspect}"`);
   assert.notEqual(start, -1, `aspect ${aspect}`);
   let body = aspects.slice(start, aspects.indexOf("\n});", start));
-  // the aspect templates names its node through a constant
-  const named = /"tpl:Template":\s*(\w+)/.exec(body);
+  // the aspect templates names its nodes through constants
+  const named = new RegExp(`"${type}":\\s*(\\w+)`).exec(body);
   if (aspect === "templates" && named) body = aspects.slice(aspects.indexOf(`const ${named[1]}`));
   const attrs = /attributes:\s*\{([^}]*)\}/.exec(body);
   assert.ok(attrs, `attributes of ${aspect}`);
@@ -127,15 +127,15 @@ test("one template per declared page, none undeclared, no <base-action>", () => 
 
 test("every data-attr of a node template is a key of its aspect", () => {
   const nodes = templates().filter((x) => x.aspect);
-  assert.deepEqual(nodes.map((x) => `${x.aspect} ${x.type}`).sort(), ["renderings tpl:Rendering", "runs tpl:Run", "templates tpl:Template"]);
+  assert.deepEqual(nodes.map((x) => `${x.aspect} ${x.type}`).sort(), ["renderings tpl:Rendering", "runs tpl:Run", "templates tpl:Edition", "templates tpl:Template"]);
   for (const n of nodes) {
-    const allowed = aspectKeys(n.aspect);
+    const allowed = aspectKeys(n.aspect, n.type);
     for (const [, k] of n.body.matchAll(/data-attr="([^"]+)"/g)) assert.ok(allowed.has(k), `${k} is a key of the aspect ${n.aspect}`);
     for (const [, k] of n.body.matchAll(/<tpl-state attr="([^"]+)"/g)) assert.ok(allowed.has(k), `${k} is a key of the aspect ${n.aspect}`);
   }
   const renderings = nodes.find((x) => x.aspect === "renderings").body;
-  for (const k of ["requested", "attempts", "error", "template"]) assert.match(renderings, new RegExp(`data-attr="${k}"`));
-  assert.doesNotMatch(renderings, /data-attr="(requestedAt|errorId)"/);
+  for (const k of ["requested", "worker", "rejected", "template", "edition"]) assert.match(renderings, new RegExp(`data-attr="${k}"`));
+  assert.doesNotMatch(renderings, /data-attr="(requestedAt|errorId|rejectedWith)"/);
 });
 
 test("typecat check reports no page.* and no ui.* issue", (t) => {

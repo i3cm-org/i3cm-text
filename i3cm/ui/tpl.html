@@ -43,21 +43,28 @@
 <template data-aspect="templates" data-type="tpl:Template">
   <div class="tpl-template">
     <div><span data-label="kind"></span>: <span data-attr="kind"></span></div>
+    <div><span data-label="forType"></span>: <span data-attr="forType"></span></div>
+    <div><span data-label="purpose"></span>: <span data-attr="purpose"></span></div>
+    <div><span data-label="current"></span>: <span data-attr="current"></span></div>
+  </div>
+</template>
+<template data-aspect="templates" data-type="tpl:Edition">
+  <div class="tpl-edition">
+    <div><span data-label="number"></span>: <span data-attr="number"></span></div>
     <div><span data-label="engine"></span>: <span data-attr="engine"></span></div>
     <div><span data-label="output"></span>: <span data-attr="output"></span></div>
-    <div><span data-label="forType"></span>: <span data-attr="forType"></span></div>
-    <div><span data-label="status"></span>: <tpl-state attr="status"></tpl-state></div>
+    <div><span data-label="locale"></span>: <span data-attr="locale"></span></div>
     <tpl-template-files></tpl-template-files>
   </div>
 </template>
 <template data-aspect="renderings" data-type="tpl:Rendering">
   <div class="tpl-rendering">
-    <div><span data-label="state"></span>: <tpl-state attr="state"></tpl-state></div>
     <div><span data-label="requested"></span>: <span data-attr="requested"></span></div>
-    <div><span data-label="attempts"></span>: <span data-attr="attempts"></span></div>
-    <div><span data-label="error"></span>: <span data-attr="error"></span></div>
+    <div><span data-label="worker"></span>: <span data-attr="worker"></span></div>
+    <div><span data-label="rejected"></span>: <span data-attr="rejected"></span></div>
     <div><span data-label="template"></span>: <span data-attr="template"></span></div>
-    <tpl-resolve></tpl-resolve>
+    <div><span data-label="edition"></span>: <span data-attr="edition"></span></div>
+    <tpl-resolve state="open"></tpl-resolve>
   </div>
 </template>
 <template data-aspect="runs" data-type="tpl:Run">

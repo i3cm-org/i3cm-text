@@ -77,7 +77,8 @@ export async function uploadContent(api: Api, id: string, version: number | null
 }
 
 /**
- * `<tpl-template-files>`, in the node of a template: sets or replaces the template file (upload
+ * `<tpl-template-files>`, in the node of an edition (a draft; a published edition is frozen and
+ * the kernel refuses every write, which is shown as it is): sets or replaces the template file (upload
  * and `content` in one order, which sets the file name and media type too), replaces the sample
  * data and the description, and adds assets into the folder `assets`. Every call runs with the
  * caller's rights; a refusal of the kernel is shown as it is.
@@ -134,7 +135,7 @@ export class TemplateFilesElement extends I3cmElement {
       };
       this.version = typeof o._version === "number" ? o._version : null;
       this.content = o.content ?? null;
-      const engine = o.parts?.find((p) => p.type === "tpl:Template")?.attributes?.engine;
+      const engine = o.parts?.find((p) => p.type === "tpl:Edition" || p.type === "tpl:Template")?.attributes?.engine;
       this.engine = typeof engine === "string" ? engine : String(this.context?.attrs?.engine ?? "");
       this.draw();
     } catch (e) {

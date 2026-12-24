@@ -5,7 +5,7 @@ import { byClass, byTag, click, fakeApi, fire, flush, mount, textOf, uid } from 
 
 const ID = uid(1);
 const NODE = "o:" + ID;
-const ctx = (attrs = { engine: "typst" }) => ({ id: ID, aspect: "tpl:templates", type: "tpl:Template", node: { node: NODE, id: ID }, attrs });
+const ctx = (attrs = { engine: "typst" }) => ({ id: ID, aspect: "tpl:templates", type: "tpl:Edition", node: { node: NODE, id: ID }, attrs });
 const file = (name, content = "x") => ({ name, size: content.length, text: async () => content });
 const enc = encodeURIComponent;
 
@@ -14,7 +14,7 @@ function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst"
   // assets: [{id, name}], read as request reads them (reference end assets, then tpl:Asset.name)
   return fakeApi((req) => {
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/node?node=${enc(NODE)}`) return { body: { node: { node: NODE }, files } };
-    if (req.method === "GET" && req.path === `/v1/objects/${ID}`) return { body: { id: ID, _version: 7, content, parts: [{ type: "tpl:Template", attributes: { engine: "typst" } }] } };
+    if (req.method === "GET" && req.path === `/v1/objects/${ID}`) return { body: { id: ID, _version: 7, content, parts: [{ type: "tpl:Edition", attributes: { engine: "typst" } }] } };
     if (req.method === "POST" && req.path === "/v1/upload-tokens") return { body: { token: "ut-1", url: "/upload/t1" } };
     if (req.method === "POST" && req.path.startsWith("/upload/t1?")) return { body: { ticket: "tk_1", sha256: "a", size: 1 } };
     if (req.method === "POST" && req.path === "/v1/orders") return order ? order(req) : { body: { txn: 9 } };

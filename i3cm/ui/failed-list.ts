@@ -1,6 +1,6 @@
 import { ApiError, I3cmElement, el, loadBatches, pageHref, type Api } from "@i3cm/ui";
 import {
-  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, redraw, type Outcome,
+  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, redraw, resolveFailures, type Outcome,
 } from "./common.ts";
 import { goToNode, templateRow } from "./template-list.ts";
 import { stateView } from "./state.ts";
@@ -12,7 +12,13 @@ export const BATCH = 50;
 export const PER_CALL = 50;
 
 /** A failed document as the list shows it: only attributes of `tpl:Rendering`, never a title. */
-export interface FailedRow { id: string; requestedAt: string; attempts: string; errorId: string; state: string; template: string | null }
+export interface FailedRow {
+  id: string; requestedAt: string; attempts: string; errorId: string; state: string; template: string | null;
+  /** The kernel holds the failure (`tpl:RenderingFailure`): resolved through its failure list. */
+  kernel?: boolean;
+  /** The failure's message, when the kernel holds it. */
+  message?: string;
+}
 /** A template of a group: name and status, or null when the caller cannot read it. */
 export interface TemplateInfo { name: string; status: string }
 /** What an opened row holds. */
@@ -21,12 +27,36 @@ interface Detail { node: string | null; error: string | null; failure: unknown; 
 type Obj = { id?: unknown; parts?: unknown; references?: unknown };
 const text = (v: unknown): string => (v == null ? "" : String(v));
 
-/** The row of a document from a batch read with references. */
+/** The error id at the front of a failure's message (`<errorId>: <description>`); behind
+ *  `tpl.rejected: ` stands the id the module rejected with; `tpl.render_failed` without one. */
+export function errorIdOf(message: string): string {
+  const front = (m: string): [string, string] | null => {
+    const i = m.indexOf(": ");
+    if (i < 0) return null;
+    const id = m.slice(0, i);
+    return /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(id) ? [id, m.slice(i + 2)] : null;
+  };
+  const f = front(message);
+  if (!f) return "tpl.render_failed";
+  if (f[0] === "tpl.rejected") return front(f[1])?.[0] ?? f[0];
+  return f[0];
+}
+
+/** The row of a document from a batch read with references: failed when the kernel attached
+ *  `tpl:RenderingFailure` (error id and attempts from it); a document of 0.4 not brought over yet
+ *  keeps its stored state. */
 export function failedRow(o: Obj): FailedRow {
   const parts = Array.isArray(o.parts) ? (o.parts as Array<{ type?: string; attributes?: Record<string, unknown> }>) : [];
   const a = parts.find((p) => p.type === "tpl:Rendering")?.attributes ?? {};
+  const f = parts.find((p) => p.type === "tpl:RenderingFailure")?.attributes;
   const refs = (o.references ?? {}) as Record<string, unknown>;
   const tpl = Array.isArray(refs.template) && typeof refs.template[0] === "string" ? refs.template[0].toLowerCase() : null;
+  if (f) {
+    return {
+      id: text(o.id).toLowerCase(), requestedAt: text(a.requestedAt), attempts: text(f.attempts), errorId: errorIdOf(text(f.message)),
+      state: "failed", template: tpl, kernel: true, message: text(f.message),
+    };
+  }
   return { id: text(o.id).toLowerCase(), requestedAt: text(a.requestedAt), attempts: text(a.attempts), errorId: text(a.errorId), state: text(a.state), template: tpl };
 }
 
@@ -222,7 +252,7 @@ export class FailedListElement extends I3cmElement {
   private async loadTemplates(rows: FailedRow[]): Promise<void> {
     const want = [...new Set(rows.map((r) => r.template).filter((t): t is string => !!t && !this.templates.has(t)))];
     if (!want.length) return;
-    const got = await loadBatches<{ id?: unknown; parts?: unknown }>(this.api, want);
+    const got = await loadWithReferences(this.api, want);
     for (const id of want) this.templates.set(id, null);
     for (const o of got) {
       const r = templateRow(o);
@@ -247,9 +277,17 @@ export class FailedListElement extends I3cmElement {
     if (d.error != null || d.loading) { this.draw(); return; }
     d.loading = true;
     this.draw();
+    const row = this.rows.get(id) ?? (this.pinned?.id === id ? this.pinned : undefined);
     try {
       d.node ??= await locate(this.api, RENDERINGS, id);
       if (!d.node) throw new Error(this.t("tpl-ui-no-node"));
+      if (row?.kernel) {
+        d.error = row.message ?? "";
+        d.failure = null;
+        d.loading = false;
+        this.draw();
+        return;
+      }
       d.error = await (await this.api(`/v1/aspects/${R}/file?node=${encodeURIComponent(d.node)}&name=error.txt`)).text();
       d.failure = null;
     } catch (e) {
@@ -293,7 +331,17 @@ export class FailedListElement extends I3cmElement {
     this.draw();
     const out: Outcome = emptyOutcome();
     let failed: unknown = null;
-    for (const part of chunks(ids, PER_CALL)) {
+    // the kernel resolves the failures it holds; the module the documents it rejected or of 0.4
+    const kernel = (id: string) => !!(this.rows.get(id) ?? (this.pinned?.id === id ? this.pinned : undefined))?.kernel;
+    const byKernel = ids.filter(kernel);
+    if (byKernel.length) {
+      const got = await resolveFailures(this.api, op, byKernel);
+      out.retried.push(...got.retried);
+      out.discarded.push(...got.discarded);
+      out.refused.push(...got.refused);
+      for (const id of byKernel) this.selected.delete(id);
+    }
+    for (const part of chunks(ids.filter((id) => !kernel(id)), PER_CALL)) {
       try {
         addAnswer(out, await operation(this.api, op, { documents: part }));
         for (const id of part) this.selected.delete(id);
@@ -364,6 +412,7 @@ export class FailedListElement extends I3cmElement {
       resolve = document.createElement("tpl-resolve") as ResolveElement;
       resolve.setAttribute("document", r.id);
       resolve.setAttribute("state", r.state);
+      if (r.kernel) resolve.setAttribute("kernel", "");
       Object.assign(resolve, { api: this.api, t: this.t, lang: this.lang, theme: this.theme, context: null });
       // drawn at once: its update runs only once it is in the page
       resolve.draw();

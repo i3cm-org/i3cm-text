@@ -17,7 +17,7 @@ const template = (id, name, status = "active") => ({ id, parts: [{ type: "tpl:Te
  * A server: `pages` lists the ids page by page (after the id of the last one), `docs` the
  * documents, `templates` the readable templates; `op(op, body, n)` answers the n-th operation.
  */
-function server({ pages, docs, templates = [template(TPL1, "Invoice"), template(TPL2, "Dunning", "draft")], op, locate, files } = {}) {
+function server({ pages, docs, templates = [template(TPL1, "Invoice"), template(TPL2, "Dunning", "draft")], op, locate, files, kernel } = {}) {
   const byId = new Map(docs.map((d) => [d.id, d]));
   let ops = 0;
   return fakeApi((req) => {
@@ -27,9 +27,13 @@ function server({ pages, docs, templates = [template(TPL1, "Invoice"), template(
       return { body: (pages[i] ?? []).map((id) => ({ id, displayName: "Kündigung Müller", types: ["dms:Document", "tpl:Rendering"] })) };
     }
     if (req.method === "POST" && req.path === "/v1/objects/batch") {
-      if (req.body.references) return { body: { objects: req.body.ids.filter((id) => byId.has(id)).map((id) => byId.get(id)), missing: [] } };
+      if (req.body.references) {
+        const tpls = new Map(templates.map((x) => [x.id, x]));
+        return { body: { objects: req.body.ids.filter((id) => byId.has(id) || tpls.has(id)).map((id) => byId.get(id) ?? tpls.get(id)), missing: [] } };
+      }
       return { body: { objects: templates.filter((x) => req.body.ids.includes(x.id)), missing: [] } };
     }
+    if (req.method === "POST" && req.path.startsWith("/v1/failures/") && kernel) return kernel(req);
     if (req.method === "POST" && req.path.startsWith("/v1/modules/tpl/ops/")) return op(req.path.split("/").at(-1), req.body, ++ops);
     if (req.method === "POST" && req.path.endsWith("/locate")) return { body: locate ? locate(req) : Object.fromEntries(req.body.ids.map((id) => [id, [{ node: "" }, { node: "n:" + id }]])) };
     if (req.method === "GET" && req.path.startsWith("/v1/aspects/tpl%3Arenderings/file?")) return files ? files(req) : { body: "compile error at line 3" };
@@ -38,6 +42,7 @@ function server({ pages, docs, templates = [template(TPL1, "Invoice"), template(
 }
 
 const ids = (from, count) => Array.from({ length: count }, (_, i) => uid(from + i));
+const kernelCalls = (api) => api.calls.filter((c) => c.path.startsWith("/v1/failures/"));
 const opCalls = (api) => api.calls.filter((c) => c.path.startsWith("/v1/modules/tpl/ops/"));
 const selectAll = (e) => fire(byClass(e, "tpl-actions")[0].children[0], "change", { checked: true });
 
@@ -50,7 +55,7 @@ test("the named filter, batches of 50 with references, groups by template and er
   assert.equal(list.length, 1);
   assert.equal(list[0].path, "/v1/types/tpl%3ARendering/objects?where=@tpl:failedRenderings&limit=200");
   const batches = api.calls.filter((c) => c.path === "/v1/objects/batch" && c.body.references);
-  assert.deepEqual(batches.map((c) => c.body.ids.length), [50, 50, 20]);
+  assert.deepEqual(batches.map((c) => c.body.ids.length), [50, 50, 20, 2], "then the two templates, with their editions in force");
   const groups = byClass(e, "tpl-group");
   assert.deepEqual(groups.map((g) => g.getAttribute("data-template")), [TPL2, TPL1], "by template name: Dunning, Invoice");
   assert.deepEqual(byClass(groups[1], "tpl-error-group").map((g) => g.getAttribute("data-error")).sort(), ["a.one", "b.two"]);
@@ -301,4 +306,27 @@ test("the empty list says so", async () => {
   const e = await mount("tpl-failed-list", { api: server({ pages: [[]], docs: [] }) });
   assert.match(textOf(e), /No failed documents in your rooms\./);
   assert.equal(byClass(e, "tpl-more").length, 0);
+});
+
+test("a failure the kernel holds: error id and attempts from it, resolved through the kernel's failure list", async () => {
+  const failed = (n, message) => ({
+    id: uid(n), _version: 3,
+    parts: [{ type: "tpl:Rendering", attributes: { requestedAt: "2026-12-01T10:00:00Z", worker: "templates" } },
+      { type: "tpl:RenderingFailure", attributes: { message, attempts: 3, final: true, failedAt: "2026-12-01T10:05:00Z" } }],
+    references: { template: [TPL1] },
+  });
+  const docs = [failed(1, "template.compile_failed: line 3"), failed(2, "tpl.rejected: tpl.no_current: no edition in force"), doc(3)];
+  const both = server({
+    pages: [docs.map((d) => d.id), []], docs, op: (op, body) => ({ body: { retried: body.documents, refused: [] } }),
+    kernel: (req) => (req.path.includes(uid(2)) ? { status: 404, body: { error_id: "rights.denied", description: "no right on the failure" } } : { body: {} }),
+  });
+  const e = await mount("tpl-failed-list", { api: both });
+  assert.deepEqual(byClass(e, "tpl-error-group").map((g) => g.getAttribute("data-error")).sort(), ["template.compile_failed", "tpl.no_current"]);
+  selectAll(e);
+  click(byClass(e, "tpl-retry-selected")[0]);
+  await flush();
+  assert.deepEqual(kernelCalls(both).map((c) => [c.method, c.path]), [
+    ["POST", `/v1/failures/${uid(1)}/tpl%3ARendering/retry`], ["POST", `/v1/failures/${uid(2)}/tpl%3ARendering/retry`]]);
+  assert.deepEqual(opCalls(both).map((c) => c.body.documents), [[uid(3)]], "the rest through the module");
+  assert.match(textOf(e), /rights\.denied/);
 });
