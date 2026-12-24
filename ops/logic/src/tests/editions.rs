@@ -157,7 +157,7 @@ pub(super) fn lifecycle(cat: &Catalog) {
     assert!(o3.parts[EDITION].get("number").is_none());
     ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
     assert!(w.obj(&d3).is_none());
-    // retire and revive; a retired series publishes no draft
+    // retire and revive; a retired series publishes its draft and stays retired
     let d4 = id(&draft(w, &t), "edition");
     upload(w, &d4);
     ok(w.call(AUTHOR, "retire", json!({ "template": t })));
@@ -165,12 +165,11 @@ pub(super) fn lifecycle(cat: &Catalog) {
     assert!(o.carries(RETIRED));
     assert!(o.parts[RETIRED].get("retiredSince").is_some());
     assert_eq!(current(w, &t), vec![d2.clone()], "current stays");
-    let e = err(w.call(AUTHOR, "publish", json!({ "template": t })));
-    assert_eq!(eid(&e), "tpl.series_retired");
+    ok(w.call(AUTHOR, "publish", json!({ "template": t })));
+    assert_eq!(current(w, &t), vec![d4.clone()]);
+    assert!(w.obj(&t).unwrap().carries(RETIRED), "still retired");
     ok(w.call(AUTHOR, "revive", json!({ "template": t })));
     assert!(!w.obj(&t).unwrap().carries(RETIRED));
-    ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
-    assert!(w.obj(&d4).is_none());
     // a person who may not write the series
     let e = err(w.call("N", "draft", json!({ "template": t })));
     assert!(["tpl.not_found", "rights.denied"].contains(&eid(&e)), "{e}");

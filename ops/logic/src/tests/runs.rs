@@ -553,6 +553,87 @@ fn an_object_the_drone_cannot_read_stops_the_run_with_a_final_error() {
 }
 
 #[test]
+fn the_check_goes_over_every_object_before_the_run_fails() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "p", 450);
+    let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+    // one object of the first portion and one of the second go before the check
+    for i in [10, 300] {
+        w.order_as(SYSTEM, json!([{ "op": "delete", "id": list[i] }]))
+            .unwrap();
+    }
+    let r = ok(step(w, &run));
+    assert_eq!(r["progress"]["done"], 200);
+    assert_eq!(part(w, &run, RUN_MISSING)["count"], 1);
+    // the second portion is checked as well, not answered with the error of the first
+    let r = ok(step(w, &run));
+    assert_eq!(r["progress"]["done"], 400);
+    assert_eq!(part(w, &run, RUN_MISSING)["count"], 2);
+    let r = ok(step(w, &run));
+    assert_eq!(r["progress"]["done"], 450);
+    let e = err(step(w, &run));
+    assert_eq!(eid(&e), "tpl.not_readable");
+    assert_eq!(e["params"]["final"], true);
+    let missing: Value = serde_json::from_str(&w.obj(&run).unwrap().texts["tpl:missing"]).unwrap();
+    assert_eq!(missing.as_array().unwrap().len(), 2);
+    assert!(run_documents(w, &run).is_empty());
+}
+
+#[test]
+fn documents_discarded_from_a_run_are_counted_and_not_made_again() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "g", 60);
+    let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+    ok(step(w, &run));
+    ok(step(w, &run));
+    let made = run_documents(w, &run);
+    assert_eq!(made.len(), 50);
+    // the requester discards one document of the run
+    let r = ok(w.call("N", "discard", json!({ "document": made[0] })));
+    assert_eq!(r["discarded"], json!([made[0]]), "{r}");
+    // the drone loses an object of the next portion; fixed, the requester retries
+    w.fail_get(&list[55], Some("object.not_found"));
+    ok(step(w, &run));
+    assert!(err(step(w, &run))["params"]["final"] == true);
+    w.fail_get(&list[55], None);
+    let r = ok(w.call("N", "retryRun", json!({ "run": run })));
+    assert_eq!(r["done"], 50, "created survives the discarded document");
+    let answers = drive(w, &run);
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(
+        run_documents(w, &run).len(),
+        59,
+        "the discarded one is not made again"
+    );
+    assert_eq!(part(w, &run, RUN_REPORT)["created"], 60);
+    let st = ok(w.call("N", "runState", json!({ "run": run })));
+    assert_eq!(st["gone"], 1, "{st}");
+}
+
+#[test]
+fn a_run_takes_an_unlink_alone_and_nothing_else() {
+    let s = world();
+    let w = &s.w;
+    w.guardian("G");
+    let run = started(&s, 2);
+    let e = err(w.order_as(
+        "G",
+        json!([
+            { "op": "unlink", "id": run, "end": "edition" },
+            { "op": "update", "id": run, "types": { RUN: { "total": 7 } } }
+        ]),
+    ));
+    assert_eq!(eid(&e), "tpl.run_by_module_only");
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "unlink", "id": run, "end": "edition" }]),
+    ));
+    assert!(w.obj(&run).unwrap().ends("edition").is_empty());
+}
+
+#[test]
 fn a_data_problem_gives_the_task_to_the_requester_and_the_steward() {
     let s = world();
     let w = &s.w;
@@ -567,6 +648,8 @@ fn a_data_problem_gives_the_task_to_the_requester_and_the_steward() {
         ]),
     )
     .unwrap();
+    // the check goes over the objects first; then the run fails
+    assert_eq!(ok(step(w, &run))["more"], true);
     let e = err(step(w, &run));
     assert_eq!(eid(&e), "tpl.missing_data");
     assert_eq!(e["params"]["final"], true);

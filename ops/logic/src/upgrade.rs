@@ -228,7 +228,7 @@ impl Cursor {
         }
     }
 
-    /// `next` of the answer: `{"v": 2, "step", "after", "skip"?: [{"step", "id", "cause"?,
+    /// `next` of the answer: `{"v": 3, "step", "after", "skip"?: [{"step", "id", "cause"?,
     /// "unmarked"?}], "failed"?, "failedIds"?, "jobsMarked"?, "causes"?, "seen"?}`.
     pub fn to_state(&self) -> Value {
         let mut v = json!({ "v": CURSOR_VERSION, "step": self.step.name(), "after": self.after });
@@ -1233,6 +1233,15 @@ fn handle_template(
     // what the hooks would refuse at the end of the whole call fails this template alone
     crate::series::assets(system, &view)?;
     purpose_free(system, id, &view)?;
+    // 0.4 checked the technique only when a document was asked for: an edition that could not
+    // be made with it is marked here, as checkEdition would refuse it
+    let probe =
+        json!({ "parts": [{ "type": EDITION, "attributes": legacy::template_technique(&view) }] });
+    if let Some((reason, description, hint)) =
+        crate::series::technique_findings(&probe).into_iter().next()
+    {
+        return Err(crate::hooks::broken_template(id, reason, description, hint));
+    }
     // the hash of exactly the state read; the order is guarded by its version
     let hash = legacy::template_hash(system, &view)?;
     let status = legacy::template_status(&view).unwrap_or("draft");
@@ -1339,10 +1348,13 @@ fn purpose_free(system: &dyn Host, id: &str, view: &Value) -> Result<(), String>
 
 /// The edition of a series whose `legacyHash` is `hash`, with its view.
 fn edition_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
-    refs(series, "editions").into_iter().find_map(|e| {
-        let v = system.get(&e).ok()?;
-        (attr(&v, EDITION, "legacyHash") == Some(hash)).then_some((e, v))
-    })
+    crate::series::editions(system, series)
+        .ok()?
+        .into_iter()
+        .find_map(|e| {
+            let v = system.get(&e).ok()?;
+            (attr(&v, EDITION, "legacyHash") == Some(hash)).then_some((e, v))
+        })
 }
 
 /// The step `documents` for one document waiting for its rendering.
@@ -1489,12 +1501,15 @@ fn handle_open_run(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), Str
         .into_iter()
         .next()
         .and_then(|t| system.get(&t).ok())
-        && let Some(first) = refs(&series, "editions").into_iter().find(|e| {
-            system
-                .get(e)
-                .ok()
-                .is_some_and(|v| crate::series::attr_number(&v) == Some(1))
-        })
+        && let Some(first) = crate::series::editions(system, &series)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| {
+                system
+                    .get(e)
+                    .ok()
+                    .is_some_and(|v| crate::series::attr_number(&v) == Some(1))
+            })
     {
         ops.push(json!({ "op": "link", "reference": LINK_RUN_EDITION, "from": id, "to": first }));
     }

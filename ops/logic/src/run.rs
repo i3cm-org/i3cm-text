@@ -141,7 +141,7 @@ fn is_new(view: &Value) -> bool {
     attr(view, RUN, "targetRoom").is_some() && !refs(view, "edition").is_empty()
 }
 
-fn ids_of(page: &Value) -> Vec<String> {
+pub(crate) fn ids_of(page: &Value) -> Vec<String> {
     let items = match page {
         Value::Array(a) => a.clone(),
         other => other
@@ -526,20 +526,18 @@ fn continue_run(
     let guard = json!({ run: version(&view) });
     let (ids, next) = match select(caller, &template, &selection, &until, selected.len()) {
         Ok(x) => x,
-        Err(e) => {
-            // the run cannot be completed: it goes
-            system.order(
-                &json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }),
-            )?;
-            return Err(e);
+        // the selection cannot be completed: the run goes, and the answer says why (an
+        // operation that answers with an error writes nothing, so it is a success)
+        Err(e) if SELECTION_ENDS.contains(&crate::error_id(&e).as_deref().unwrap_or("")) => {
+            return deleted_run(system, run, &guard, &e);
         }
+        // anything else (the kernel busy, a lock): the run stays, `after` holds
+        Err(e) => return Err(e),
     };
     selected.extend(ids);
     let mut seen = BTreeSet::new();
     if selected.iter().any(|i| !seen.insert(i.clone())) {
-        system
-            .order(&json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }))?;
-        return Err(bad_run(run));
+        return deleted_run(system, run, &guard, &bad_run(run));
     }
     let now = attr(&view, RUN, "requestedAt").unwrap_or("").to_string();
     let ops = match &next {
@@ -554,6 +552,22 @@ fn continue_run(
         Some(n) => json!({ "run": run, "total": selected.len(), "more": true, "next": n }),
         None => json!({ "run": run, "total": selected.len(), "more": false }),
     })
+}
+
+/// The errors of a selection after which a run cannot be completed.
+const SELECTION_ENDS: [&str; 3] = ["tpl.not_readable", "tpl.wrong_type", "tpl.run_too_large"];
+
+/// Deletes a run whose selection cannot be completed and answers with the reason:
+/// `{run, deleted: true, error: {errorId, description, params}}`.
+fn deleted_run(system: &dyn Host, run: &str, guard: &Value, e: &str) -> Result<Value, String> {
+    system.order(&json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }))?;
+    let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
+    Ok(
+        json!({ "run": run, "deleted": true, "more": false, "error": {
+        "errorId": err.get("error_id").or_else(|| err.get("errorId")).cloned().unwrap_or(Value::Null),
+        "description": err.get("description").cloned().unwrap_or(Value::Null),
+        "params": err.get("params").cloned().unwrap_or(Value::Null) } }),
+    )
 }
 
 /// The values of the report that ends a run.
@@ -686,15 +700,26 @@ pub fn step_run(
         system.order(&json!({ "ops": ops, "expectVersions": guard }))?;
         return Ok(done_answer);
     }
-    if let Some(e) = missing_error(system, &view, id) {
-        return Err(e);
-    }
     let template = run_template(system, &view)?;
     let selected = stored_selected(system, &view, id)?;
     let room = attr(&view, RUN, "targetRoom").unwrap_or("").to_string();
     let run_created = attr_i64(&view, RUN, "created").unwrap_or(0) as usize;
     let phase = attr(&view, RUN_PENDING, "phase").unwrap_or("check");
     let done = attr_i64(&view, RUN_PENDING, "done").unwrap_or(0) as usize;
+    // what is missing fails the run once every object is checked (or the list of what is missing
+    // is full, or the target room is the problem), not after the first portion with a finding
+    if let Some(e) = missing_error(system, &view, id) {
+        let count = attr_i64(&view, RUN_MISSING, "count").unwrap_or(0) as usize;
+        let room_problem = run_missing(system, &view, id).iter().any(|m| {
+            matches!(
+                m.get("reason").and_then(Value::as_str),
+                Some("no_target_rights" | "mark_denied")
+            )
+        });
+        if phase != "check" || done >= selected.len() || count >= MAX_MISSING || room_problem {
+            return Err(e);
+        }
+    }
     let mark_param: Option<Value> = if has_text(&view, TEXT_MARK) {
         serde_json::from_str(&system.text(id, TEXT_MARK)?).ok()
     } else {

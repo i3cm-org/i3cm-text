@@ -89,7 +89,7 @@ fn series_view(
 
 /// The draft of a series: its edition that is not frozen.
 pub(crate) fn find_draft(system: &dyn Host, series: &Value) -> Result<Option<String>, String> {
-    for e in refs(series, "editions") {
+    for e in crate::series::editions(system, series)? {
         let view = system.get(&e)?;
         if part(&view, EDITION).is_some() && !frozen(&view) {
             return Ok(Some(e));
@@ -312,9 +312,7 @@ pub fn publish(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     {
         return Ok(json!({ "edition": d, "number": n, "already": true }));
     }
-    if carries(&view, RETIRED) {
-        return Err(series::series_retired(id));
-    }
+    // a retired series may publish an edition: it stays retired until it is revived
     let Some(draft_id) = find_draft(system, &view)? else {
         return Err(no_draft(id));
     };
@@ -331,7 +329,7 @@ pub fn publish(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         ));
     }
     let mut number = 0;
-    for e in refs(&view, "editions") {
+    for e in crate::series::editions(system, &view)? {
         if let Ok(ev) = system.get(&e) {
             number = number.max(attr_number(&ev).unwrap_or(0));
         }

@@ -1645,3 +1645,27 @@ fn a_template_with_two_assets_of_one_name_is_marked() {
     );
     assert!(editions(w, &t).is_empty());
 }
+
+#[test]
+fn a_template_with_a_technique_no_edition_may_have_is_marked_and_the_others_go_on() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (bad, _) = old_template(w, "Typst to Word", "draft", None);
+    w.set_attr(&bad, TEMPLATE, "output", json!("docx"));
+    let (good, _) = old_template(w, "Letter", "active", None);
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(
+            bad.clone(),
+            "templates".into(),
+            Some("tpl.broken_template".into())
+        )]
+    );
+    assert!(editions(w, &bad).is_empty());
+    assert_eq!(editions(w, &good).len(), 1);
+    // a second run writes nothing new
+    upgrade_through(w, json!({}));
+    assert_eq!(editions(w, &good).len(), 1);
+    assert!(editions(w, &bad).is_empty());
+}

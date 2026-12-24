@@ -162,7 +162,7 @@ fn edition_of(system: &dyn Host, doc: &Value) -> Result<(String, Value), String>
         err["params"]["final"] = json!(false);
         return Err(err.to_string());
     }
-    for e in refs(&series, "editions") {
+    for e in crate::series::editions(system, &series)? {
         let Ok(edition) = system.get(&e) else {
             continue;
         };

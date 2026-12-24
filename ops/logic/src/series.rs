@@ -270,3 +270,22 @@ pub(crate) fn is_proof(edition: &Value) -> bool {
 pub(crate) fn series_of(edition: &Value) -> Option<String> {
     refs(edition, "template").into_iter().next()
 }
+
+/// Every edition of a series, also past the 100 ids the object view shows per end.
+pub(crate) fn editions(system: &dyn Host, series: &Value) -> Result<Vec<String>, String> {
+    if !crate::view::truncated(series, "editions") {
+        return Ok(refs(series, "editions"));
+    }
+    let id = series.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut out = vec![];
+    let mut at = 0u32;
+    loop {
+        let got = crate::run::ids_of(&system.ends(id, "editions", at, 100)?);
+        let n = got.len() as u32;
+        out.extend(got);
+        if n < 100 {
+            return Ok(out);
+        }
+        at += n;
+    }
+}
