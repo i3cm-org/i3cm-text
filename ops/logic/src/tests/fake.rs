@@ -91,11 +91,26 @@ impl Host for Fake {
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());
-        Ok(if self.created.is_null() {
+        let mut out = if self.created.is_null() {
             json!({})
         } else {
             self.created.clone()
-        })
+        };
+        // the document of `request` has a local name of its own: answered as `doc`
+        for o in ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(r) = o["ref"].as_str().filter(|r| r.starts_with("tpl-request-"))
+                && let Some(d) = self.created.get("doc")
+            {
+                out[r] = d.clone();
+            }
+        }
+        Ok(out)
     }
     fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
         self.calls.borrow_mut().push((op.into(), params.clone()));

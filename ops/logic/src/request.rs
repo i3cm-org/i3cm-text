@@ -685,6 +685,19 @@ fn chosen_room(
     }
 }
 
+/// A local name for the document `request` creates, its own in the operation: the kernel keeps
+/// local names for all orders of an operation, and a module may call `tpl:request` several times
+/// in one of its own.
+fn local_ref(system: &dyn Host) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "tpl-request-{}-{}",
+        system.clock_ms(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 pub fn request(
     caller: &dyn Host,
     system: &dyn Host,
@@ -714,8 +727,9 @@ pub fn request(
         None => data::read(caller, &template.rule, &ids),
     };
     let prepared = prepare_data(&template, read, opt_str(params, "title")?)?;
+    let local = local_ref(system);
     let mut ops = document_ops(
-        "doc",
+        &local,
         &target,
         &template,
         &ids,
@@ -728,12 +742,12 @@ pub fn request(
     if let Some(m) = &mark {
         ops[0]["types"][m.type_.as_str()] = m.values.clone();
         for (reference, to) in &m.links {
-            ops.push(json!({ "op": "link", "reference": reference, "from": "doc", "to": to }));
+            ops.push(json!({ "op": "link", "reference": reference, "from": local, "to": to }));
         }
     }
     // the caller creates the document with its own rights
     let result = caller.order(&Value::Array(ops))?;
-    let document = created(&result, "doc")?;
+    let document = created(&result, &local)?;
     // a limit of the processing: the task of the role `tpl:steward`, which only the carrier may
     // attach, in the same operation (both orders hold together or not at all)
     if let Some(e) = prepared.error_id() {
