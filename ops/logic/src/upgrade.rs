@@ -20,12 +20,25 @@
 //!    room. `startRun` makes it again when its account starts a run. A room whose deletion fails
 //!    for a reason of its own is passed over by the next call (`skip`) and kept, without a mark.
 //! 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-//! 7. `report`: counts the failure marks; only reads, in a call of its own. Its last call also
+//! 7. `templates`: every template of 0.4 becomes a series with edition 1, in one order of its
+//!    own: the edition with the template's technique, texts and file (by a content ticket),
+//!    `legacyHash` (the template hash of 0.4, from the state read), the assets moved over to it;
+//!    an active template's edition is numbered, frozen and in force, a retired one is retired as
+//!    well, a draft stays a draft. The template leaves the room `tpl/active`.
+//! 8. `documents`: documents waiting for their rendering with fields of 0.4 name their edition
+//!    (template hash equal to `legacyHash` of a published edition) or get `rejectedWith`
+//!    (`tpl.template_changed`, `tpl.no_current` for a template that was a draft, the error of a
+//!    rendering failed in 0.4); made documents that are not frozen name their edition.
+//! 9. `openRuns`: every run of 0.4 without a report gets `tpl:RunReport` (`created`, or `closed`
+//!    for a run that was not through) and names edition 1 of its series.
+//! 10. `activeRoom`: the room `tpl/active`, empty and without assignments, is deleted.
+//! 11. `report`: counts the failure marks; only reads, in a call of its own. Its last call also
 //!    counts the jobs left (`jobs.left`, `jobs.frozen`, `jobs.marked`, up to 1000 each, with
-//!    `jobType`: `"free"` when all three are 0, else `"held"`) and names the rooms where documents
-//!    wait for their rendering (`renderingRooms`), where the tenant assigns `tpl:issuer`.
+//!    `jobType`: `"free"` when all three are 0, else `"held"`), names the rooms where documents
+//!    wait for their rendering (`renderingRooms`), and tells how far the series are brought over
+//!    (`templates`, `documents`, `runs`, `activeRoom`, `stock`).
 //!
-//! `next` carries the version of its form (`"v": 2`); a `next` of an earlier version is refused.
+//! `next` carries the version of its form (`"v": 3`); a `next` of an earlier version is refused.
 //!
 //! A run from the beginning over a stock brought over writes nothing.
 //!
@@ -48,15 +61,36 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::parts::{Failure, error_text_op, failed_for_good, state_values, task_values};
+use crate::legacy::{
+    self, END_RUN_DOCUMENTS, Failure, LINK_ASSET_TEMPLATE, LINK_RUN_DOCUMENTS, error_text_op,
+    failed_for_good, job_rendering_values,
+};
+use crate::parts::task_values;
 use crate::request::{data_operations, fallback_title};
 use crate::rooms::{ModuleRooms, module_rooms, request_room};
-use crate::view::{attr, attr_i64, carries, frozen, has_text, part, refs, rooms, version};
-use crate::{
-    CONFIG, DOCUMENT, Host, JOB, LINK_CONCERNS, LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE,
-    LINK_RUN_DOCUMENTS, RENDERING, ROLE_ADMIN, RUN, SETTINGS, TASK, TEMPLATE, TEXT_DATA,
-    TEXT_JOB_DATA, TEXT_JOB_ERROR, UPGRADE_FAILURE, WORKER, bad_param, error,
+use crate::series::converted;
+use crate::view::{
+    attr, attr_i64, carries, frozen, has_content, has_text, part, refs, rooms, version,
 };
+use crate::{
+    CONFIG, DOCUMENT, EDITION, GENERATED, Host, JOB, LINK_ASSET_EDITION, LINK_CONCERNS,
+    LINK_EDITION_TEMPLATE, LINK_GENERATED_EDITION, LINK_RENDERING_EDITION,
+    LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE, LINK_RUN_EDITION, LINK_TEMPLATE_CURRENT,
+    RENDERING, RETIRED, ROLE_ADMIN, RUN, RUN_PENDING, RUN_REPORT, SETTINGS, TASK, TEMPLATE,
+    TEXT_DATA, TEXT_DESCRIPTION, TEXT_JOB_DATA, TEXT_JOB_ERROR, TEXT_REJECTED, TEXT_SAMPLE,
+    UPGRADE_FAILURE, WORKER, bad_param, error,
+};
+
+/// The path of the room for active templates of 0.4.
+pub const ACTIVE_ROOM: &str = "tpl/active";
+/// The text of a waiting document whose template changed after it was requested.
+pub const TEXT_CHANGED: &str = "the template was changed after the document was requested; retry it with the edition in force, or discard it";
+/// The text of a waiting document whose template was a draft when the stock was brought over.
+pub const TEXT_WAS_DRAFT: &str = "the template was a draft when the module was updated: publish it, then retry the document with the edition in force, or ask for it again";
+/// Characters of an error text of 0.4 kept in `rejectedDetail`.
+pub const OLD_ERROR_CHARS: usize = 800;
+/// Runs named in `runs.ids`, templates in `templates.duplicatePurpose`.
+pub const REPORT_IDS: usize = 50;
 
 /// Jobs and runs handled in one call (moved, orphans, passed over) at most; `limit` lowers it.
 pub const OBJECTS_PER_CALL: usize = 100;
@@ -86,7 +120,7 @@ pub const REPORT_READ: usize = 1000;
 /// Rooms `renderingRooms` names at most.
 pub const REPORT_ROOMS: usize = 50;
 /// The form of `next`; a `next` without it, or of another form, is refused.
-const CURSOR_VERSION: u64 = 2;
+const CURSOR_VERSION: u64 = 3;
 /// Objects of one request room read to see whether it is empty.
 const ROOM_PAGE: u32 = 500;
 const ASSIGNMENT: &str = "base:Assignment";
@@ -100,17 +134,25 @@ pub enum Step {
     Jobs,
     RequestRooms,
     Marks,
+    Templates,
+    Documents,
+    OpenRuns,
+    ActiveRoom,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 7] = [
+    pub const ALL: [Step; 11] = [
         Step::ClearFailures,
         Step::Config,
         Step::Runs,
         Step::Jobs,
         Step::RequestRooms,
         Step::Marks,
+        Step::Templates,
+        Step::Documents,
+        Step::OpenRuns,
+        Step::ActiveRoom,
         Step::Report,
     ];
 
@@ -122,6 +164,10 @@ impl Step {
             Step::Jobs => "jobs",
             Step::RequestRooms => "requestRooms",
             Step::Marks => "marks",
+            Step::Templates => "templates",
+            Step::Documents => "documents",
+            Step::OpenRuns => "openRuns",
+            Step::ActiveRoom => "activeRoom",
             Step::Report => "report",
         }
     }
@@ -149,6 +195,8 @@ pub struct Tally {
     pub ids: Vec<String>,
     /// Marks of the step `jobs`.
     pub jobs: u64,
+    /// Marks of the steps `templates` and `documents`.
+    pub series: u64,
 }
 
 /// Where a call goes on: the step, the position in it (the cursor of `room-children` in the
@@ -203,6 +251,7 @@ impl Cursor {
             v["failed"] = json!(t.failed);
             v["failedIds"] = json!(t.ids);
             v["jobsMarked"] = json!(t.jobs);
+            v["seriesMarked"] = json!(t.series);
         }
         if !self.causes.is_empty() {
             v["causes"] = json!(self.causes);
@@ -225,6 +274,7 @@ impl Cursor {
                     | "failed"
                     | "failedIds"
                     | "jobsMarked"
+                    | "seriesMarked"
                     | "causes"
                     | "seen"
             )
@@ -265,9 +315,10 @@ impl Cursor {
             state.get("failed"),
             state.get("failedIds"),
             state.get("jobsMarked"),
+            state.get("seriesMarked"),
         ) {
-            (None, None, None) => None,
-            (Some(n), Some(Value::Array(ids)), Some(j))
+            (None, None, None, None) => None,
+            (Some(n), Some(Value::Array(ids)), Some(j), Some(sm))
                 if step == Step::Report && ids.len() <= MAX_FAILED_IDS =>
             {
                 Some(Tally {
@@ -277,6 +328,7 @@ impl Cursor {
                         .map(|i| i.as_str().map(String::from))
                         .collect::<Option<Vec<_>>>()?,
                     jobs: j.as_u64()?,
+                    series: sm.as_u64()?,
                 })
             }
             _ => return None,
@@ -361,6 +413,19 @@ pub struct Report {
     pub failures_cleared: u64,
     pub failures_unmarked: u64,
     pub unmarked_ids: Vec<String>,
+    /// Templates of 0.4 that became series with edition 1.
+    pub templates_converted: u64,
+    /// Documents brought over by the step `documents`.
+    pub documents_linked: u64,
+    pub documents_rejected: u64,
+    pub documents_kept: u64,
+    pub documents_frozen: u64,
+    /// Runs of 0.4 that got their report; those that were not through.
+    pub runs_reported: u64,
+    pub runs_closed: u64,
+    pub runs_closed_ids: Vec<String>,
+    /// The room `tpl/active`: deleted, or kept with assignments.
+    pub active_room: Option<Value>,
 }
 
 impl Report {
@@ -380,6 +445,11 @@ impl Report {
                 "rehomed": self.jobs_rehomed },
             "requestRooms": { "removed": self.request_rooms_removed, "kept": self.request_rooms_kept },
             "marks": { "tasked": self.marks_tasked },
+            "templates": { "converted": self.templates_converted },
+            "documents": { "linked": self.documents_linked, "rejected": self.documents_rejected,
+                "kept": self.documents_kept, "frozen": self.documents_frozen },
+            "openRuns": { "reported": self.runs_reported, "closed": self.runs_closed,
+                "ids": self.runs_closed_ids },
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
@@ -394,6 +464,9 @@ impl Report {
         }
         if self.request_rooms_more {
             v["requestRooms"]["more"] = json!(true);
+        }
+        if let Some(a) = &self.active_room {
+            v["activeRoom"] = a.clone();
         }
         v
     }
@@ -415,12 +488,15 @@ struct Run {
     began: u64,
     /// Bytes of data texts copied in this call.
     data_bytes: usize,
+    /// The time of the call, for the values written.
+    now: String,
 }
 
 pub fn upgrade_stock(
     caller: &dyn Host,
     system: &dyn Host,
     params: &Value,
+    now: &str,
 ) -> Result<Value, String> {
     let rooms = module_rooms(system)?;
     // a module administrator: whoever may keep the module's configuration in the room `tpl`
@@ -476,6 +552,7 @@ pub fn upgrade_stock(
     let mut run = Run {
         limit,
         began: system.clock_ms(),
+        now: now.to_string(),
         ..Run::default()
     };
     let next = section(system, &rooms, &mut run, cursor)?;
@@ -501,6 +578,19 @@ pub fn upgrade_stock(
                 }
                 out["jobType"] = stock["jobType"].clone();
                 out["renderingRooms"] = stock["renderingRooms"].clone();
+                for k in ["series", "stock"] {
+                    out[k] = stock[k].clone();
+                }
+                for (k, v) in stock["templates"].as_object().into_iter().flatten() {
+                    out["templates"][k] = v.clone();
+                }
+                for (k, v) in stock["documentsLeft"].as_object().into_iter().flatten() {
+                    out["documents"][k] = v.clone();
+                }
+                out["runs"]["closed"] = stock["runsClosed"].clone();
+                if out.get("activeRoom").is_none() {
+                    out["activeRoom"] = stock["activeRoom"].clone();
+                }
             }
         }
     }
@@ -999,13 +1089,398 @@ fn section(
                 match page.get("next").and_then(Value::as_str) {
                     Some(n) if marks.is_empty() => cursor.after = Some(n.to_string()),
                     Some(_) => {}
-                    // the report reads in a call of its own, after a call that handled objects
-                    None if used > 0 => return Ok(Some(cursor.advance(Step::Report))),
-                    None => cursor = cursor.advance(Step::Report),
+                    None => cursor = cursor.advance(Step::Templates),
                 }
+            }
+            Step::Templates | Step::Documents | Step::OpenRuns => {
+                if used >= run.limit || pages >= PAGES_PER_CALL {
+                    return Ok(Some(cursor));
+                }
+                let step = cursor.step;
+                // `documents` reads the waiting documents (`r:`), then the made ones (`g:`)
+                let (type_, prefix, after) = match step {
+                    Step::Templates => (TEMPLATE, "", cursor.after.clone()),
+                    Step::OpenRuns => (RUN, "", cursor.after.clone()),
+                    _ => match cursor.after.as_deref() {
+                        Some(a) if a.starts_with("g:") => {
+                            (GENERATED, "g:", Some(a[2..].to_string()))
+                        }
+                        Some(a) => (
+                            RENDERING,
+                            "r:",
+                            Some(a.trim_start_matches("r:").to_string()),
+                        ),
+                        None => (RENDERING, "r:", None),
+                    },
+                };
+                let mut q = json!({ "where": "", "limit": run.limit - used });
+                if let Some(a) = after.as_ref().filter(|a| !a.is_empty()) {
+                    q["after"] = json!(a);
+                }
+                let page = system.query(type_, &q)?;
+                pages += 1;
+                let ids: Vec<String> = items(&page)
+                    .iter()
+                    .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
+                    .collect();
+                let marked: BTreeSet<String> = marked_among(system, &ids)?
+                    .into_iter()
+                    .filter(|i| !run.cleared.contains(i))
+                    .collect();
+                for id in &ids {
+                    if handled > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS {
+                        return Ok(Some(cursor));
+                    }
+                    let is_marked = marked.contains(id) || run.marked.contains(id);
+                    if let Some(k) = cursor.take_skip(id) {
+                        pass_failed(system, &rooms.tpl, run, &start, step, &k, is_marked)?;
+                    } else if is_marked {
+                        run.report.fail(id);
+                    } else {
+                        let r = match (step, type_) {
+                            (Step::Templates, _) => handle_template(system, rooms, run, id),
+                            (Step::OpenRuns, _) => handle_open_run(system, run, id),
+                            (_, GENERATED) => handle_generated(system, run, id),
+                            _ => handle_rendering(system, run, id),
+                        };
+                        match r {
+                            Ok(()) => {}
+                            Err(e) if systemic(&e) => return Err(e),
+                            Err(e) => return Err(object_failed(&start, step, id, e)),
+                        }
+                    }
+                    cursor.after = Some(format!("{prefix}{id}"));
+                    used += 1;
+                    handled += 1;
+                }
+                match page
+                    .get("next")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(n) if ids.is_empty() => cursor.after = Some(format!("{prefix}{n}")),
+                    Some(_) => {}
+                    None if step == Step::Documents && type_ == RENDERING => {
+                        cursor.after = Some("g:".into());
+                    }
+                    None => {
+                        let next = match step {
+                            Step::Templates => Step::Documents,
+                            Step::Documents => Step::OpenRuns,
+                            _ => Step::ActiveRoom,
+                        };
+                        cursor = cursor.advance(next);
+                    }
+                }
+            }
+            Step::ActiveRoom => {
+                active_room(system, run)?;
+                // the report reads in a call of its own, after a call that handled objects
+                if used > 0 || handled > 0 {
+                    return Ok(Some(cursor.advance(Step::Report)));
+                }
+                cursor = cursor.advance(Step::Report);
             }
         }
     }
+}
+
+/// The room `tpl/active` of 0.4, if it is still there.
+fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
+    Ok(system
+        .rooms()?
+        .get(ACTIVE_ROOM)
+        .and_then(Value::as_str)
+        .map(String::from))
+}
+
+/// The step `templates` for one template: edition 1 in one order, read and hashed first.
+fn handle_template(
+    system: &dyn Host,
+    rooms_: &ModuleRooms,
+    run: &mut Run,
+    id: &str,
+) -> Result<(), String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if converted(&view) {
+        return Ok(());
+    }
+    // the hash of exactly the state read; the order is guarded by its version
+    let hash = legacy::template_hash(system, &view)?;
+    let status = legacy::template_status(&view).unwrap_or("draft");
+    let active = active_room_id(system)?;
+    let here = rooms(&view);
+    let room = here
+        .iter()
+        .find(|r| Some(*r) != active.as_ref())
+        .cloned()
+        .unwrap_or_else(|| rooms_.tpl.clone());
+    let local = format!("tpl-ed-{id}");
+    let mut values = legacy::template_technique(&view);
+    values.insert("legacyHash".into(), json!(hash));
+    let published = status == "active" || status == "retired";
+    if published {
+        values.insert("number".into(), json!(1));
+    }
+    let mut ops = vec![
+        json!({ "op": "create", "ref": local, "room": room, "types": { EDITION: values } }),
+        json!({ "op": "link", "reference": LINK_EDITION_TEMPLATE, "from": local, "to": id }),
+    ];
+    for t in [TEXT_DESCRIPTION, TEXT_SAMPLE] {
+        if has_text(&view, t) {
+            ops.push(
+                json!({ "op": "text", "id": local, "textType": t, "content": system.text(id, t)? }),
+            );
+        }
+    }
+    if has_content(&view) {
+        let mut op = json!({ "op": "content", "id": local, "ticket": system.content_ticket(id)? });
+        for k in ["mediaType", "filename"] {
+            if let Some(v) = view
+                .pointer(&format!("/content/{k}"))
+                .filter(|v| !v.is_null())
+            {
+                op[k] = v.clone();
+            }
+        }
+        ops.push(op);
+    }
+    // the assets move over to the edition
+    for aid in refs(&view, "assets") {
+        ops.push(json!({ "op": "unlink", "id": aid, "end": "template", "reference": LINK_ASSET_TEMPLATE }));
+        ops.push(
+            json!({ "op": "link", "reference": LINK_ASSET_EDITION, "from": aid, "to": local }),
+        );
+    }
+    if published {
+        ops.push(json!({ "op": "freeze", "id": local }));
+        ops.push(
+            json!({ "op": "link", "reference": LINK_TEMPLATE_CURRENT, "from": id, "to": local }),
+        );
+    }
+    if status == "retired" {
+        ops.push(json!({ "op": "attach", "id": id, "type": RETIRED,
+            "values": { "retiredSince": run.now, "reason": "retired before 0.5" } }));
+    }
+    if let Some(a) = &active
+        && here.contains(a)
+    {
+        ops.push(json!({ "op": "remove", "id": id, "room": a }));
+    }
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+    run.report.templates_converted += 1;
+    Ok(())
+}
+
+/// The edition of a series whose `legacyHash` is `hash`, with its view.
+fn edition_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
+    refs(series, "editions").into_iter().find_map(|e| {
+        let v = system.get(&e).ok()?;
+        (attr(&v, EDITION, "legacyHash") == Some(hash)).then_some((e, v))
+    })
+}
+
+/// The step `documents` for one document waiting for its rendering.
+fn handle_rendering(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // made in this version, or brought over already
+    if !legacy::rendering_has_legacy(&view) {
+        return Ok(());
+    }
+    let Some(series_id) = refs(&view, "template").into_iter().next() else {
+        return Ok(());
+    };
+    let Ok(series) = system.get(&series_id) else {
+        return Ok(());
+    };
+    // the template is not brought over (marked): the document waits for it
+    if !converted(&series) {
+        return Ok(());
+    }
+    let hash = legacy::rendering_hash(&view).unwrap_or("");
+    let edition = edition_by_hash(system, &series, hash);
+    let published = edition
+        .as_ref()
+        .filter(|(_, v)| frozen(v))
+        .map(|(e, _)| e.clone());
+    let mut values = legacy::clear_rendering_values();
+    let mut ops = vec![];
+    let mut detail: Option<String> = None;
+    if let Some(f) = legacy::failure(&view).filter(|f| f.final_) {
+        let old_id = f
+            .error_id
+            .clone()
+            .unwrap_or_else(|| crate::parts::RENDER_FAILED.into());
+        let text = legacy::error_text(system, &view, id).unwrap_or_default();
+        let mut d: String = text.chars().take(OLD_ERROR_CHARS).collect();
+        if text.chars().count() > OLD_ERROR_CHARS {
+            d.push('…');
+        }
+        if d.trim().is_empty() {
+            d = old_id.clone();
+        }
+        detail = Some(format!("{d} (attempts before the update: {})", f.attempts));
+        values["rejectedWith"] = json!(old_id);
+    } else if published.is_none() {
+        if edition.is_some() {
+            values["rejectedWith"] = json!("tpl.no_current");
+            detail = Some(TEXT_WAS_DRAFT.into());
+        } else {
+            values["rejectedWith"] = json!("tpl.template_changed");
+            detail = Some(TEXT_CHANGED.into());
+        }
+    }
+    ops.push(json!({ "op": "update", "id": id, "types": { RENDERING: values } }));
+    ops.extend(legacy::end_error_text(&view, id));
+    if let Some(d) = &detail {
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_REJECTED, "content": d }));
+    }
+    let rejected = detail.is_some();
+    match (
+        &published,
+        rejected && values["rejectedWith"] == json!("tpl.no_current"),
+    ) {
+        (Some(e), false) => {
+            ops.push(
+                json!({ "op": "link", "reference": LINK_RENDERING_EDITION, "from": id, "to": e }),
+            );
+        }
+        _ => {}
+    }
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+    if published.is_some() {
+        run.report.documents_linked += 1;
+    } else {
+        run.report.documents_rejected += 1;
+    }
+    Ok(())
+}
+
+/// The step `documents` for one document made in 0.4.
+fn handle_generated(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !refs(&view, "edition").is_empty() {
+        return Ok(());
+    }
+    if frozen(&view) {
+        run.report.documents_frozen += 1;
+        return Ok(());
+    }
+    let (Some(hash), Some(series_id)) = (
+        legacy::generated_hash(&view),
+        legacy::generated_template(&view),
+    ) else {
+        return Ok(());
+    };
+    let Ok(series) = system.get(&series_id) else {
+        return Ok(());
+    };
+    match edition_by_hash(system, &series, hash) {
+        Some((e, _)) => {
+            system.order(&json!({ "ops": [
+                { "op": "link", "reference": LINK_GENERATED_EDITION, "from": id, "to": e }
+            ], "expectVersions": { id: version(&view) } }))?;
+            run.report.documents_linked += 1;
+        }
+        None => run.report.documents_kept += 1,
+    }
+    Ok(())
+}
+
+/// The step `openRuns` for one run.
+fn handle_open_run(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if carries(&view, RUN_REPORT)
+        || carries(&view, RUN_PENDING)
+        || attr(&view, RUN, "targetRoom").is_some()
+    {
+        return Ok(());
+    }
+    let mut count = 0usize;
+    loop {
+        let page = system.ends(id, END_RUN_DOCUMENTS, count as u32, 500)?;
+        let n = items(&page).len();
+        count += n;
+        if n < 500 {
+            break;
+        }
+    }
+    let closed = legacy::run_cursor(&view).is_some_and(|c| c != "!complete");
+    let mut ops = vec![
+        json!({ "op": "attach", "id": id, "type": RUN_REPORT, "values": {
+        "created": count, "outcome": if closed { "closed" } else { "created" }, "endedAt": run.now } }),
+    ];
+    if legacy::run_cursor(&view).is_some() {
+        ops.push(json!({ "op": "update", "id": id, "types": { RUN: legacy::clear_run_cursor() } }));
+    }
+    if let Some(series) = refs(&view, "template")
+        .into_iter()
+        .next()
+        .and_then(|t| system.get(&t).ok())
+        && let Some(first) = refs(&series, "editions").into_iter().find(|e| {
+            system
+                .get(e)
+                .ok()
+                .is_some_and(|v| crate::series::attr_number(&v) == Some(1))
+        })
+    {
+        ops.push(json!({ "op": "link", "reference": LINK_RUN_EDITION, "from": id, "to": first }));
+    }
+    system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+    run.report.runs_reported += 1;
+    if closed {
+        run.report.runs_closed += 1;
+        if run.report.runs_closed_ids.len() < REPORT_IDS {
+            run.report.runs_closed_ids.push(id.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The step `activeRoom`: deletes `tpl/active` when it holds nothing; with assignments it stays.
+fn active_room(system: &dyn Host, run: &mut Run) -> Result<(), String> {
+    let Some(room) = active_room_id(system)? else {
+        return Ok(());
+    };
+    let page = system.room_children(&room, ROOM_PAGE, "")?;
+    let objects: Vec<Value> = page
+        .get("objects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let assignments = objects
+        .iter()
+        .filter(|o| types_of(o) == [ASSIGNMENT])
+        .count();
+    let others = objects.len() - assignments;
+    let below = page
+        .get("rooms")
+        .and_then(Value::as_array)
+        .is_some_and(|r| !r.is_empty());
+    if others > 0 || assignments > 0 || below {
+        run.report.active_room =
+            Some(json!({ "kept": true, "assignments": assignments, "objects": others }));
+        return Ok(());
+    }
+    system.order(&json!([{ "op": "delete", "id": room }]))?;
+    run.report.active_room = Some(json!({ "removed": true }));
+    Ok(())
 }
 
 /// The assignments of a request room that holds nothing else (no other object, no room below
@@ -1176,7 +1651,7 @@ fn handle_job(
                 // the end that holds the link lies at the run: a frozen document does not stop it
                 let linked = system
                     .get(r)
-                    .map(|v| refs(&v, crate::END_RUN_DOCUMENTS).contains(&doc))
+                    .map(|v| refs(&v, END_RUN_DOCUMENTS).contains(&doc))
                     .unwrap_or(false);
                 if !linked {
                     ops.push(json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": doc }));
@@ -1220,14 +1695,16 @@ fn handle_job(
             let title =
                 fallback_title(&[attr(&view, JOB, "title"), attr(&template, TEMPLATE, "name")]);
             // an open job waits: its attempts and last error go along, never a final failure
-            let mut values = Value::Object(state_values(Some(&Failure {
-                attempts: attr_i64(&view, JOB, "attempts").unwrap_or(0),
-                error_id: attr(&view, JOB, "errorId").map(String::from),
-                final_: false,
-            })));
+            let mut values = job_rendering_values(
+                Some(&Failure {
+                    attempts: attr_i64(&view, JOB, "attempts").unwrap_or(0),
+                    error_id: attr(&view, JOB, "errorId").map(String::from),
+                    final_: false,
+                }),
+                attr(&view, JOB, "templateHash").unwrap_or(""),
+            );
             values["worker"] = json!(attr(&view, JOB, "worker").unwrap_or(WORKER));
             values["requestedAt"] = json!(requested_at);
-            values["templateHash"] = json!(attr(&view, JOB, "templateHash").unwrap_or(""));
             if let Some(h) = attr(&view, JOB, "dataHash") {
                 values["dataHash"] = json!(h);
             }
@@ -1308,6 +1785,12 @@ fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option
                 if attr(&view, UPGRADE_FAILURE, "step") == Some(Step::Jobs.name()) {
                     tally.jobs += 1;
                 }
+                if matches!(
+                    attr(&view, UPGRADE_FAILURE, "step"),
+                    Some("templates" | "documents")
+                ) {
+                    tally.series += 1;
+                }
             }
             if let Some(id) = m.get("id").and_then(Value::as_str) {
                 cursor.after = Some(id.to_string());
@@ -1316,7 +1799,7 @@ fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option
         read += marks.len();
         match page.get("next").and_then(Value::as_str) {
             None => {
-                run.stock = Some(stock(system, tally.jobs)?);
+                run.stock = Some(stock(system, tally.jobs, tally.series)?);
                 run.tally = Some(tally);
                 return Ok(None);
             }
@@ -1363,7 +1846,7 @@ fn read_all(system: &dyn Host, type_: &str, max: usize) -> Result<(Vec<String>, 
 
 /// What is left of the stock, read only: the jobs (whether the type `tpl:Job` can go) and the
 /// rooms where documents wait for their rendering (where the tenant assigns `tpl:issuer`).
-fn stock(system: &dyn Host, jobs_marked: u64) -> Result<Value, String> {
+fn stock(system: &dyn Host, jobs_marked: u64, series_marked: u64) -> Result<Value, String> {
     let (jobs, jobs_more) = read_all(system, JOB, REPORT_READ)?;
     let mut frozen_jobs = 0u64;
     for id in &jobs {
@@ -1397,5 +1880,107 @@ fn stock(system: &dyn Host, jobs_marked: u64) -> Result<Value, String> {
     if more {
         r["more"] = json!(true);
     }
-    Ok(json!({ "jobs": j, "jobType": if free { "free" } else { "held" }, "renderingRooms": r }))
+    let series = series_stock(system, series_marked)?;
+    let mut out =
+        json!({ "jobs": j, "jobType": if free { "free" } else { "held" }, "renderingRooms": r });
+    for (k, v) in series.as_object().into_iter().flatten() {
+        out[k] = v.clone();
+    }
+    Ok(out)
+}
+
+/// How far the series are brought over: templates of 0.4 left, documents left and brought over
+/// (made in this version, or deliberately kept), templates in use that share a purpose in a
+/// room, runs closed, the room `tpl/active`; `stock` is `"converted"` once nothing is left.
+fn series_stock(system: &dyn Host, series_marked: u64) -> Result<Value, String> {
+    let mut more = false;
+    let (templates, m) = read_all(system, TEMPLATE, REPORT_READ)?;
+    more |= m;
+    let mut left = 0u64;
+    let mut purposes: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for t in &templates {
+        let v = system.get(t)?;
+        if !converted(&v) {
+            left += 1;
+        }
+        if carries(&v, RETIRED) || legacy::template_status(&v) == Some("retired") {
+            continue;
+        }
+        if let Some(p) = attr(&v, TEMPLATE, "purpose")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            for room in rooms(&v) {
+                purposes
+                    .entry((room, p.to_string()))
+                    .or_default()
+                    .push(t.clone());
+            }
+        }
+    }
+    let mut duplicate: Vec<String> = vec![];
+    for ids in purposes.values().filter(|ids| ids.len() > 1) {
+        for i in ids {
+            if duplicate.len() < REPORT_IDS && !duplicate.contains(i) {
+                duplicate.push(i.clone());
+            }
+        }
+    }
+    let (renderings, m) = read_all(system, RENDERING, REPORT_READ)?;
+    more |= m;
+    let (generated, m) = read_all(system, GENERATED, REPORT_READ)?;
+    more |= m;
+    let mut docs_left = 0u64;
+    let mut docs_converted = 0u64;
+    for d in &renderings {
+        let v = system.get(d)?;
+        let open = refs(&v, "edition").is_empty() && attr(&v, RENDERING, "rejectedWith").is_none();
+        if open {
+            docs_left += 1;
+        } else {
+            docs_converted += 1;
+        }
+    }
+    for d in &generated {
+        let v = system.get(d)?;
+        let open = refs(&v, "edition").is_empty()
+            && !frozen(&v)
+            && legacy::generated_hash(&v).is_some_and(|h| {
+                legacy::generated_template(&v)
+                    .and_then(|t| system.get(&t).ok())
+                    .and_then(|s| edition_by_hash(system, &s, h))
+                    .is_some()
+            });
+        if open {
+            docs_left += 1;
+        } else {
+            docs_converted += 1;
+        }
+    }
+    let (runs, m) = read_all(system, RUN, REPORT_READ)?;
+    more |= m;
+    let mut closed = vec![];
+    for r in &runs {
+        let v = system.get(r)?;
+        if attr(&v, RUN_REPORT, "outcome") == Some("closed") && closed.len() < REPORT_IDS {
+            closed.push(r.clone());
+        }
+    }
+    let active = match active_room_id(system)? {
+        None => json!({ "removed": true }),
+        Some(room) => json!({ "kept": true, "room": room }),
+    };
+    let converted_all = left == 0 && docs_left == 0 && series_marked == 0 && !more;
+    let mut s = json!({ "more": more });
+    if !more {
+        s = json!({});
+    }
+    Ok(json!({
+        "templates": { "left": left, "duplicatePurpose": duplicate, "marked": series_marked },
+        "documentsLeft": { "left": docs_left, "converted": docs_converted },
+        "runsClosed": { "count": closed.len(), "ids": closed },
+        "activeRoom": active,
+        "series": s,
+        "stock": if converted_all { "converted" } else { "open" },
+    }))
 }

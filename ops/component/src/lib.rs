@@ -47,6 +47,9 @@ impl tpl_logic::Host for Kernel<'_> {
     fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
         parse(self.0.room_children(room, limit, cursor)?)
     }
+    fn content_ticket(&self, id: &str) -> Result<String, String> {
+        self.0.content_ticket(id)
+    }
     fn clock_ms(&self) -> u64 {
         // WASI monotonic clock; the instance lives for one order at most
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -87,64 +90,49 @@ impl Guest for Tpl {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
         let caller = Kernel(conn);
+        // every operation impersonates the carrier; a hook's handles are read-only, except those
+        // of an `after` hook
+        let system = conn.impersonate(CARRIER_SYSTEM)?;
+        let system = Kernel(&system);
+        let p = &params;
         let result = match op.as_str() {
-            "request" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::request(&caller, &Kernel(&system), &params, &now())
-            }
-            "startRun" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::start_run(&caller, &Kernel(&system), &params, &now())
-            }
-            "renderInput" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::render_input(&caller, &Kernel(&system), &params)
-            }
-            "store" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::store(&caller, &Kernel(&system), &params, &now())
-            }
-            "fail" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::fail(&caller, &Kernel(&system), &params)
-            }
-            "state" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::state(&caller, &Kernel(&system), &params)
-            }
-            "runState" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::run_state(&caller, &Kernel(&system), &params)
-            }
-            "retry" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::retry(&caller, &Kernel(&system), &params)
-            }
-            "discard" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::discard(&caller, &Kernel(&system), &params)
-            }
-            "upgradeStock" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::upgrade_stock(&caller, &Kernel(&system), &params)
-            }
-            // a `before` hook runs in the identity of the order that runs it, read-only
-            "guardFreeze" => tpl_logic::guard_freeze(&params),
-            "guardMarker" => tpl_logic::guard_marker(&params),
-            // both read the document as the carrier and ask for rights in the order's identity;
-            // their handles are read-only
-            "guardRendering" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::guard_rendering(&caller, &Kernel(&system), &params)
-            }
-            "checkRendering" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                tpl_logic::check_rendering(&caller, &Kernel(&system), &params)
-            }
+            "request" => tpl_logic::request(&caller, &system, p, &now()),
+            "startRun" => tpl_logic::start_run(&caller, &system, p, &now()),
+            "stepRun" => tpl_logic::step_run(&caller, &system, p, &now()),
+            "failRun" => tpl_logic::fail_run(&caller, &system, p),
+            "retryRun" => tpl_logic::retry_run(&caller, &system, p),
+            "cancelRun" => tpl_logic::cancel_run(&caller, &system, p),
+            "renderInput" => tpl_logic::render_input(&caller, &system, p),
+            "store" => tpl_logic::store(&caller, &system, p, &now()),
+            "state" => tpl_logic::state(&caller, &system, p),
+            "runState" => tpl_logic::run_state(&caller, &system, p),
+            "retry" => tpl_logic::retry(&caller, &system, p),
+            "discard" => tpl_logic::discard(&caller, &system, p),
+            "draft" => tpl_logic::draft(&caller, &system, p),
+            "check" => tpl_logic::check(&caller, &system, p),
+            "publish" => tpl_logic::publish(&caller, &system, p),
+            "discardDraft" => tpl_logic::discard_draft(&caller, &system, p),
+            "retire" => tpl_logic::retire(&caller, &system, p, &now()),
+            "revive" => tpl_logic::revive(&caller, &system, p),
+            "proof" => tpl_logic::proof(&caller, &system, p, &now()),
+            "cloneAsNew" => tpl_logic::clone_as_new(&caller, &system, p),
+            "upgradeStock" => tpl_logic::upgrade_stock(&caller, &system, p, &now()),
+            // hooks
+            "guardMarker" => tpl_logic::guard_marker(p),
+            "guardRendering" => tpl_logic::guard_rendering(&caller, &system, p),
+            "guardRenderingWrite" => tpl_logic::guard_rendering_write(&caller, &system, p),
+            "guardRunDelete" => tpl_logic::guard_run_delete(&caller, &system, p),
+            "guardRunCancel" => tpl_logic::guard_run_cancel(&caller, &system, p),
+            "checkRendering" => tpl_logic::check_rendering(&system, p),
+            "checkEdition" => tpl_logic::check_edition(&system, p),
+            "checkTemplate" => tpl_logic::check_template(&system, p),
+            "checkRun" => tpl_logic::check_run(&system, p),
+            "onFailure" => tpl_logic::on_failure(&system, p),
+            "onResolve" => tpl_logic::on_resolve(&caller, &system, p, &now()),
             other => Err(tpl_logic::error(
                 "tpl.unknown_operation",
                 "no such operation",
-                serde_json::json!({ "op": other, "hint": "use request, startRun, renderInput, store, fail, state, runState, retry, discard or upgradeStock" }),
+                serde_json::json!({ "op": other, "hint": "see the module's description for its operations" }),
             )),
         }?;
         Ok(result.to_string())

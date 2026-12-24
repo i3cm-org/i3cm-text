@@ -3,45 +3,69 @@
 //! kernel's connection and hands in one host per identity: the caller and the module's carrier
 //! `system`.
 //!
+//! A template is a series (`tpl:Template`) with editions (`tpl:Edition`): a draft is written
+//! directly through the API (`draft` makes one), `publish` numbers and freezes it through the
+//! carrier and makes it the series' `current` edition (`series`, `edition`).
+//!
 //! A document is made without a queue. `request` reads the data with the rights of the person
 //! asking (or takes the caller's own data) and the caller creates the `dms:Document` at once, with
-//! its own rights, without content, with the part type `tpl:Rendering` that holds the data (and,
-//! if a module asks, with that module's mark). `startRun` does the same for many objects through
-//! the module's carrier. A drone finds open renderings by a named filter (`@tpl:openRenderings`),
-//! locks the document, asks `renderInput` for the worker's task and inputs, runs the worker and
-//! hands the result to `store` (content, `tpl:Generated`) or the worker's error to `fail`. A final
-//! failure attaches a `tasks:Task` for the role `tpl:steward`, who ends it with `retry` or
-//! `discard` (`manage`). The hooks `guardRendering` and `checkRendering` hold a document made
-//! past `request` to the same rules.
+//! its own rights, without content, with the part type `tpl:Rendering` that names the edition in
+//! force and holds the data (and, if a module asks, with that module's mark). `startRun` selects
+//! the objects of a batch run, and the operations drone creates its documents through the module's
+//! carrier (`run`). A drone finds waiting renderings by a named filter (`@tpl:toRender`), locks the
+//! document, asks `renderInput` for the worker's task and inputs, runs the worker and hands the
+//! result to `store` (content, `tpl:Generated`); a failed attempt goes to the kernel, which counts
+//! it and attaches `tpl:RenderingFailure` at the limit. The hook `onFailure` then attaches a
+//! `tasks:Task` for the role `tpl:steward`, who ends it with `retry` or `discard` (`manage`). The
+//! hooks of the end of the transaction hold documents, editions, series and runs made past the
+//! module to the same rules (`hooks`).
 //!
-//! The carrier writes everything else: content, failures, `retry`, `discard`, runs and the stock.
 //! The kernel has no savepoints: an order that fails aborts the whole operation, so every
 //! operation reads and checks first and writes last.
 
 pub mod data;
 pub mod drone;
+pub mod edition;
 pub mod hooks;
+pub mod legacy;
 pub mod manage;
 pub mod parts;
 pub mod request;
 pub mod rooms;
+pub mod run;
+pub mod series;
 pub mod upgrade;
 pub mod view;
 
 use serde_json::{Value, json};
 
-pub use drone::{fail, render_input, store};
-pub use hooks::{check_rendering, guard_freeze, guard_marker, guard_rendering};
-pub use manage::{discard, retry, run_state, state};
-pub use request::{request, start_run};
+pub use drone::{render_input, store};
+pub use edition::{check, clone_as_new, discard_draft, draft, proof, publish, retire, revive};
+pub use hooks::{
+    check_edition, check_rendering, check_run, check_template, guard_marker, guard_rendering,
+    guard_rendering_write, guard_run_cancel, guard_run_delete, on_failure, on_resolve,
+};
+pub use manage::{discard, retry, state};
+pub use request::request;
+pub use run::{cancel_run, fail_run, retry_run, run_state, start_run, step_run};
 pub use upgrade::upgrade_stock;
 
 pub const CARRIER_SYSTEM: &str = "tpl:system";
 pub const MODULE_ROOM: &str = "tpl";
 
 pub const TEMPLATE: &str = "tpl:Template";
+pub const EDITION: &str = "tpl:Edition";
 pub const ASSET: &str = "tpl:Asset";
+pub const RETIRED: &str = "tpl:Retired";
 pub const RENDERING: &str = "tpl:Rendering";
+/// The failure type the kernel attaches to a rendering at the limit (never written by the module).
+pub const RENDERING_FAILURE: &str = "tpl:RenderingFailure";
+pub const RUN_PENDING: &str = "tpl:RunPending";
+/// The failure type the kernel attaches to a run's work at the limit.
+pub const RUN_PENDING_FAILURE: &str = "tpl:RunPendingFailure";
+pub const RUN_MISSING: &str = "tpl:RunMissing";
+pub const RUN_REPORT: &str = "tpl:RunReport";
+pub const RUN_CANCEL: &str = "tpl:RunCancel";
 pub const ATTEMPT: &str = "tpl:Attempt";
 pub const RESOLVE: &str = "tpl:Resolve";
 pub const CONFIG: &str = "tpl:Config";
@@ -57,17 +81,30 @@ pub const TASK: &str = "tasks:Task";
 pub const DEADLINE: &str = "tasks:Deadline";
 
 pub const LINK_RENDERING_TEMPLATE: &str = "tpl:Rendering.template";
+pub const LINK_RENDERING_EDITION: &str = "tpl:Rendering.edition";
 pub const LINK_RENDERING_REQUESTER: &str = "tpl:Rendering.requestedBy";
+pub const LINK_RENDERING_RUN: &str = "tpl:Rendering.run";
 pub const LINK_RUN_TEMPLATE: &str = "tpl:Run.template";
+pub const LINK_RUN_EDITION: &str = "tpl:Run.edition";
 pub const LINK_RUN_REQUESTER: &str = "tpl:Run.requestedBy";
-pub const LINK_RUN_DOCUMENTS: &str = "tpl:Run.renderedDocuments";
-/// The end of a run that holds its documents.
-pub const END_RUN_DOCUMENTS: &str = "renderedDocuments";
-pub const LINK_GENERATED_TEMPLATE: &str = "tpl:Generated.template";
+pub const LINK_GENERATED_EDITION: &str = "tpl:Generated.edition";
+pub const LINK_GENERATED_RUN: &str = "tpl:Generated.run";
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
+pub const LINK_EDITION_TEMPLATE: &str = "tpl:Edition.template";
+pub const LINK_TEMPLATE_CURRENT: &str = "tpl:Template.current";
+pub const LINK_ASSET_EDITION: &str = "tpl:Asset.edition";
+pub const LINK_RETIRED_BY: &str = "tpl:Retired.retiredBy";
 
 /// The data of a rendering, read at the request (JSON).
 pub const TEXT_DATA: &str = "tpl:renderingData";
+/// What the module knew was wrong when it accepted a request (`rejectedWith`), as a fixed text.
+pub const TEXT_REJECTED: &str = "tpl:rejectedDetail";
+pub const TEXT_DESCRIPTION: &str = "tpl:description";
+pub const TEXT_SAMPLE: &str = "tpl:sample";
+pub const TEXT_SELECTED: &str = "tpl:selected";
+pub const TEXT_SELECTION: &str = "tpl:selection";
+pub const TEXT_MARK: &str = "tpl:mark";
+pub const TEXT_MISSING: &str = "tpl:missing";
 /// The texts of a job of 0.2.
 pub const TEXT_JOB_DATA: &str = "tpl:data";
 pub const TEXT_JOB_ERROR: &str = "tpl:error";
@@ -83,8 +120,7 @@ pub const WORKER: &str = "templates";
 pub const WORKER_OFFICE: &str = "templates-office";
 /// The worker that typesets LaTeX templates with pdfLaTeX (through a runner).
 pub const WORKER_LATEX: &str = "templates-latex";
-/// Most objects one document concerns, most documents one `startRun` call creates, most
-/// documents one `retry` or `discard` call takes.
+/// Most objects one document concerns, most documents one `retry` or `discard` call takes.
 pub const MAX_OBJECTS: usize = 50;
 /// Largest data of one document, as JSON.
 pub const MAX_DATA_BYTES: usize = 4 << 20;
@@ -132,6 +168,15 @@ pub trait Host {
     fn room_children(&self, _room: &str, _limit: u32, _cursor: &str) -> Result<Value, String> {
         unimplemented!("room_children is not offered by this test host")
     }
+    /// A ticket for the content of an object, to set the same file as another object's content
+    /// (`{"op": "content", "id", "ticket"}`), without a copy.
+    fn content_ticket(&self, _id: &str) -> Result<String, String> {
+        Err(error(
+            "tpl.no_call",
+            "content tickets are not offered here",
+            json!({}),
+        ))
+    }
     /// A monotonic clock in milliseconds, for the time budget of long operations. The default
     /// never advances, so a host without a clock never stops an operation early.
     fn clock_ms(&self) -> u64 {
@@ -155,18 +200,33 @@ pub fn status_of(error_id: &str) -> u16 {
     match error_id {
         "tpl.rendering_closed"
         | "tpl.rendering_open"
-        | "tpl.rendering_pending"
         | "tpl.marker_type"
         | "tpl.content_present"
         | "tpl.document_frozen"
         | "tpl.foreign_type"
         | "tpl.template_changed"
-        | "tpl.run_cursor"
         | "tpl.upgrade_object_failed"
         | "tpl.upgrade_mark_failed"
         | "tpl.upgrade_systemic"
-        | "tpl.requester_reserved" => 409,
-        "tpl.not_found" | "tpl.no_module_room" | "rights.denied" => 404,
+        | "tpl.requester_reserved"
+        | "tpl.not_converted"
+        | "tpl.series_retired"
+        | "tpl.no_current"
+        | "tpl.edition_not_current"
+        | "tpl.publish_only"
+        | "tpl.draft_exists"
+        | "tpl.no_draft"
+        | "tpl.purpose_taken"
+        | "tpl.rendering_readonly"
+        | "tpl.not_retryable"
+        | "tpl.kernel_resolves"
+        | "tpl.run_by_module_only"
+        | "tpl.not_readable"
+        | "tpl.mark_denied"
+        | "tpl.bad_run"
+        | "tpl.run_unavailable"
+        | "tpl.rejected" => 409,
+        "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"
         | "tpl.bad_asset"
@@ -174,12 +234,16 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.operation_not_allowed"
         | "tpl.bad_template"
         | "tpl.no_data"
-        | "tpl.template_inactive"
         | "tpl.bad_data_rule"
         | "tpl.data_too_large"
         | "tpl.no_content"
         | "tpl.too_many_objects"
-        | "tpl.target_ambiguous" => 422,
+        | "tpl.target_ambiguous"
+        | "tpl.check_failed"
+        | "tpl.broken_template"
+        | "tpl.asset_name"
+        | "tpl.run_too_large"
+        | "tpl.missing_data" => 422,
         _ => 400,
     }
 }
