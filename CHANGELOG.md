@@ -6,7 +6,11 @@ Small fixes of the pages; nothing else changes. Same kernel and modules as 0.3.0
 
 - A question ("Delete …?") takes the focus on "No"; closed, the focus goes back to the button
   that opened it, in the steward's list and in `<tpl-resolve>`.
-- "Saved." shows once in the node the frame builds again after a save, not on a later visit.
+- "Saved." shows once in the node the frame builds again within a few seconds after a save, not
+  on a later visit.
+- After an action, the focus stays on the control that had it while the wished one is locked;
+  when the buttons stay locked after "Retry" or "Discard" (nothing selected any more), it goes to
+  "Select all", and in `<tpl-resolve>` to the result.
 - A new asset is checked against the template's asset names as `request` checks them: the
   attribute `name`, compared exactly (case matters); `template` is not allowed as a name.
 

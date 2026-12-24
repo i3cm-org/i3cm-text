@@ -451,7 +451,10 @@ export class FailedListElement extends I3cmElement {
       this.loading ? el("p", { class: "tpl-status", "aria-busy": "true" }, t("tpl-ui-loading")) : null,
       more,
     ];
-    // the focus wanted waits while an action runs and its button is locked
-    if (redraw(this, parts, this.focusNext) || !this.busy) this.focusNext = null;
+    // the focus wanted waits while an action runs and its button is locked; once the action is
+    // done and the button stays locked (nothing selected any more), the focus goes to "select all"
+    const want = !this.busy && !n && (this.focusNext === "discard" || this.focusNext === "retry")
+      ? "select:all" : this.focusNext;
+    if (redraw(this, parts, want) || !this.busy) this.focusNext = null;
   }
 }

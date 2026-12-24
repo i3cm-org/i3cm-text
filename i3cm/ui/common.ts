@@ -115,16 +115,25 @@ export function findFocus(root: Element, key: string): HTMLElement | null {
 
 /**
  * Replace root's children and set the focus: on the control with the key `want`, else back on
- * the one that had it, as the redraw replaces every control. Answers whether a control took the
- * focus; a disabled one does not.
+ * the one that had it, as the redraw replaces every control. A disabled control takes no focus.
+ * Answers whether the wish was met: the control `want` took the focus, or, without a wish, the
+ * one that had it took it back.
  */
 export function redraw(root: Element, parts: Array<Node | null>, want: string | null): boolean {
-  const key = want ?? focusKey(root);
+  const had = focusKey(root);
   root.replaceChildren(...parts.filter((x): x is Node => x != null));
-  const target = key ? findFocus(root, key) : null;
-  if (!target || target.hasAttribute("disabled")) return false;
-  target.focus();
-  return true;
+  const usable = (key: string | null): HTMLElement | null => {
+    const target = key ? findFocus(root, key) : null;
+    return target && !target.hasAttribute("disabled") ? target : null;
+  };
+  const wanted = usable(want);
+  if (wanted) {
+    wanted.focus();
+    return true;
+  }
+  const back = usable(had);
+  back?.focus();
+  return want == null && back != null;
 }
 
 /** Error ids of `refused` the module has a text for; any other id is shown as it is. */

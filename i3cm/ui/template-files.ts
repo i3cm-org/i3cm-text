@@ -31,11 +31,14 @@ const A = encodeURIComponent(ASPECT);
 export const engineOf = (name: string): string | undefined => TEMPLATE_FILES[ext(name)]?.engine;
 
 /**
- * The element that last saved, per template id. After a save the component reports a change,
- * and the frame then builds the node again with a new element: the first other element that
- * draws for the template takes the message over and shows it, once; a later one does not.
+ * The last save, per template id: which element saved and when. After a save the component
+ * reports a change, and the frame then builds the node again with a new element: the first other
+ * element that loads the template within a few seconds takes the message over and shows it, once;
+ * a later one does not. The entry holds a token, not the element.
  */
-const saved = new Map<string, TemplateFilesElement>();
+const saved = new Map<string, { by: object; at: number }>();
+/** How long after a save a new element takes "Saved." over, in milliseconds. */
+const SAVED_FRESH_MS = 10_000;
 
 /**
  * Whether `request` would refuse an asset of this name next to these: the same rule, names
@@ -91,12 +94,19 @@ export class TemplateFilesElement extends I3cmElement {
   /** This element shows "Saved." (it saved, or took the message over) until the next pick. */
   private savedHere = false;
   private loadedFor: string | null = null;
+  /** Identifies this element in `saved` without holding it. */
+  private readonly token = {};
 
   override update(): void {
     const id = this.context?.id ?? null;
     if (!this.api || !id) return;
     if (this.loadedFor !== id) {
       this.loadedFor = id;
+      const last = saved.get(id);
+      if (last && last.by !== this.token) {
+        saved.delete(id);
+        if (Date.now() - last.at < SAVED_FRESH_MS) this.savedHere = true;
+      }
       void this.load();
     }
   }
@@ -199,7 +209,7 @@ export class TemplateFilesElement extends I3cmElement {
         });
       }
       this.pending = null;
-      saved.set(id, this);
+      saved.set(id, { by: this.token, at: Date.now() });
       this.savedHere = true;
       this.busy = false;
       this.changed();
@@ -288,12 +298,6 @@ export class TemplateFilesElement extends I3cmElement {
 
   /** "Saved." after this element saved, or once in the element the frame built after a save. */
   private savedNote(): HTMLElement | null {
-    const id = this.context?.id;
-    const by = id ? saved.get(id) : undefined;
-    if (id && by && by !== this) {
-      saved.delete(id);
-      this.savedHere = true;
-    }
     if (!this.savedHere || this.busy || this.pending) return null;
     return el("p", { class: "tpl-done", role: "status" }, this.t("tpl-ui-saved"));
   }

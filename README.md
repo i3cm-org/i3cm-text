@@ -54,7 +54,7 @@ content, and sets the rendered file as its content when a drone delivers it. The
 module does not render itself: a drone running one of the workers is required. See
 [MODULE.md](MODULE.md).
 
-Version 0.3 of the module (0.3.0-alpha.2) has no job queue any more
+Version 0.3 of the module (0.3.0-alpha.3) has no job queue any more
 ([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
 A document that waits for its rendering is the document itself, with the part type
 `tpl:Rendering`; a drone finds it through a named filter, and `tpl:store` turns it into a

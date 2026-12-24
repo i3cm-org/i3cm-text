@@ -50,6 +50,12 @@ export class ResolveElement extends I3cmElement {
     const { id, state } = this.target();
     if (!id || (state !== "open" && state !== "failed")) {
       this.replaceChildren(...(this.result ? [this.result] : []));
+      // the buttons are gone: a focus wished for them goes to the result
+      if (this.focusNext && this.result && !this.busy) {
+        this.result.setAttribute("tabindex", "-1");
+        this.result.focus();
+      }
+      if (!this.busy) this.focusNext = null;
       return;
     }
     const retry = state === "failed"

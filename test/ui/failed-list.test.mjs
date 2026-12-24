@@ -130,6 +130,8 @@ test("discard asks first; No sends nothing; released is shown on its own", async
   assert.deepEqual(opCalls(api).map((c) => c.path), ["/v1/modules/tpl/ops/discard"]);
   assert.match(textOf(e), /2 document\(s\) deleted/);
   assert.match(textOf(e), /1 document\(s\) had a file already and stay/);
+  assert.equal(document.activeElement?.getAttribute("data-focus"), "select:all",
+    "the buttons stay locked with nothing selected: the focus goes to Select all");
 });
 
 test("texts of refusals; no_data does not send the steward to request; unknown ids as they are", async () => {

@@ -8,7 +8,7 @@ This file describes the module as the code in `i3cm/` and `ops/` implements it. 
 rendering itself is described in [README.md](README.md).
 
 > **Version 0.3 needs kernel 0.12.7 or later and the modules `base`, `dms` and `tasks`** (this
-> file describes 0.3.0-alpha.2). It has no job queue any more: the document is created when it
+> file describes 0.3.0-alpha.3). It has no job queue any more: the document is created when it
 > is requested and carries the part type `tpl:Rendering` until it is made. The answers name a
 > `document` instead of a `job`, the drone's contract is renamed, and drones need a new
 > configuration. After the upgrade, the stock of 0.2.x is brought over with the operation
@@ -80,7 +80,7 @@ not render. Every document goes through a drone.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`, `i3cm:module@0.11.0`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.3.0-alpha.2`, for kernel 0.12.7 or later (`minKernel`). It
+The module is called `tpl`, version `0.3.0-alpha.3`, for kernel 0.12.7 or later (`minKernel`). It
 requires the modules `base`, `dms` and `tasks`. It has three rooms: `tpl`, `tpl/active` and
 `tpl/requests` (see [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame
 (see [Pages](#pages)).
@@ -2134,7 +2134,7 @@ kernel is still to come; see [Known limitations](#known-limitations).
 
 ## Known limitations
 
-- **0.3.0-alpha.2 is a pre-release.** The new flow is covered by the native tests and was tried
+- **0.3.0-alpha.3 is a pre-release.** The new flow is covered by the native tests and was tried
   against a running kernel with simulated drones (no real rendering). The pages are covered by
   component tests against the frame's test DOM; their calls were tried against a running kernel,
   but not yet in a browser.
