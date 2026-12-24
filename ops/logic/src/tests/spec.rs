@@ -698,6 +698,37 @@ fn guardian_writes(cat: &Catalog) {
         );
     }
     assert_eq!(w.obj(&d).unwrap().parts[RENDERING]["worker"], "templates");
+    // every form of the id the kernel reads as a UUID is the existing document, not a local name
+    let simple = d.replace('-', "");
+    for addr in [
+        simple.clone(),
+        simple.to_uppercase(),
+        d.to_uppercase(),
+        format!("{{{d}}}"),
+        format!("urn:uuid:{d}"),
+        format!("URN:UUID:{}", d.to_uppercase()),
+    ] {
+        for op in [
+            json!({ "op": "update", "id": addr, "types": { RENDERING: { "worker": "templates-latex" } } }),
+            json!({ "op": "text", "id": addr, "textType": TEXT_DATA, "content": "{}" }),
+            json!({ "op": "link", "reference": "tpl:Rendering.template", "from": addr, "to": s.t }),
+            json!({ "op": "unlink", "id": addr, "end": "template", "reference": "tpl:Rendering.template", "to": s.t }),
+        ] {
+            let e = err(w.order_as(DRONE, json!([op])));
+            assert!(
+                ["tpl.rendering_readonly", "rights.denied"].contains(&eid(&e)),
+                "{addr}: {op}: {e}"
+            );
+        }
+    }
+    assert_eq!(w.obj(&d).unwrap().parts[RENDERING]["worker"], "templates");
+    assert!(
+        w.obj(&d)
+            .unwrap()
+            .texts
+            .get(TEXT_DATA)
+            .is_some_and(|t| t != "{}")
+    );
 }
 
 /// T21, T22: who ends what.

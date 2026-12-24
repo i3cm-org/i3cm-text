@@ -1261,7 +1261,12 @@ impl World {
         let mut task_checked: BTreeSet<String> = BTreeSet::new();
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
-            locals.get(&s).cloned().unwrap_or(s)
+            // as the kernel: a local name first, else every form its UUID parser takes
+            locals
+                .get(&s)
+                .cloned()
+                .or_else(|| crate::hooks::parse_uuid(&s))
+                .unwrap_or(s)
         };
         for op in &ops {
             for (id, v) in task_writes.drain(..) {

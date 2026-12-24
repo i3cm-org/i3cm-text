@@ -124,15 +124,46 @@ fn run_by_module_only(id: &str) -> String {
 /// The texts of `tpl:Rendering`.
 const RENDERING_TEXTS: [&str; 3] = [TEXT_DATA, TEXT_REJECTED, crate::legacy::TEXT_ERROR];
 
-/// Whether an id in an operation is an object id (a UUID), not the local name of an object the
-/// order created.
-fn is_uuid(s: &str) -> bool {
+/// The object id an address in an operation names, in the canonical form (lower case, with
+/// hyphens), when the kernel would read it as a UUID: the forms its UUID parser takes are 32 hex
+/// digits, 36 with hyphens, the latter in braces, or after `urn:uuid:` (in any case). Anything
+/// else is the local name of an object the order created. The kernel looks up local names first;
+/// a local name that has the form of a UUID counts as an object id here, which is the safe side.
+pub(crate) fn parse_uuid(s: &str) -> Option<String> {
     let b = s.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => *c == b'-',
-            _ => c.is_ascii_hexdigit(),
-        })
+    let hyphenated = |h: &[u8]| {
+        h.len() == 36
+            && h.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let hex: Vec<u8> = match b.len() {
+        32 if b.iter().all(u8::is_ascii_hexdigit) => b.to_vec(),
+        36 if hyphenated(b) => b.iter().copied().filter(|c| *c != b'-').collect(),
+        38 if b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]) => {
+            b[1..37].iter().copied().filter(|c| *c != b'-').collect()
+        }
+        45 if b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]) => {
+            b[9..].iter().copied().filter(|c| *c != b'-').collect()
+        }
+        _ => return None,
+    };
+    let h = String::from_utf8(hex).ok()?.to_ascii_lowercase();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
+/// Whether an address in an operation is an object id, not the local name of an object the order
+/// created.
+fn is_uuid(s: &str) -> bool {
+    parse_uuid(s).is_some()
 }
 
 pub fn guard_rendering_write(
@@ -981,4 +1012,37 @@ pub fn on_resolve(
         _ => {}
     }
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod uuid_forms {
+    use super::parse_uuid;
+
+    #[test]
+    fn every_form_the_kernel_reads() {
+        let c = "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
+        for s in [
+            c.to_string(),
+            c.to_uppercase(),
+            c.replace('-', ""),
+            c.replace('-', "").to_uppercase(),
+            format!("{{{c}}}"),
+            format!("urn:uuid:{c}"),
+            format!("URN:UUID:{}", c.to_uppercase()),
+        ] {
+            assert_eq!(parse_uuid(&s).as_deref(), Some(c), "{s}");
+        }
+        for s in [
+            "d",
+            "doc1",
+            "0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5",
+            "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5g",
+            "{0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b}",
+            "urn:uuid:0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b",
+            "urn:uid:0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+            "0b6e4f1a-2c3d4e5f-8a9b-0c1d-2e3f4a5b",
+        ] {
+            assert_eq!(parse_uuid(s), None, "{s}");
+        }
+    }
 }

@@ -1718,7 +1718,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   (two calls at the same moment): the caller repeats the call; `draft` and `publish` answer a
   repeated call without writing twice.
 - **An account that may write `tpl:Rendering` (a drone, a tenant administrator) cannot attach
-  `tpl:Rendering` by hand to a document that already exists**; it asks with `tpl:request`.
+  `tpl:Rendering` by hand to a document that already exists**, and has no other way to make an
+  existing document: `tpl:request` always creates a new document. Accounts without that right may
+  still attach the part by hand.
 - **A rejected document of the stock, once reported, cannot be retried with another edition.**
   `tpl:retry` refuses it while the kernel's failure hangs on it; the kernel's retry puts it back
   with the same `rejectedWith`, and the next drone reports it again. Retry such documents with
