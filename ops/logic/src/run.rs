@@ -505,7 +505,9 @@ fn continue_run(
     };
     let selection = if stored.get("objects").is_some() {
         let s = selection_of(params)?;
-        if !matches!(s, Selection::Objects(_)) || s.text() != stored.to_string() {
+        if !matches!(s, Selection::Objects(_))
+            || stored != serde_json::from_str::<Value>(&s.text()).unwrap_or_default()
+        {
             return Err(bad_param(
                 "objects",
                 "the list is not the one the run was started with",

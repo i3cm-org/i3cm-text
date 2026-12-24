@@ -968,6 +968,14 @@ fn cases() -> Vec<Case> {
         ("proofs", super::editions::proofs),
         ("run", super::runs::run_lifecycle),
         ("run failure", super::runs::run_failure),
+        ("U01", super::upgrade::u01),
+        ("U02", super::upgrade::u02),
+        ("U-marks", super::upgrade::marks_case),
+        ("U08", super::upgrade::u08),
+        ("U09", super::upgrade::u09),
+        ("U-runs", super::upgrade::runs_case),
+        ("U-request-rooms", super::upgrade::request_rooms_case),
+        ("U-stock", super::upgrade::stock_case),
     ]
 }
 

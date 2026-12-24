@@ -356,6 +356,7 @@ impl World {
     }
 
     /// An agent account a person invited (a delegated account).
+    #[allow(dead_code)]
     pub fn delegated(&self, id: &str) {
         self.st.borrow_mut().delegated.insert(id.into());
     }
@@ -410,6 +411,7 @@ impl World {
     }
 
     /// An object that is part of `whole` (it lies where its whole lies) and is linked at `end`.
+    #[allow(dead_code)]
     pub fn part_of(&self, whole: &str, end: &str, types: &[(&str, Value)]) -> String {
         let id = self.object(types, &[]);
         let mut st = self.st.borrow_mut();
@@ -495,16 +497,19 @@ impl World {
         self.st.borrow_mut().short_pages = Some(n);
     }
 
+    #[allow(dead_code)]
     pub fn inject_room_on_create(&self, name: &str) {
         self.st.borrow_mut().inject_room = Some(name.into());
     }
 
     /// The id of the room `inject_room_on_create` brought, once it exists.
+    #[allow(dead_code)]
     pub fn injected_room(&self) -> Option<String> {
         self.st.borrow().injected.clone()
     }
 
     /// Marks a placement as made by the placement rule (for test data built without orders).
+    #[allow(dead_code)]
     pub fn placed_by_rule(&self, id: &str, room: &str) {
         let mut st = self.st.borrow_mut();
         let o = st.objects.get_mut(id).unwrap();
@@ -592,6 +597,7 @@ impl World {
 
     /// Taking a processing type off takes its open failure along (`true`), or fails on the
     /// failure type's precondition (`false`, the default).
+    #[allow(dead_code)]
     pub fn detach_takes_failure(&self, on: bool) {
         self.detach_takes_failure.set(on);
     }
@@ -652,6 +658,7 @@ impl World {
     }
 
     /// The assignments of `holder` as (profile, room, profileRooms).
+    #[allow(dead_code)]
     pub fn assignments(&self, holder: &str) -> Vec<(String, String, bool)> {
         self.st
             .borrow()
@@ -2203,6 +2210,7 @@ impl World {
     /// The kernel's rules run over the whole stock of the tenant (after a sync that changed the
     /// module's rules), as the module's carrier; a missing right fails it with
     /// `placement.denied`, and the kernel then holds the module.
+    #[allow(dead_code)]
     pub fn rules_run(&self) -> Result<(), String> {
         let ids: Vec<String> = self.st.borrow().objects.keys().cloned().collect();
         let before = self.st.borrow().clone();
@@ -2450,7 +2458,7 @@ impl World {
                 changes
                     .iter()
                     .filter(|(_, c)| {
-                        c.types.iter().any(|x| cat.chain(x).iter().any(|y| *y == t))
+                        c.types.iter().any(|x| cat.chain(x).contains(&t))
                             && (h.kinds.is_empty() || c.kinds.iter().any(|k| h.kinds.contains(k)))
                     })
                     .map(|(id, c)| {
@@ -2612,7 +2620,7 @@ impl World {
                     let cat = self.cat.borrow();
                     o.texts
                         .keys()
-                        .filter(|x| cat.text_owners(x).iter().any(|ow| *ow == processing))
+                        .filter(|x| cat.text_owners(x).contains(&processing))
                         .cloned()
                         .collect()
                 };
@@ -2935,6 +2943,7 @@ impl World {
     }
 
     /// The hooks of phase `transaction` that ran since the log was cleared, as `op page/pages`.
+    #[allow(dead_code)]
     pub fn transaction_hooks_run(&self) -> Vec<String> {
         self.log
             .borrow()

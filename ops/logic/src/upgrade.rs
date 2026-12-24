@@ -33,10 +33,10 @@
 //!    for a run that was not through) and names edition 1 of its series.
 //! 10. `activeRoom`: the room `tpl/active`, empty and without assignments, is deleted.
 //! 11. `report`: counts the failure marks; only reads, in a call of its own. Its last call also
-//!    counts the jobs left (`jobs.left`, `jobs.frozen`, `jobs.marked`, up to 1000 each, with
-//!    `jobType`: `"free"` when all three are 0, else `"held"`), names the rooms where documents
-//!    wait for their rendering (`renderingRooms`), and tells how far the series are brought over
-//!    (`templates`, `documents`, `runs`, `activeRoom`, `stock`).
+//!     counts the jobs left (`jobs.left`, `jobs.frozen`, `jobs.marked`, up to 1000 each, with
+//!     `jobType`: `"free"` when all three are 0, else `"held"`), names the rooms where documents
+//!     wait for their rendering (`renderingRooms`), and tells how far the series are brought
+//!     over (`templates`, `documents`, `runs`, `activeRoom`, `stock`).
 //!
 //! `next` carries the version of its form (`"v": 3`); a `next` of an earlier version is refused.
 //!
@@ -1405,16 +1405,11 @@ fn handle_rendering(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), St
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_REJECTED, "content": d }));
     }
     let rejected = detail.is_some();
-    match (
+    if let (Some(e), false) = (
         &published,
         rejected && values["rejectedWith"] == json!("tpl.no_current"),
     ) {
-        (Some(e), false) => {
-            ops.push(
-                json!({ "op": "link", "reference": LINK_RENDERING_EDITION, "from": id, "to": e }),
-            );
-        }
-        _ => {}
+        ops.push(json!({ "op": "link", "reference": LINK_RENDERING_EDITION, "from": id, "to": e }));
     }
     system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
     if published.is_some() {

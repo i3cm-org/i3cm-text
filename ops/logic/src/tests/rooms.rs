@@ -148,15 +148,6 @@ pub(super) fn document(r: &Value) -> String {
     r["document"].as_str().expect("a document").to_string()
 }
 
-/// A run over the objects with `batch = '<batch>'`, its documents going to `docs`.
-pub(super) fn run(s: &Setup, who: &str, batch: &str) -> Result<Value, String> {
-    s.w.call(
-        who,
-        "startRun",
-        json!({ "template": s.t, "type": DOCUMENT, "where": format!("batch = '{batch}'"), "room": s.docs }),
-    )
-}
-
 pub(super) fn the_room(w: &World, account: &str) -> String {
     let rooms = w.rooms_named(account);
     assert_eq!(rooms.len(), 1, "one request room for {account}");
@@ -165,13 +156,6 @@ pub(super) fn the_room(w: &World, account: &str) -> String {
         Some(w.room("tpl/requests").as_str())
     );
     rooms[0].id.clone()
-}
-
-pub(super) fn requester_count(w: &World, account: &str) -> usize {
-    w.assignments(account)
-        .iter()
-        .filter(|(p, _, _)| p == "tpl:requester")
-        .count()
 }
 
 /// The index of the keeper row with these arts on this first type.

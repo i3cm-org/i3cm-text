@@ -1436,7 +1436,7 @@ fn documents_of_0_4_name_their_edition_or_get_their_rejection() {
     for d in [&made_frozen, &made_other] {
         let o = w.obj(d).unwrap();
         assert!(o.ends("edition").is_empty());
-        assert_eq!(o.parts[GENERATED]["templateHash"].is_string(), true);
+        assert!(o.parts[GENERATED]["templateHash"].is_string());
     }
     assert_eq!(total(&answers, "documents.linked"), 3);
     assert_eq!(total(&answers, "documents.rejected"), 1);
