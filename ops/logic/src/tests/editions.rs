@@ -452,6 +452,7 @@ fn the_names_of_fields_of_earlier_versions_stay_in_one_place() {
         ("rooms.rs", include_str!("../rooms.rs")),
         ("run.rs", include_str!("../run.rs")),
         ("series.rs", include_str!("../series.rs")),
+        ("tx.rs", include_str!("../tx.rs")),
         ("view.rs", include_str!("../view.rs")),
     ];
     let exempt = ["legacy.rs", "upgrade.rs", "tests.rs"];

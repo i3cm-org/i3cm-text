@@ -134,7 +134,7 @@ struct Saved {
 }
 
 /// The time of the test clock (milliseconds since the start of the world) in the kernel's form.
-fn iso(ms: u64) -> String {
+pub(super) fn iso(ms: u64) -> String {
     let secs = 36_000 + ms / 1000;
     let (day, rest) = (7 + secs / 86_400, secs % 86_400);
     format!(

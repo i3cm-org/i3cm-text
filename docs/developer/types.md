@@ -49,6 +49,7 @@ Documents point to their run: `tpl:Rendering.run` while they wait, `tpl:Generate
 |---|---|
 | `tpl:Config` | The module's configuration in a tenant (room `tpl`): `dataOperations` |
 | `tpl:UpgradeFailure` | Mark of an object `upgradeStock` passed over: `objectId`, `step`, `cause`; carries a task for `tpl:admin` |
+| `tpl:UpgradeState` | The state of `upgradeStock` at the server: the open transaction of the series it brings over (`tx`, `template`, `startedAt`); one object in `tpl` |
 | `tpl:Job`, `tpl:Settings` | Types of 0.2, kept so that `upgradeStock` can take them apart; no code creates them |
 
 ## Tasks

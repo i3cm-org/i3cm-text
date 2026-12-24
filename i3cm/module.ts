@@ -83,7 +83,7 @@ export const profiles: ProfileDef[] = [
    */
   { name: "admin", rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Config", "base:ModuleConfig"], room: "tpl" },
-    { sign: "+", art: ["read"], types: ["tpl:Settings", "tpl:UpgradeFailure", "tasks:Task"], room: "tpl" },
+    { sign: "+", art: ["read"], types: ["tpl:Settings", "tpl:UpgradeFailure", "tpl:UpgradeState", "tasks:Task"], room: "tpl" },
     { sign: "+", art: ["read", "delete"], types: ["tpl:RenderingFailure", "tpl:RunPendingFailure"], room: "root" } ] },
 
   /**
@@ -142,6 +142,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" },
     // K10 the marks of upgradeStock
     { sign: "+", art: ["create", "delete"], types: ["tpl:UpgradeFailure"], room: "tpl" },
+    // K10 the state of upgradeStock: the open transaction of the series it brings over
+    { sign: "+", art: ["create", "write", "delete"], types: ["tpl:UpgradeState"], room: "tpl" },
     // K11 upgradeStock: the settings of 0.2 into the configuration
     { sign: "+", art: ["create", "write"], types: ["tpl:Config", "base:ModuleConfig"], room: "tpl" },
     { sign: "+", art: ["delete"], types: ["tpl:Settings"], room: "tpl" },
@@ -152,6 +154,8 @@ export const profiles: ProfileDef[] = [
     // K13 publish, proof, upgradeStock: editions and their assets (only the carrier freezes), the
     // current edition of a series, the mark of a retired series of 0.4
     { sign: "+", art: ["create", "write", "delete", "freeze"], types: ["tpl:Edition", "tpl:Asset"], room: "tpl" },
+    // K13 upgradeStock: edition 1 lies in every room of its series
+    { sign: "+", art: ["place"], types: ["tpl:Edition"], room: "tpl" },
     { sign: "+", art: ["write"], types: ["tpl:Template"], room: "tpl" },
     { sign: "+", art: ["create", "delete"], types: ["tpl:Retired"], room: "tpl" } ] },
 ];

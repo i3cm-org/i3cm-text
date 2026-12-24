@@ -289,6 +289,13 @@ Mark of an object that `upgradeStock` passed over: `objectId`, `step`, `cause`. 
 room `tpl`, carries a `tasks:Task` for the role `tpl:admin`, and is passed over by every later
 call until a run with `retryFailed` deletes it.
 
+### `tpl:UpgradeState`
+
+The state of `upgradeStock` at the server: `tx` (the open transaction of the series it brings
+over), `template` and `startedAt`. One object in the room `tpl`, made by the first call that opens a
+transaction; only the carrier writes it, `tpl:admin` reads it. Should two first calls make one each,
+the oldest counts and the schedule `failRejected` deletes the others once they name nothing.
+
 ### Types kept for the stock
 
 `tpl:Job` and `tpl:Settings` (from 0.2) are still declared so that `upgradeStock` can take them
@@ -373,7 +380,7 @@ the runs of every account there.
 | `tpl:producer` | The operations drone that creates the documents of runs (`assign: "account"`) | Read `tpl:Run` and `tpl:RunPending` in `root`; create `tpl:RunAttempt` in `root` (the right to lock runs by filter and to call `stepRun` and `failRun`). No write right: it reports failed steps to the kernel under its lock. The tenant gives the drone account read rights on the selected objects separately |
 | `tpl:requester` | Runs of 0.4 (`assign: "data"`) | Read `tpl:Run` and `tpl:Job`. Assigned only by the carrier of earlier versions, at the holder's request room |
 | `tpl:author` | People who write templates | Everything in `tpl:user`. Read, write, create and delete `tpl:Template`, `tpl:Edition`, `tpl:Asset` and `tpl:Retired` in the room `tpl` and below. **No `freeze`:** only the carrier publishes |
-| `tpl:admin` | People who keep the configuration, bring the stock over and resolve failures | Read, write, create and delete `tpl:Config` and `base:ModuleConfig` in `tpl`; read `tpl:Settings`, `tpl:UpgradeFailure` and `tasks:Task` there; **read and delete `tpl:RenderingFailure` and `tpl:RunPendingFailure` in `root`**: the kernel's failure list |
+| `tpl:admin` | People who keep the configuration, bring the stock over and resolve failures | Read, write, create and delete `tpl:Config` and `base:ModuleConfig` in `tpl`; read `tpl:Settings`, `tpl:UpgradeFailure`, `tpl:UpgradeState` and `tasks:Task` there; **read and delete `tpl:RenderingFailure` and `tpl:RunPendingFailure` in `root`**: the kernel's failure list |
 | `tpl:steward` | People responsible for making documents in their rooms | Read series, editions, assets and `tpl:Retired` in `tpl` and below. Without room (assigned at the target rooms): read `tpl:Rendering`, `tpl:RenderingFailure`, `tasks:Task`, `tpl:Run`, `tpl:RunPending`, `tpl:RunPendingFailure`, `tpl:RunMissing`, `tpl:RunReport`; create `tpl:Resolve` and `tpl:RunCancel` |
 | `tpl:renderer` | The drone that renders (`assign: "account"`) | Read `tpl:Rendering` in `root`; read `tpl:Template`, `tpl:Edition`, `tpl:Asset` in `tpl` and below; create `tpl:Attempt` in `root` (the right to lock documents by filter). No write right: it reports failed attempts to the kernel under its lock |
 | `tpl:keeper` | Only the carrier `tpl:system` (`assign: "account"`) | See below |
@@ -391,10 +398,10 @@ The rows of `tpl:keeper`:
 | K7 | create, write, delete `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport` in `root`; delete `tpl:RunCancel` in `root` | writes runs in their target rooms with their parts; deletes a run whose selection never ended |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a failure and takes it off |
 | K9 | delete `dms:Document` in `root` | `discard`, and the empty document the kernel's discard leaves |
-| K10 | create, delete `tpl:UpgradeFailure` in `tpl` | the marks of `upgradeStock` |
+| K10 | create, delete `tpl:UpgradeFailure` in `tpl`; create, write, delete `tpl:UpgradeState` in `tpl` | the marks of `upgradeStock`; the id of its open transaction |
 | K11 | create, write `tpl:Config` and `base:ModuleConfig` in `tpl`; delete `tpl:Settings` in `tpl` | `upgradeStock` moves the settings of 0.2 into the configuration |
 | K12 | delete `tpl:Job` in `tpl`; place `tpl:Run` in `tpl/requests`; remove `tpl:Run` in `tpl` | `upgradeStock` takes the jobs of 0.2 apart and moves the runs of 0.1 |
-| K13 | create, write, delete, freeze `tpl:Edition` and `tpl:Asset` in `tpl`; write `tpl:Template` in `tpl`; create, delete `tpl:Retired` in `tpl` | `publish`, `proof`, `upgradeStock`: editions and their assets (only the carrier freezes), `current`, the mark of a retired series of 0.4 |
+| K13 | create, write, delete, freeze `tpl:Edition` and `tpl:Asset` in `tpl`; place `tpl:Edition` in `tpl`; write `tpl:Template` in `tpl`; create, delete `tpl:Retired` in `tpl` | `publish`, `proof`, `upgradeStock`: editions and their assets (only the carrier freezes), `current`, the mark of a retired series of 0.4 |
 
 The carrier holds no `create` on `tpl:RunCancel`: whoever cancels a run attaches it in their own
 order. The unit tests remove each row in turn and check that some case fails.
@@ -752,8 +759,9 @@ above) and tenant administrators. Others get `rights.denied` (404) and nothing i
 
 | Parameter | Type | Meaning |
 |---|---|---|
-| `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 3`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
+| `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 4`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
 | `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+| `dryRun` | boolean, optional | Only the step `templates`: every series goes through its transaction, which is ended with `dry_run` and rolled back. Nothing is written, no mark either; the last answer names the series that would fail. Not with `retryFailed` (`tpl.bad_params`) |
 | `limit` | integer 1 to 100, optional | Objects one call handles at most; default 50 |
 
 Each call does a bounded part: at most `limit` objects, at most 20 pages read, no further object
@@ -769,12 +777,29 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
    document; done, failed and incomplete jobs are deleted).
 5. `requestRooms`: a request room that holds nothing but assignments is emptied and deleted.
 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one order of its
-   own per template** (see the table above). The template leaves the room `tpl/active`. A template
-   whose assets share a name, or whose `purpose` another series in use in the room has, gets a mark
-   (`tpl.asset_name`, `tpl.purpose_taken`) instead; fix it and run with `retryFailed`. The step
-   checks this itself before the order, because a refusal by a hook would fail the whole call.
-8. **`documents`**: documents of 0.4 name their edition or get `rejectedWith` (table above).
+7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one transaction of
+   its own per template, together with its waiting documents** (see the table above). The first
+   request of the transaction makes edition 1 (in every room of the template but `tpl/active`),
+   moves the assets over to it, numbers, freezes and sets it in force for an active template, and
+   takes the template out of `tpl/active`; the next requests bring the waiting documents of the
+   series over, 100 per request (they name edition 1 or get `rejectedWith`). Then the transaction
+   ends: all of it or nothing. A transaction may stay open across calls; the module keeps its id at
+   the server in `tpl:UpgradeState` (one object in the room `tpl`), so a lost `next` does not leave
+   it behind: a new run rolls it back and begins the series again. At most one transaction of
+   `upgradeStock` is open per tenant. A template whose assets share a name, or whose `purpose`
+   another series in use in the room has, gets a mark (`tpl.asset_name`, `tpl.purpose_taken`)
+   instead; fix it and run with `retryFailed`. The step checks this itself before the transaction.
+   A request or an end the kernel refuses marks the series **in the same call**, and the step goes
+   on with the next one. A held lock (`lock.held`, `order.retry`, …) stops the call with
+   `waiting: {"id", "errorId"}`; after three calls in a row without progress the series is marked.
+   A transaction lost three times (expired, broken) marks the series with `tpl.upgrade_tx_lost`.
+   A series with more than 2 000 waiting documents is named in `largeSeries`; its documents go over
+   in the step `documents`, outside the transaction. Once a transaction ended, the documents it
+   rejected are reported to the kernel as failed for good (see [Retrying a rejected
+   document](#retrying-a-rejected-document)); what does not fit into the call, the schedule
+   `failRejected` reports.
+8. **`documents`**: documents of 0.4 the step `templates` left (of a large series, or written in
+   between) name their edition or get `rejectedWith` (table above).
 9. **`openRuns`**: every run of 0.4 without a report gets one and names edition 1.
 10. **`activeRoom`**: the room `tpl/active` is found as a room below `tpl` named `active` (a
     `base:Room` search: the kernel names only declared rooms). Empty and without assignments, it is
@@ -801,9 +826,13 @@ The answer of a call:
   "failed": 0,
   "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
   "more": true,
-  "next": { "v": 3, "step": "documents", "…": "…" }
+  "next": { "v": 4, "step": "documents", "…": "…" }
 }
 ```
+
+A call of the step `templates` may add `waiting` (a held lock it waits for) and `largeSeries` (at
+most 50 ids). A dry run answers in addition `"dryRun": true`, `wouldFail` (at most 50 entries
+`{"id", "errorId", "description"}`) and `count` (all series that would fail).
 
 The last answer of a run (without `more`) adds what is left of the stock, read only:
 
@@ -851,7 +880,12 @@ object in `skip`. Calling again with that `next` passes the object over and writ
 Kernel errors that are not about one object (`order.retry`, `module.…`, `rights.denied`,
 `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and never lead to a mark;
 repeat the call once the cause is gone. If objects fail three times with the same error id (other
-than `lock.held`) in one run, the run stops with `tpl.upgrade_systemic` (409).
+than `lock.held` and the module's own `tpl.…` findings) in one run, the run stops with
+`tpl.upgrade_systemic` (409).
+
+**Transactions of the carrier left behind.** A transaction of the carrier older than a minute that
+neither `tpl:UpgradeState` nor a run (`tpl:RunPending.tx`) names is rolled back, at the start of
+each `upgradeStock` call and once per run of the schedule `failRejected`.
 
 ## Filters and aspects
 
@@ -1654,6 +1688,7 @@ unchanged by every operation and are not in this table.
 | `tpl.not_readable` | 409 | `startRun`: an object of the list cannot be read or is of the wrong type; `stepRun`: the drone cannot read objects of the run (final) |
 | `tpl.mark_denied` | 409 | The carrier may not attach the run's mark in the target room |
 | `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`, `tpl.upgrade_systemic` | 409 | `upgradeStock`, see there |
+| `tpl.upgrade_tx_lost` | — | Cause of a mark of `upgradeStock`: the transaction of the series did not come to its end three times |
 | `tpl.check_failed` | 422 | `publish`: the draft has findings of level `error`; `params.findings` |
 | `tpl.broken_template` | 422 | The technique of an edition cannot be written; `params.reason` |
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |

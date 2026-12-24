@@ -17,7 +17,7 @@ use crate::view::{attr, attr_i64, carries, has_text, part, refs};
 use crate::{
     ATTEMPT, DEADLINE, Host, LINK_RENDERING_EDITION, LINK_RENDERING_REQUESTER, LINK_RENDERING_RUN,
     LINK_RENDERING_TEMPLATE, MODULE_TOOL, MODULE_VERSION, RENDERING, RENDERING_FAILURE, RESOLVE,
-    ROLE_STEWARD, TASK, TEXT_DATA, TEXT_REJECTED, error, error_id,
+    ROLE_STEWARD, TASK, TEXT_DATA, TEXT_REJECTED, UPGRADE_STATE, error, error_id,
 };
 
 /// The error id of a failure whose message does not start with one.
@@ -337,6 +337,7 @@ pub fn fail_rejected_op(
     caller: &dyn Host,
     system: &dyn Host,
     _params: &Value,
+    now: &str,
 ) -> Result<Value, String> {
     if caller.me() != system.me() {
         return Err(error(
@@ -345,6 +346,9 @@ pub fn fail_rejected_op(
             json!({ "op": "failRejected", "hint": "the module runs it on its own every minute" }),
         ));
     }
+    // transactions of the carrier that no state names and that are older than a minute
+    let orphans =
+        crate::tx::roll_back_orphans(system, &crate::upgrade::kept_transactions(system)?, now)?;
     let page = system.query(
         RENDERING,
         &json!({ "where": "@tpl:rejected", "limit": REJECTED_READ }),
@@ -358,6 +362,31 @@ pub fn fail_rejected_op(
         .collect();
     let pass = fail_rejected(system, &ids);
     let mut out = json!({ "reported": pass.reported, "skipped": pass.skipped });
+    if orphans > 0 {
+        out["rolledBack"] = json!(orphans);
+    }
+    // a second state of upgradeStock (two first calls at once): the oldest counts, the others go
+    // once they are empty
+    let mut states: Vec<String> = system
+        .query(UPGRADE_STATE, &json!({ "where": "", "limit": 10 }))?
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
+        .collect();
+    states.sort();
+    let mut ops = vec![];
+    for id in states.iter().skip(1) {
+        if let Ok(v) = system.get(id)
+            && attr(&v, UPGRADE_STATE, "tx").is_none_or(str::is_empty)
+        {
+            ops.push(json!({ "op": "delete", "id": id }));
+        }
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
     if pass.skipped as u64 >= REJECTED_READ {
         // the module's log: the result of the schedule's run, and the error output
         eprintln!(

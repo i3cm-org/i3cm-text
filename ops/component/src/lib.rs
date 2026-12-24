@@ -132,7 +132,7 @@ impl Guest for Tpl {
             "proof" => tpl_logic::proof(&caller, &system, p, &now()),
             "cloneAsNew" => tpl_logic::clone_as_new(&caller, &system, p),
             "upgradeStock" => tpl_logic::upgrade_stock(&caller, &system, p, &now()),
-            "failRejected" => tpl_logic::fail_rejected(&caller, &system, p),
+            "failRejected" => tpl_logic::fail_rejected(&caller, &system, p, &now()),
             // hooks
             "guardMarker" => tpl_logic::guard_marker(p),
             "guardRendering" => tpl_logic::guard_rendering(&caller, &system, p),

@@ -57,3 +57,4 @@ New records start from [the template](0000-template.md).
 | [0037](0037-the-stock-moves-per-template.md) | The stock moves per template | accepted |
 | [0038](0038-drones-lock-and-report-without-write.md) | Drones lock and report without write | accepted; changes 0035 |
 | [0039](0039-the-module-reports-the-failures-it-knows.md) | The module reports the failures it knows | accepted; changes 0035 |
+| [0040](0040-one-transaction-per-series-in-the-upgrade.md) | One transaction per series in the upgrade | accepted |

@@ -305,6 +305,18 @@ export class Generated {
  * - `cause`: the kernel's `error_id` of the failure, if known.
  * When it was marked is the object's own creation time.
  */
+/**
+ * The state of `upgradeStock` at the server: the open transaction in which it brings one series
+ * over (`tx`), the series and since when. One object in the room `tpl`; only the module's carrier
+ * writes it, and a module administrator reads it.
+ */
+@ns("tpl") @noFreeze
+export class UpgradeState {
+  tx?: string;
+  template?: string;
+  startedAt?: string;
+}
+
 @ns("tpl") @noFreeze
 export class UpgradeFailure {
   @indexed objectId!: string;

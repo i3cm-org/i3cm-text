@@ -1071,6 +1071,7 @@ fn cases() -> Vec<Case> {
         ("U-runs", super::upgrade::runs_case),
         ("U-request-rooms", super::upgrade::request_rooms_case),
         ("U-stock", super::upgrade::stock_case),
+        ("U-tx", super::upgrade::tx_case),
     ]
 }
 

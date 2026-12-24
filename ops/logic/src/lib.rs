@@ -34,6 +34,7 @@ pub mod request;
 pub mod rooms;
 pub mod run;
 pub mod series;
+pub mod tx;
 pub mod upgrade;
 pub mod view;
 
@@ -79,6 +80,8 @@ pub const CONFIG: &str = "tpl:Config";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
 pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
+/// The state of `upgradeStock` at the server: the open transaction of the series it brings over.
+pub const UPGRADE_STATE: &str = "tpl:UpgradeState";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
 pub const JOB: &str = "tpl:Job";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.

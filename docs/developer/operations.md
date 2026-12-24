@@ -82,10 +82,13 @@ on the allow-list.
 
 Brings the stock of earlier versions over, one bounded part per call, as the carrier. Call it with
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
-(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one order
-per template: series with edition 1), `documents`, `openRuns`, `activeRoom`, `report`. `next`
-carries `"v": 3`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task for
-`tpl:admin`) after one failed attempt; `retryFailed` tries the marked objects again. Until a
+(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
+transaction per template with its waiting documents: series with edition 1; the open
+transaction's id lies in `tpl:UpgradeState`), `documents`, `openRuns`, `activeRoom`, `report`.
+`next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
+for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
+again; `dryRun` tries every template in a transaction that is rolled back and names those that
+would fail. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See
 [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
 

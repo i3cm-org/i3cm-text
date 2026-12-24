@@ -947,6 +947,12 @@ impl World {
     // ----- reading -----
 
     fn view(&self, who: &str, id: &str) -> Result<Value, String> {
+        self.view_with(who, id, true)
+    }
+
+    /// The view of `id` for `who`; `cap` cuts each end to 100 ids as the kernel's view does
+    /// (`ends` pages over the whole end).
+    fn view_with(&self, who: &str, id: &str, cap: bool) -> Result<Value, String> {
         let st = self.st.borrow();
         if let Some(r) = st.rooms.get(id) {
             if !self.room_readable(&st, who, id) {
@@ -1017,7 +1023,7 @@ impl World {
         // as the kernel, at most 100 ids per end; longer ends are named in referencesTruncated
         let mut truncated = vec![];
         for (end, v) in refs.iter_mut() {
-            if v.len() > 100 {
+            if cap && v.len() > 100 {
                 v.truncate(100);
                 truncated.push(end.clone());
             }
@@ -3072,8 +3078,12 @@ impl World {
             "revive" => crate::revive(&caller, &system(), params),
             "proof" => crate::proof(&caller, &system(), params, NOW),
             "cloneAsNew" => crate::clone_as_new(&caller, &system(), params),
-            "upgradeStock" => crate::upgrade_stock(&caller, &system(), params, NOW),
-            "failRejected" => crate::fail_rejected(&caller, &system(), params),
+            "upgradeStock" => {
+                crate::upgrade_stock(&caller, &system(), params, &tx::iso(self.clock.get()))
+            }
+            "failRejected" => {
+                crate::fail_rejected(&caller, &system(), params, &tx::iso(self.clock.get()))
+            }
             "guardMarker" => crate::guard_marker(params),
             "guardRendering" => crate::guard_rendering(&caller, &system(), params),
             "guardRunWrite" => crate::guard_run_write(&caller, &system(), params),
@@ -3234,7 +3244,7 @@ impl Host for Handle<'_> {
                 ));
             }
         }
-        let v = self.w.view(&self.who, id)?;
+        let v = self.w.view_with(&self.who, id, false)?;
         let ids: Vec<Value> = v["references"][end]
             .as_array()
             .cloned()

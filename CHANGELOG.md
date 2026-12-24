@@ -22,6 +22,13 @@ locks by filter through a marker type).
 
 Changes:
 
+- **`upgradeStock` brings each template of 0.4 over in one transaction with its waiting
+  documents**: one end, all of it or nothing; a refusal marks the series in the same call and the
+  step goes on. New type `tpl:UpgradeState` keeps the id of the open transaction at the server;
+  `next` has the form `"v": 4` (earlier forms are refused). New parameter `dryRun`, new answer
+  keys `waiting`, `largeSeries`, `wouldFail`, new mark cause `tpl.upgrade_tx_lost`. Edition 1 lies
+  in every room of its template. The module's own findings no longer count towards
+  `tpl.upgrade_systemic`. Transactions of the carrier left behind are rolled back after a minute.
 - **The hook `guardRenderingWrite` and the error `tpl.rendering_readonly` are gone.** An account the
   tenant gives `write` on `tpl:Rendering` may attach the part by hand to a document that exists;
   `checkRendering` checks it in full.
