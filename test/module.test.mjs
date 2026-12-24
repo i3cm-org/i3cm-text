@@ -46,9 +46,10 @@ test("the pages main, renderings and config with level, titleKey and requires", 
   ]);
   // the module and its operations crate carry one version
   const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
-  assert.match(crate, /^0\.4\.0-/);
+  assert.match(crate, /^0\.5\.0-/);
   assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
-  assert.match(moduleTs, /minKernel: "0\.12\.7"/);
+  // the field takes MAJOR.MINOR.PATCH; the pre-release 0.13.0-alpha.1 of the kernel counts as 0.13.0
+  assert.match(moduleTs, /minKernel: "0\.13\.0"/);
 });
 
 /** The profiles of module.ts: name, assign and their rows as written. */
@@ -72,12 +73,10 @@ test("issuer and generatedReader: one row each, without a room; only the keeper 
     rows: ['{ sign: "+", art: ["read"], types: ["tpl:Generated"] }'] });
   const naming = all.filter((p) => p.rows.some((r) => r.includes('"tpl:Generated"'))).map((p) => p.name).sort();
   assert.deepEqual(naming, ["generatedReader", "keeper"]);
-  // both hooks on tpl:Rendering, as operations that run only as hooks
+  // the hook on creating tpl:Rendering, as an operation that runs only as a hook
   const code = stripComments(moduleTs);
-  for (const [op, phase] of [["guardRendering", "before"], ["checkRendering", "commit"]]) {
-    assert.ok(code.includes(`{ type: "tpl:Rendering", on: "create", phase: "${phase}", op: "${op}" }`), `hook ${op}`);
-    assert.ok(code.includes(`{ name: "${op}", hookOnly: true, impersonates: ["system"] }`), `operation ${op}`);
-  }
+  assert.ok(code.includes(`{ type: "tpl:Rendering", on: "create", phase: "before", op: "guardRendering" }`), "hook guardRendering");
+  assert.ok(code.includes(`{ name: "guardRendering", hookOnly: true, impersonates: ["system"] }`), "operation guardRendering");
 });
 
 test("every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {
@@ -162,4 +161,44 @@ test("typecat check reports no page.* and no ui.* issue", (t) => {
   const issues = JSON.parse(out).issues ?? [];
   const found = issues.filter((i) => /^(page|ui)\./.test(i.error_id)).map((i) => `${i.error_id}: ${i.description}`);
   assert.deepEqual(found, []);
+});
+
+/** The hooks of module.ts as written, one line each. */
+function hookLines() {
+  const code = stripComments(moduleTs);
+  const m = /^export\s+const\s+hooks\b[\s\S]*?\n\];/m.exec(code);
+  assert.ok(m, "module.ts declares hooks");
+  return [...m[0].matchAll(/\{\s*type:[^\n]*?op:\s*"(\w+)"\s*\}/g)].map((x) => ({ line: x[0].replace(/\s+/g, " "), op: x[1] }));
+}
+
+test("hooks: no phase commit, no freeze guard, the checks at the end of the transaction, every hook operation hookOnly", () => {
+  const hooks = hookLines();
+  assert.ok(hooks.length > 0);
+  assert.ok(hooks.every((h) => !h.line.includes('phase: "commit"')), "no hook of phase commit");
+  const ops = new Set(hooks.map((h) => h.op));
+  for (const gone of ["guardFreeze", "guardEditionDelete"]) assert.ok(!ops.has(gone), `no ${gone}`);
+  for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"]]) {
+    assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('phase: "transaction"')), `${op} on ${type} at the end of the transaction`);
+  }
+  const code = stripComments(moduleTs);
+  for (const op of ops) assert.ok(code.includes(`{ name: "${op}", hookOnly: true, impersonates: ["system"] }`), `operation ${op} runs only as a hook`);
+  // the operations of 0.4 that are gone
+  assert.ok(!code.includes('{ name: "fail"'), "no operation fail");
+  assert.doesNotMatch(code, /placements/, "no placement rule");
+  assert.doesNotMatch(code, /"tpl\/active"/, "no room tpl/active");
+});
+
+test("only the keeper deletes tpl:Rendering or freezes tpl:Edition; runner and producer as declared", () => {
+  const all = profiles();
+  for (const p of all.filter((x) => x.name !== "keeper")) {
+    for (const r of p.rows) {
+      const del = /"delete"/.test(r) && /"tpl:Rendering"/.test(r);
+      const freeze = /"freeze"/.test(r) && /"tpl:Edition"/.test(r);
+      assert.ok(!del && !freeze, `${p.name}: ${r}`);
+    }
+  }
+  const by = (n) => all.find((p) => p.name === n);
+  assert.equal(by("runner").assign, "person");
+  assert.equal(by("producer").assign, "account");
+  assert.deepEqual(by("user").rows, ['{ sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"] }']);
 });

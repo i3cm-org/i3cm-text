@@ -22,9 +22,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       cargo-dir: ops
-      # The kernel the module is built against: the tag of release 0.12.7, the module's minKernel
-      # (the component still uses WIT i3cm:module@0.11.0, which that kernel runs).
-      kernel-ref: v0.12.7
+      # The kernel the module is built against: the tag of 0.13.0-alpha.1, which counts as the
+      # module's minKernel 0.13.0 (the component still uses WIT i3cm:module@0.11.0, which that
+      # kernel runs).
+      kernel-ref: v0.13.0-alpha.1
       typecat: true
       # tpl requires dms and tasks: typecat checks against their published packages, and the
       # package of tpl names them.

@@ -1,86 +1,154 @@
-import { ns, hasContent, texts, noGrep, noSearch, indexed, noFreeze, movesWithHost, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, noGrep, noSearch, indexed, noFreeze, movesWithHost, partOf, requires, retries, failureContext, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, ModuleConfig } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
 /**
- * A document template. Its content is the template file: a Typst source (`engine` typst, output
- * PDF), a Word or OpenDocument text with tags (`engine` docx or odt, output itself or PDF), or a
- * LaTeX source (`engine` latex, output PDF). All formats are offered alike. Each save is a version;
- * a rendering records the template's state (`templateHash`) and is made only from that state.
- * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
+ * A template series: what a template is for (`name`, `kind`, `purpose`, `forType`), and which of
+ * its editions (`tpl:Edition`) is in force (`current`). The series itself is never frozen; its
+ * editions are. A series without `current` has only a draft. A series that is no longer offered
+ * carries `tpl:Retired`.
  * - `forType`: offered on objects of this type;
- * - `titlePattern`: title and file name of generated documents, e.g. `Rechnung {number}`
- *   (`{name}` takes a field of the data, `{invoice.number}` a path of up to three keys);
- * - texts `description` (for people) and `sample` (example data, JSON, for previews and checks).
+ * - `purpose`: what the series is for, set by the module that brings it (`accounting:invoice`); a
+ *   module finds its base template by it. Unique per room among series that are not retired
+ *   (checked by the hook `checkTemplate`).
+ * The other attributes, the content and the texts are kept for the stock of 0.4: only
+ * `upgradeStock` reads them, to make edition 1 of the series.
  */
 @ns("tpl") @hasContent()
 @texts("description:text/markdown", "sample:application/json")
 export class Template {
   @indexed name!: string;
   @indexed kind!: Enum<"letter" | "invoice" | "dunning" | "minutes" | "report" | "other">;
-  engine!: Enum<"typst" | "docx" | "odt" | "latex">;
-  output!: Enum<"pdf" | "docx" | "odt">;
-  /**
-   * DOCX or ODT to PDF: `office` (default) converts with LibreOffice in a drone (worker
-   * `templates-office`), `worker` with the built-in converter of the worker `templates`.
-   */
-  pdfRoute?: Enum<"office" | "worker">;
-  pdfStandard?: string;
-  /**
-   * An electronic invoice (EN 16931, CII) embedded in the PDF as Factur-X / ZUGFeRD: profile
-   * `factur-x-en16931` or `factur-x-basic`. Only with engine typst and output pdf; the PDF is
-   * PDF/A-3b. The data must then be an invoice in the fixed form (see the README); its amounts
-   * are computed by the worker, not taken from the data.
-   */
-  eInvoice?: Enum<"factur-x-en16931" | "factur-x-basic">;
-  locale?: string;
-  dataRule?: string;
-  @indexed forType?: string;
-  titlePattern?: string;
-  @indexed status!: Enum<"draft" | "active" | "retired">;
-  /**
-   * What the template is for, set by the module that brings it (`accounting:invoice`): a
-   * module finds its base template by it when it is activated or upgraded and creates the
-   * template only if none with this purpose exists in the room. One template per purpose
-   * and room by convention; the kernel does not enforce it.
-   */
   @indexed purpose?: string;
-}
-
-/** A file a template uses (logo, font, Typst include, image), by the name the template uses. Part of the template. */
-@ns("tpl") @hasContent()
-export class Asset {
-  @partOf template!: Ref<Template, "assets">;
-  @indexed name!: string;
+  @indexed forType?: string;
+  /** the edition in force; none while the series has only a draft */
+  current?: Ref<Edition, "currentOf", "0..1">;
+  /** kept for the stock of 0.4 */
+  engine?: Enum<"typst" | "docx" | "odt" | "latex">;
+  /** kept for the stock of 0.4 */
+  output?: Enum<"pdf" | "docx" | "odt">;
+  /** kept for the stock of 0.4 */
+  pdfRoute?: Enum<"office" | "worker">;
+  /** kept for the stock of 0.4 */
+  pdfStandard?: string;
+  /** kept for the stock of 0.4 */
+  eInvoice?: Enum<"factur-x-en16931" | "factur-x-basic">;
+  /** kept for the stock of 0.4 */
+  locale?: string;
+  /** kept for the stock of 0.4 */
+  dataRule?: string;
+  /** kept for the stock of 0.4 */
+  titlePattern?: string;
+  /** kept for the stock of 0.4: a template of 0.4 that `upgradeStock` has not brought over yet */
+  @indexed status?: Enum<"draft" | "active" | "retired">;
 }
 
 /**
- * A document still to be made from a template, attached to the `dms:Document` that the caller
- * creates without content, with the caller's own rights, when it is requested (`tpl:request`, or an
- * order of the caller's own that the hooks of this type check): the template, the worker, the
- * template's state and the data, read with the rights of the person who asked for it when they
- * asked, or given by the caller (text `renderingData`). A drone takes open ones by lock (`@tpl:openRenderings`,
- * `@tpl:openOfficeRenderings` or `@tpl:openLatexRenderings`, by worker), renders them and stores
- * the result: the content is set, this part is taken off and `tpl:Generated` attached. A failure
- * keeps the error (text `renderingError`); a final one (`state` failed) carries a `tasks:Task` for
- * the role `tpl:steward`. Title, date, room and the objects concerned are those of the document.
+ * One state of a series: the template file (content), its technique and its parts (`tpl:Asset`).
+ * States without a field of their own: a draft is not frozen; a published edition is frozen and
+ * numbered (`publish`); a proof is frozen and carries `proof` (`proof`); the edition in force is
+ * the target of `current` of its series. Only the module's carrier freezes an edition. A document
+ * points to the edition it is made from, so a new edition never changes a waiting document.
+ * - `engine`, `output`: a Typst source (typst, pdf), a Word or OpenDocument text with tags (docx
+ *   or odt, output itself or pdf), or a LaTeX source (latex, pdf);
+ * - `pdfRoute`: DOCX or ODT to PDF: `office` (default) with LibreOffice in a drone (worker
+ *   `templates-office`), `worker` with the built-in converter of the worker `templates`;
+ * - `eInvoice`: an electronic invoice (EN 16931, CII) embedded as Factur-X / ZUGFeRD; only with
+ *   engine typst and output pdf, PDF/A-3b;
+ * - `dataRule`: JSON, how the data of the document are read (see MODULE.md);
+ * - `titlePattern`: title and file name of documents, e.g. `Invoice {number}`;
+ * - `legacyHash`: only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for;
+ * - texts `description` (for people) and `sample` (example data, JSON, used by `proof`).
  */
-@ns("tpl") @requires(Document) @movesWithHost
-@texts("renderingData:application/json", "renderingError:text/plain")
-@noGrep("renderingData", "renderingError") @noSearch("renderingData", "renderingError")
+@ns("tpl") @hasContent()
+@texts("description:text/markdown", "sample:application/json")
+export class Edition {
+  template!: Ref<Template, "editions">;
+  /** given at publication (1, 2, 3 ...); a draft and a proof have none */
+  @indexed number?: Int;
+  engine!: Enum<"typst" | "docx" | "odt" | "latex">;
+  output!: Enum<"pdf" | "docx" | "odt">;
+  pdfRoute?: Enum<"office" | "worker">;
+  pdfStandard?: string;
+  eInvoice?: Enum<"factur-x-en16931" | "factur-x-basic">;
+  locale?: string;
+  dataRule?: string;
+  titlePattern?: string;
+  /** a proof edition: frozen, never numbered, never current */
+  proof?: boolean;
+  /** only on edition 1 made by upgradeStock: the template hash of 0.4 it stands for */
+  @indexed legacyHash?: string;
+}
+
+/**
+ * A file an edition uses (logo, font, Typst include, image), by the name the template uses. Part
+ * of its edition; `template` holds the assets of templates of 0.4 until `upgradeStock` moves them
+ * to edition 1.
+ */
+@ns("tpl") @hasContent()
+export class Asset {
+  @partOf edition?: Ref<Edition, "assets">;
+  /** kept for the stock of 0.4 */
+  @partOf template?: Ref<Template, "assets">;
+  @indexed name!: string;
+  /** `asset` (default): an input of the worker; `attachment`: a file that goes along */
+  role?: Enum<"asset" | "attachment">;
+}
+
+/**
+ * The series is no longer offered: `request` and `startRun` refuse it. Attached and taken off by
+ * whoever may write the series (`retire`, `revive`). `retiredBy` is as stated by whoever attached
+ * it (the hook `checkTemplate` only asks that it names an account that wrote it); the kernel's
+ * version list is authoritative.
+ */
+@ns("tpl") @requires(Template)
+export class Retired {
+  @indexed retiredSince!: DateTime;
+  reason?: string;
+  retiredBy?: Ref<Carrier, "retiredTemplates", "0..n">;
+}
+
+/**
+ * A document still to be made, attached to the `dms:Document` that the caller creates without
+ * content when it is requested (`tpl:request`, or an order of the caller's own that the hooks of
+ * this type check): the series, the edition it is made from, the worker and the data, read with
+ * the rights of the person who asked when they asked, or given by the caller (text
+ * `renderingData`). A drone takes it by lock (`@tpl:toRender`, `@tpl:toRenderOffice` or
+ * `@tpl:toRenderLatex`, by worker), renders it and stores the result: the content is set, this
+ * part is taken off and `tpl:Generated` attached. It is the processing type of the drones: the
+ * kernel counts failed attempts and, at the third or a final one, attaches
+ * `tpl:RenderingFailure` (failure context `tpl:render`). An error the module knew when it accepted
+ * the request (a limit of the processing) stands in `rejectedWith`, with the text `rejectedDetail`;
+ * the drone reports it as final. A document waiting here cannot be frozen.
+ */
+@ns("tpl") @requires(Document) @movesWithHost @noFreeze
+@retries(3) @failureContext("render")
+@texts("renderingData:application/json", "rejectedDetail:text/plain", "renderingError:text/plain")
+@noGrep("renderingData", "rejectedDetail", "renderingError") @noSearch("renderingData", "rejectedDetail", "renderingError")
 export class Rendering {
   template!: Ref<Template, "renderings">;
+  /** the edition it is made from; required for every new rendering (hook `checkRendering`) */
+  edition?: Ref<Edition, "renderings", "0..n">;
   /** who asked for it; empty for a request of 0.2 whose account could not be read */
   requestedBy?: Ref<Carrier, "requestedRenderings", "0..n">;
-  @indexed state!: Enum<"open" | "failed">;
-  /** the worker that renders it, chosen at request: `templates`, `templates-office` or `templates-latex` */
+  /** the worker that renders it: `templates`, `templates-office` or `templates-latex` */
   @indexed worker!: string;
   requestedAt!: DateTime;
-  /** the template's state at the request: sha256 over the file, the rendering attributes and the assets (see MODULE.md) */
-  templateHash!: string;
   /** missing when no data are kept (a limit of the processing was reached at the request) */
   dataHash?: string;
-  attempts!: Int;
+  /** a proof of a draft (`tpl:proof`) */
+  proof?: boolean;
+  /** the batch run that made it */
+  run?: Ref<Run, "runRenderings", "0..n">;
+  /** an error the module knew when it accepted the request: the drone reports it as final */
+  @indexed rejectedWith?: string;
+  /** kept for the stock of 0.4 */
+  @indexed state?: Enum<"open" | "failed">;
+  /** kept for the stock of 0.4 */
+  templateHash?: string;
+  /** kept for the stock of 0.4 */
+  attempts?: Int;
+  /** kept for the stock of 0.4 */
   @indexed errorId?: string;
 }
 
@@ -111,41 +179,77 @@ export class Job {
 }
 
 /**
- * Marks that a drone may work on a rendering. A drone may create it (and so lock documents with
- * `tpl:Rendering`) but never writes the rendering itself; `renderInput`, `store` and `fail` accept
- * only callers that may create it. It is never attached: its only purpose is the right.
- */
-@ns("tpl") @requires(Rendering)
-export class Attempt {
-  note?: string;
-}
-
-/**
- * Marks who may end a failed rendering (`retry`, `discard`): whoever may create it, the role
- * `tpl:steward`. It is never attached: its only purpose is the right.
- */
-@ns("tpl") @requires(Rendering)
-export class Resolve {
-  note?: string;
-}
-
-/**
- * A batch over a filter: one document per object (serial letters, dunning runs). The run holds
- * its documents (`renderedDocuments`, linked when they are requested; not `documents`, the end
- * every object has as the target of `dms:Document.concerns`); how far it is tells the operation
- * `runState`. The run keeps no counters besides `total`, so that documents finishing at the same
- * time never race for it. `jobs` holds the jobs of 0.2 until `upgradeStock` has taken them apart.
+ * A batch run: one document per selected object (serial letters, dunning runs). `startRun` creates
+ * it through the module's carrier in the target room, with the edition in force, the ids selected
+ * (text `selected`, at most 20 000, in a fixed order), how they were selected (`selection`) and the
+ * mark of the module that asks (`mark`). While it carries `tpl:RunPending`, the operations drone
+ * creates its documents portion by portion (`tpl:stepRun`); `created` counts how many leading ids
+ * of `selected` have their documents, written with each portion. Its documents point to it
+ * (`runRenderings` while they wait, `runDocuments` once made). Only the module's carrier writes a
+ * run. Runs of 0.4 hold their documents at `renderedDocuments` and keep `filter` and `cursor`.
  */
 @ns("tpl")
+@texts("selected:application/json", "selection:application/json", "mark:application/json")
+@noGrep("selected", "mark") @noSearch("selected", "mark")
 export class Run {
   template!: Ref<Template, "runs">;
+  /** the edition the documents are made from, resolved at the start */
+  edition?: Ref<Edition, "runs", "0..n">;
   requestedBy!: Ref<Carrier, "requestedTemplateRuns">;
-  filter!: string;
   requestedAt!: DateTime;
+  /** number of ids in `selected` (so far, while selecting) */
   total!: Int;
-  /** where the next page starts (`next` of the last call); a page is taken only once */
+  /** the room the documents go to (room id) */
+  targetRoom?: string;
+  documentDate?: LocalDate;
+  /** while the selection is being collected: where the next call continues; empty once complete */
+  selectedUntil?: string;
+  /** how many leading ids of `selected` have their documents */
+  created?: Int;
+  /** kept for runs of 0.4 */
+  filter?: string;
+  /** kept for runs of 0.4 */
   cursor?: string;
+  /** kept for runs of 0.4: their documents */
   renderedDocuments!: Ref<Document, "templateRun", "0..n">[];
+}
+
+/**
+ * Work for the operations drone: create the documents of the run (`tpl:stepRun`). The processing
+ * type of that drone: the kernel attaches `tpl:RunPendingFailure` (failure context `tpl:run`) at
+ * the third or a final failure. Phase `check` reads every selected object first; phase `create`
+ * makes the documents; `done` is the position in `selected` up to which the phase has handled the
+ * ids. `tx` stays empty in this version.
+ */
+@ns("tpl") @requires(Run) @noFreeze @retries(3) @failureContext("run")
+export class RunPending {
+  @indexed phase!: Enum<"check" | "create">;
+  done!: Int;
+  tx?: string;
+}
+
+/** What `stepRun` found missing: text `missing`, a JSON list of at most 1 000 `{id, reason}`;
+ *  `count` is the full number. */
+@ns("tpl") @requires(Run)
+@texts("missing:application/json")
+@noGrep("missing") @noSearch("missing")
+export class RunMissing {
+  count!: Int;
+}
+
+/** Stays after the end of a run: how many documents it made and how it ended (`closed`: a run of
+ *  0.4 ended by `upgradeStock`). */
+@ns("tpl") @requires(Run)
+export class RunReport {
+  created!: Int;
+  @indexed outcome!: Enum<"created" | "cancelled" | "closed">;
+  endedAt!: DateTime;
+}
+
+/** Whoever asked for the run wants it stopped; the next `stepRun` ends it. */
+@ns("tpl") @requires(Run)
+export class RunCancel {
+  note?: string;
 }
 
 /**
@@ -167,16 +271,24 @@ export class Settings {
 
 /**
  * Attached to a document made from a template: what made it, so that it can be checked and made
- * again. A module that asked for documents finds its finished ones by its own mark and
- * `generatedAt.exists()` (its drone account needs `tpl:generatedReader` there).
+ * again. New documents name their edition; documents of 0.4 keep `template` and `templateHash`
+ * (the edition of 0.4 they stand for has that hash as `legacyHash`). A module that asked for
+ * documents finds its finished ones by its own mark and `generatedAt.exists()` (its drone account
+ * needs `tpl:generatedReader` there).
  */
 @ns("tpl") @requires(Document) @movesWithHost
 export class Generated {
-  template!: Ref<Template, "generated", "0..n">;
-  /** the template's state it was made from (see `Rendering.templateHash`) */
-  templateHash!: string;
+  edition?: Ref<Edition, "generated", "0..n">;
+  /** documents of 0.4 only */
+  template?: Ref<Template, "generated", "0..n">;
+  /** documents of 0.4 only: the template's state they were made from */
+  templateHash?: string;
   dataHash!: string;
   engine!: string;
+  /** the worker's version */
+  toolVersion?: string;
+  /** the batch run that made it */
+  run?: Ref<Run, "runDocuments", "0..n">;
   /** when the content was set; missing on documents made before 0.4 */
   @indexed generatedAt?: DateTime;
 }
@@ -188,8 +300,8 @@ export class Generated {
  * module's administrators read it. Every later call of `upgradeStock` passes a marked object
  * over, until a run with `retryFailed` deletes the marks with their tasks and tries the objects
  * again.
- * - `objectId`: the id of the object (a job or a run);
- * - `step`: the step in which it failed (`jobs` or `runs`);
+ * - `objectId`: the id of the object (a job, a run, a template or a document);
+ * - `step`: the step in which it failed (`jobs`, `runs`, `templates`, `documents`, `openRuns`);
  * - `cause`: the kernel's `error_id` of the failure, if known.
  * When it was marked is the object's own creation time.
  */
@@ -198,4 +310,23 @@ export class UpgradeFailure {
   @indexed objectId!: string;
   step!: string;
   cause?: string;
+}
+
+/**
+ * Marks that a drone may work on a rendering. A drone may create it (and so lock documents with
+ * `tpl:Rendering`); `renderInput` and `store` accept only callers that may create it. It is never
+ * attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Rendering)
+export class Attempt {
+  note?: string;
+}
+
+/**
+ * Marks who may end a failed rendering (`retry`, `discard`) or a failed run (`retryRun`,
+ * `cancelRun`): whoever may create it, the role `tpl:steward`. It is never attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Rendering, Run)
+export class Resolve {
+  note?: string;
 }

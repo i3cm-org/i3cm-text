@@ -1,37 +1,34 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.4.0-alpha.1", minKernel: "0.12.7" };
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.1", minKernel: "0.13.0" };
 
 /**
- * `tpl` holds templates in every status, their assets, `tpl:Config` and the marks of
- * `upgradeStock`; `tpl/active` holds the active templates in addition (placed by the rule below);
- * `tpl/requests` holds one request room per account that started a run, with its runs (it goes
- * once runs no longer lie there). Documents lie where they go, from the request on: in the room
- * the caller names, else in the room of the first object they concern.
+ * `tpl` holds the template series, their editions with their assets, `tpl:Config` and the marks of
+ * `upgradeStock`; a tenant may add rooms below it, and a series is used by whoever holds `tpl:user`
+ * at its room. `tpl/requests` holds the request rooms of runs of 0.4 (no new ones). Documents lie
+ * where they go, from the request on: in the room the caller names, else in the room of the first
+ * object they concern. A batch run lies in its target room.
  *
  * Who writes: the caller creates a document it asks for with its own rights (`dms:Document` and
- * `tpl:Rendering`, and the mark of a module that asks); the module's carrier `system` creates the
- * documents of a run, sets the content (`store`), records failures (`fail`), ends failed documents
- * (`retry`, `discard`) and brings the stock over (`upgradeStock`).
+ * `tpl:Rendering`, and the mark of a module that asks); an author writes drafts of editions with
+ * its own rights. The module's carrier `system` publishes (only it freezes an edition), makes
+ * proofs, creates batch runs and their documents, sets the content (`store`), ends failed
+ * documents (`retry`, `discard`), writes the task of a failure and brings the stock over
+ * (`upgradeStock`). The kernel counts failed attempts and attaches the failure types.
  */
-export const rooms: string[] = ["tpl", "tpl/active", "tpl/requests"];
-
-/** An active template lies in `tpl/active` as well; its assets follow as parts. */
-export const placements = [
-  { name: "activeTemplate", type: "tpl:Template", on: "status", is: ["active"],
-    action: "place", target: "@tpl/active", fallback: "@tpl" },
-];
+export const rooms: string[] = ["tpl", "tpl/requests"];
 
 export const profiles: ProfileDef[] = [
-  /** Uses active templates and their assets. */
+  /** Uses the series of the room it is assigned at (`tpl` or a room below it): reads series,
+   *  editions, assets and the mark of a retired series. Only the edition in force is used. */
   { name: "user", rights: [
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Asset"], room: "tpl/active" } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"] } ] },
 
   /**
    * Asks for documents: attaches `tpl:Rendering` to a document it creates. Its right names no room:
    * the tenant assigns it at the rooms where documents are made, to persons and to accounts that
    * ask (also to the carrier of a module that asks with its carrier). Whoever asks also needs to
-   * create `dms:Document` there and `tpl:user` for the template. It reads neither the rendering's
+   * create `dms:Document` there and `tpl:user` for the series. It reads neither the rendering's
    * data nor `tpl:Generated`; `tpl:state` tells how far a document is.
    */
   { name: "issuer", assign: "person", rights: [
@@ -46,68 +43,97 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["tpl:Generated"] } ] },
 
   /**
-   * Own runs (and the jobs of 0.2 until they are brought over). Only the module's carrier assigns
-   * it, at the holder's own request room; its rights name no room, so they act only where it is
-   * assigned.
+   * Starts batch runs (`startRun`) in the rooms it is assigned at, and stops its own (`cancelRun`,
+   * `tpl:RunCancel`). `create` on `tpl:Run` is only the right `startRun` asks for: a run is created
+   * by the module's carrier. Whoever starts a run also needs what asking for a document needs
+   * there (`tpl:issuer`, `dms:Document`).
+   */
+  { name: "runner", assign: "person", rights: [
+    { sign: "+", art: ["create"], types: ["tpl:Run"] },
+    { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:RunPending", "tpl:RunReport", "tpl:RunMissing"] },
+    { sign: "+", art: ["create"], types: ["tpl:RunCancel"] } ] },
+
+  /**
+   * For the operations drone that creates the documents of batch runs (`stepRun`). `write` on
+   * `tpl:RunPending` is only for reporting failed attempts to the kernel; a hook refuses every
+   * other write. It reads no data of other modules: the tenant gives the drone account the rights
+   * to read the selected objects through other profiles.
+   */
+  { name: "producer", assign: "account", rights: [
+    { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:RunPending"], room: "root" },
+    { sign: "+", art: ["write"], types: ["tpl:RunPending"], room: "root" } ] },
+
+  /**
+   * Runs of 0.4 (and the jobs of 0.2 until they are brought over). Only the module's carrier
+   * assigned it, at the holder's own request room; it assigns it no more.
    */
   { name: "requester", assign: "data", rights: [
     { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:Job"] } ] },
 
-  /** Writes templates and their assets, in every status. */
+  /** Writes series, drafts of editions and their assets, and retires series. No `freeze`: only the
+   *  module's carrier publishes. */
   { name: "author", includes: ["tpl:user"], rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" } ] },
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" } ] },
 
   /**
    * Keeps the module's configuration and brings the stock of earlier versions over
-   * (`upgradeStock`); reads the marks of `upgradeStock` with their tasks.
+   * (`upgradeStock`); reads the marks of `upgradeStock` with their tasks; sees and resolves the
+   * failures of renderings and runs in the kernel's failure list.
    */
   { name: "admin", rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["tpl:Config", "base:ModuleConfig"], room: "tpl" },
-    { sign: "+", art: ["read"], types: ["tpl:Settings", "tpl:UpgradeFailure", "tasks:Task"], room: "tpl" } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Settings", "tpl:UpgradeFailure", "tasks:Task"], room: "tpl" },
+    { sign: "+", art: ["read", "delete"], types: ["tpl:RenderingFailure", "tpl:RunPendingFailure"], room: "root" } ] },
 
   /**
-   * Responsible for the process of making documents: sees failed documents with their data and
-   * error and their tasks, and ends them with `retry` or `discard`. Its rights on renderings and
-   * tasks name no room: the tenant assigns it per room, in the rooms where documents are made, and
-   * it acts there only.
+   * Responsible for the process of making documents: sees failed documents and runs with their
+   * data, error and tasks, and ends them with `retry`, `discard`, `retryRun` or `cancelRun`. Its
+   * rights on renderings, runs and tasks name no room: the tenant assigns it per room, in the rooms
+   * where documents are made, and it acts there only.
    */
   { name: "steward", rights: [
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
-    { sign: "+", art: ["read"], types: ["tpl:Rendering", "tasks:Task"] },
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" },
+    { sign: "+", art: ["read"], types: ["tpl:Rendering", "tpl:RenderingFailure", "tasks:Task"] },
+    { sign: "+", art: ["read"], types: ["tpl:Run", "tpl:RunPending", "tpl:RunPendingFailure", "tpl:RunMissing", "tpl:RunReport"] },
     { sign: "+", art: ["create"], types: ["tpl:Resolve"] } ] },
 
   /**
    * For the drone that renders. It reads only the part `tpl:Rendering` of a document, wherever the
-   * document lies, and locks it through the right to create `tpl:Attempt`.
+   * document lies, and locks it through the right to create `tpl:Attempt`. `write` on
+   * `tpl:Rendering` is only for reporting failed attempts to the kernel; a hook refuses every other
+   * write.
    */
   { name: "renderer", assign: "account", rights: [
     { sign: "+", art: ["read"], types: ["tpl:Rendering"], room: "root" },
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Asset"], room: "tpl" },
+    { sign: "+", art: ["write"], types: ["tpl:Rendering"], room: "root" },
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset"], room: "tpl" },
     { sign: "+", art: ["create"], types: ["tpl:Attempt"], room: "root" } ] },
 
   /** Only for the module's carrier `system`. */
   { name: "keeper", assign: "account", rights: [
-    // K1 reads everything: templates, documents, the objects a request concerns, room objects
+    // K1 reads everything: series, editions, documents, the objects a request concerns, rooms
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
-    // K2 creates the documents of a run (and of the jobs of 0.2) without content where the caller
-    // may file them, sets their content and attaches tpl:Generated; `request` no longer creates
-    // through the carrier
+    // K2 creates the documents of a run and of a proof without content where the caller may file
+    // them, sets their content and attaches tpl:Generated
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Document", "tpl:Generated"], room: "root" },
     // K3 attaches, writes and takes off tpl:Rendering
     { sign: "+", art: ["create", "write", "delete"], types: ["tpl:Rendering"], room: "root" },
     // K3 takes off a marker type attached by mistake
     { sign: "+", art: ["delete"], types: ["tpl:Attempt", "tpl:Resolve"], room: "root" },
-    // K4 the placement rule activeTemplate: the carrier needs `place` in the target room for the
-    // template's types; the rule takes its own placement back without `remove`
-    { sign: "+", art: ["place"], types: ["tpl:Template"], room: "tpl/active" },
-    // K5 creates request rooms and deletes an empty one (also upgradeStock, step requestRooms)
+    // K4 upgradeStock, step activeRoom: takes series out of the room tpl/active of 0.4 and deletes
+    // that room (a room below tpl)
+    { sign: "+", art: ["remove"], types: ["tpl:Template", "tpl:Retired"], room: "tpl" },
+    { sign: "+", art: ["delete"], types: ["base:Room"], room: "tpl" },
+    // K5 deletes an empty request room of 0.4 (upgradeStock, step requestRooms)
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
-    // K6 assigns `requester` at a request room, and ends the assignments of an empty one
+    // K6 ends the assignments of an empty request room of 0.4
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl/requests" },
-    // K7 runs, with the end `renderedDocuments` (`discard` unlinks a document from its run)
-    { sign: "+", art: ["write", "create"], types: ["tpl:Run"], room: "tpl" },
-    // K8 attaches the task of a final failure and takes it off: the ends a person set on it are
-    // unlinked first (write), a deadline taken off before the task
+    // K7 batch runs in their target rooms, with their parts; deletes a run whose selection never
+    // ended
+    { sign: "+", art: ["create", "write", "delete"], types: ["tpl:Run", "tpl:RunPending", "tpl:RunMissing", "tpl:RunReport"], room: "root" },
+    { sign: "+", art: ["delete"], types: ["tpl:RunCancel"], room: "root" },
+    // K8 attaches the task of a failure and takes it off: the ends a person set on it are unlinked
+    // first (write), a deadline taken off before the task
     { sign: "+", art: ["create", "write", "delete"], types: ["tasks:Task"], room: "root" },
     { sign: "+", art: ["delete"], types: ["tasks:Deadline"], room: "root" },
     // K9 discard: deletes documents still waiting or failed
@@ -120,7 +146,12 @@ export const profiles: ProfileDef[] = [
     // K12 upgradeStock: takes the jobs of 0.2 apart, moves the runs of 0.1 into request rooms
     { sign: "+", art: ["delete"], types: ["tpl:Job"], room: "tpl" },
     { sign: "+", art: ["place"], types: ["tpl:Run"], room: "tpl/requests" },
-    { sign: "+", art: ["remove"], types: ["tpl:Run"], room: "tpl" } ] },
+    { sign: "+", art: ["remove"], types: ["tpl:Run"], room: "tpl" },
+    // K13 publish, proof, upgradeStock: editions and their assets (only the carrier freezes), the
+    // current edition of a series, the mark of a retired series of 0.4
+    { sign: "+", art: ["create", "write", "delete", "freeze"], types: ["tpl:Edition", "tpl:Asset"], room: "tpl" },
+    { sign: "+", art: ["write"], types: ["tpl:Template"], room: "tpl" },
+    { sign: "+", art: ["create", "delete"], types: ["tpl:Retired"], room: "tpl" } ] },
 ];
 
 export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }];
@@ -130,73 +161,133 @@ export const carriers: CarrierDef[] = [{ name: "system", profiles: ["keeper"] }]
  * For callers:
  * - `request {template, object?, objects?, data?, room?, title?, documentDate?, mark?}` reads the
  *   data with the caller's rights (or takes `data`) and creates the document without content, with
- *   `tpl:Rendering` and the mark of the module that asks, in one order of the caller; answers
- *   `{document, title, dataHash, state}`;
- * - `startRun {template, type, filter? | where?, after?, limit?, run?, documentDate?}` does the
- *   same for each object the caller may read (at most 50 per call; continue with `after` and
- *   `run`); answers `{run, documents, failed, skipped, next}`;
+ *   `tpl:Rendering` naming the edition in force and the mark of the module that asks, in one order
+ *   of the caller; answers `{document, title, dataHash, state}`;
+ * - `startRun {template, room, type, where? | filter? | objects?, documentDate?, mark?, run?,
+ *   after?}` selects the objects for a batch run in the target room; the operations drone then
+ *   creates the documents (`stepRun`); `cancelRun {run}` stops it, `retryRun {run}` starts a
+ *   failed one again;
  * - `state {document}` and `runState {run, after?}` tell how far a document or a run is;
- * - `retry {document? | documents?}` and `discard {document? | documents?}` end failed documents
- *   (`tpl:steward`; `discard` also whoever asked for them).
+ * - `retry {document? | documents?, edition?}` and `discard {document? | documents?}` end failed
+ *   documents (`tpl:steward`; `discard` also whoever asked for them).
+ * For authors:
+ * - `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`
+ *   maintain series and their editions.
  * For drones:
  * - `renderInput {id}` answers the worker, its task and the input objects;
  * - `store {id, status: "done", upload, mediaType, filename?, metrics?, toolVersion?}` sets the
- *   result as the document's content and attaches `tpl:Generated`;
- * - `fail {id, status: "failed" | "retry", errorId, description, hint?}` records a failure.
+ *   result as the document's content and attaches `tpl:Generated`; failed attempts go to the
+ *   kernel (`POST /v1/objects/{id}/fail`);
+ * - `stepRun {id, tx?, portion}` and `failRun {id, tx?, kind, error}` for the operations drone.
  * For module administrators:
  * - `upgradeStock {next?, limit?, retryFailed?}` brings the stock of earlier versions over, one
  *   budgeted part per call; call it again with `next` while the answer says `more`.
- * Hook only:
- * - `guardFreeze` refuses to freeze a document while it carries `tpl:Rendering`;
- * - `guardMarker` refuses to create or attach `tpl:Attempt` or `tpl:Resolve`, which only mark a
- *   right that `may` asks for;
- * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
- *   identity may not write, or that has content or `tpl:Generated`;
- * - `checkRendering` checks, at the end of the operation and in the identity of its caller,
- *   every document `tpl:Rendering` was created or attached on by someone else than the module's
- *   carrier: template, its state, worker, data, and one requester, who is the operation's caller
- *   or the identity that created the document.
+ * Hook only: see `hooks` below.
  */
 export const operations: OperationDef[] = [
   { name: "request", impersonates: ["system"] },
   { name: "startRun", impersonates: ["system"] },
+  { name: "stepRun", impersonates: ["system"] },
+  { name: "failRun", impersonates: ["system"] },
+  { name: "retryRun", impersonates: ["system"] },
+  { name: "cancelRun", impersonates: ["system"] },
   { name: "renderInput", impersonates: ["system"] },
   { name: "store", impersonates: ["system"] },
-  { name: "fail", impersonates: ["system"] },
   { name: "state", impersonates: ["system"] },
   { name: "runState", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "discard", impersonates: ["system"] },
+  { name: "draft", impersonates: ["system"] },
+  { name: "check", impersonates: ["system"] },
+  { name: "publish", impersonates: ["system"] },
+  { name: "discardDraft", impersonates: ["system"] },
+  { name: "retire", impersonates: ["system"] },
+  { name: "revive", impersonates: ["system"] },
+  { name: "proof", impersonates: ["system"] },
+  { name: "cloneAsNew", impersonates: ["system"] },
   { name: "upgradeStock", impersonates: ["system"] },
-  { name: "guardFreeze", hookOnly: true },
-  { name: "guardMarker", hookOnly: true },
+  { name: "guardMarker", hookOnly: true, impersonates: ["system"] },
   { name: "guardRendering", hookOnly: true, impersonates: ["system"] },
+  { name: "guardRenderingWrite", hookOnly: true, impersonates: ["system"] },
   { name: "checkRendering", hookOnly: true, impersonates: ["system"] },
+  { name: "checkEdition", hookOnly: true, impersonates: ["system"] },
+  { name: "checkTemplate", hookOnly: true, impersonates: ["system"] },
+  { name: "checkRun", hookOnly: true, impersonates: ["system"] },
+  { name: "guardRunDelete", hookOnly: true, impersonates: ["system"] },
+  { name: "guardRunCancel", hookOnly: true, impersonates: ["system"] },
+  { name: "onFailure", hookOnly: true, impersonates: ["system"] },
+  { name: "onResolve", hookOnly: true, impersonates: ["system"] },
 ];
 
-/** No lifecycle hook: nothing holds a new version back in a tenant; the stock moves through
- *  `upgradeStock`. A document waiting for its rendering is not frozen. Attaching
- *  `tpl:Rendering` is checked twice: before (`guardRendering`, the document) and at the end of the
- *  operation (`checkRendering`, what the part says, in the identity of the operation's caller), so that a document made past `tpl:request` is
- *  held to the same rules. */
+/**
+ * No lifecycle hook: the stock moves through `upgradeStock`. A document waiting for its rendering
+ * is not frozen (`@noFreeze` of `tpl:Rendering`).
+ * - `guardMarker` refuses to create or attach `tpl:Attempt` or `tpl:Resolve`, which only mark a
+ *   right that `may` asks for;
+ * - `guardRendering` refuses to attach `tpl:Rendering` to an existing document the order's
+ *   identity may not write, or that has content or `tpl:Generated`;
+ * - `guardRenderingWrite` refuses every write to `tpl:Rendering` and `tpl:RunPending` by anyone but
+ *   the module's carrier (drone accounts hold `write` only to report failures to the kernel);
+ * - `checkRendering` (end of the transaction) checks every new rendering made past the module's
+ *   carrier: series, edition in force, worker, requester, data; and the invariants of every other
+ *   change of a document that names an edition;
+ * - `checkEdition` and `checkTemplate` (end of the transaction) hold editions and series to their
+ *   rules: technique, asset names, only the carrier freezes, `current`, one draft, numbers,
+ *   `purpose` per room;
+ * - `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of the module's
+ *   carrier (whoever asked may only attach `tpl:RunCancel`);
+ * - `onFailure` writes the task when the kernel attaches a failure type; `onResolve` takes it off
+ *   when the failure is resolved, and deletes an empty document the kernel's failure list
+ *   discarded.
+ */
 export const hooks: HookDef[] = [
-  { type: "tpl:Rendering", on: "freeze", phase: "before", op: "guardFreeze" },
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },
   { type: "tpl:Resolve", on: "create", phase: "before", op: "guardMarker" },
   { type: "tpl:Rendering", on: "create", phase: "before", op: "guardRendering" },
-  { type: "tpl:Rendering", on: "create", phase: "commit", op: "checkRendering" },
+  { type: "tpl:Rendering", on: "update", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "text", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "link", end: "template", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "link", end: "edition", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "link", end: "requestedBy", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "link", end: "run", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "unlink", end: "template", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "unlink", end: "edition", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "unlink", end: "requestedBy", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", on: "unlink", end: "run", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:RunPending", on: "update", phase: "before", op: "guardRenderingWrite" },
+  { type: "tpl:Rendering", phase: "transaction", on: ["create", "attach", "update", "link", "unlink", "text"], op: "checkRendering" },
+  { type: "tpl:Edition", phase: "transaction", on: ["create", "update", "attach", "detach", "link", "unlink", "content", "text", "freeze", "part"], op: "checkEdition" },
+  { type: "tpl:Template", phase: "transaction", op: "checkTemplate" },
+  { type: "tpl:Edition", phase: "transaction", op: "checkTemplate" },
+  { type: "tpl:Run", phase: "transaction", op: "checkRun" },
+  { type: "tpl:Run", on: "delete", phase: "before", op: "guardRunDelete" },
+  { type: "tpl:RunCancel", on: "create", phase: "before", op: "guardRunCancel" },
+  { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },
+  { type: "tpl:Run", on: "attach", phase: "after", op: "onFailure" },
+  { type: "tpl:Rendering", on: "detach", phase: "after", op: "onResolve" },
+  { type: "tpl:Run", on: "detach", phase: "after", op: "onResolve" },
 ];
 
 export const filters: Record<string, FilterDef> = {
-  /** The work list of drones running the worker `templates` (Typst; DOCX without PDF). */
-  openRenderings: { type: "tpl:Rendering", where: "state = 'open' and worker = 'templates' and _frozen = false" },
-  /** The work list of drones running `templates-office` (DOCX to PDF with LibreOffice). */
-  openOfficeRenderings: { type: "tpl:Rendering", where: "state = 'open' and worker = 'templates-office' and _frozen = false" },
+  /** The work list of drones running the worker `templates` (Typst; DOCX without PDF). Documents
+   *  with an open failure or in their waiting time are left out by the kernel's lock. */
+  toRender: { type: "tpl:Rendering", where: "worker = 'templates' and _frozen = false" },
+  /** The work list of drones running `templates-office` (DOCX and ODT to PDF with LibreOffice). */
+  toRenderOffice: { type: "tpl:Rendering", where: "worker = 'templates-office' and _frozen = false" },
   /** The work list of drones running `templates-latex` (LaTeX to PDF with pdfLaTeX). */
-  openLatexRenderings: { type: "tpl:Rendering", where: "state = 'open' and worker = 'templates-latex' and _frozen = false" },
+  toRenderLatex: { type: "tpl:Rendering", where: "worker = 'templates-latex' and _frozen = false" },
+  /** Former name of `toRender`, kept for this version only. */
+  openRenderings: { type: "tpl:Rendering", where: "worker = 'templates' and _frozen = false" },
+  /** Former name of `toRenderOffice`, kept for this version only. */
+  openOfficeRenderings: { type: "tpl:Rendering", where: "worker = 'templates-office' and _frozen = false" },
+  /** Former name of `toRenderLatex`, kept for this version only. */
+  openLatexRenderings: { type: "tpl:Rendering", where: "worker = 'templates-latex' and _frozen = false" },
   /** Failed documents, for the role `tpl:steward` in the rooms it is assigned at. */
-  failedRenderings: { type: "tpl:Rendering", where: "state = 'failed'" },
-  activeTemplates: { type: "tpl:Template", where: "status = 'active'" },
+  failedRenderings: { type: "tpl:Rendering", where: "failedAt.exists()" },
+  /** The work list of the operations drone (`templates-run`). */
+  runPending: { type: "tpl:RunPending", where: "_frozen = false" },
+  /** Series that are not retired. Whether a series has an edition in force tells a request. */
+  activeTemplates: { type: "tpl:Template", where: "retiredSince.empty()" },
 };
 
 /**
@@ -204,7 +295,7 @@ export const filters: Record<string, FilterDef> = {
  * for whoever only holds `tpl:user`.
  */
 export const pages: PageDef[] = [
-  /** Templates in every status; for whoever writes them. */
+  /** Series with their editions; for whoever writes them. */
   { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
     requires: { may: { art: "write", type: "tpl:Template", room: "tpl" } } },
   /** Failed documents of the rooms the caller is steward of (the list shows only what it reads). */
