@@ -115,8 +115,9 @@ that room sees it ([0009](../decisions/0009-document-in-room-of-source.md)).
 
 `objects` (a list) may name several objects, at most 50 together with `object`; without `room`
 the first decides the target room. `data` (an object) gives the data; `mark`
-(`{type, values?, links?}`) the part type of a module that asks, checked for its form and four
-bans (namespace `tpl`, `dms:Document`, `tasks:Task`, more than 20 links), the rest by the kernel
+(`{type, values?, links?}`) the part type of a module that asks, checked for its form and five
+bans (a type of namespace `tpl`, `dms:Document`, `tasks:Task`, a link with a reference of
+namespace `tpl`, more than 20 links), the rest by the kernel
 in the caller's order. `request` does no room work: request rooms hold only runs. A document
 created in the failed state answers `"state": "failed"` and `"dataHash": null`. A repeated call
 creates a second document: send an `Idempotency-Key`.
@@ -340,7 +341,7 @@ read only.
 | `before` `freeze` on `tpl:Rendering` | `guardFreeze` | refuses the freeze with `tpl.rendering_pending` (409) while the document carries `tpl:Rendering`; for everyone |
 | `before` `create` on `tpl:Attempt` and on `tpl:Resolve` | `guardMarker` | refuses to create or attach a marker type with `tpl.marker_type` (409); for everyone. The kernel runs a type's `create` hooks on attach as well; `may` does not ask hooks, so the right still marks its holder |
 | `before` `create` on `tpl:Rendering` | `guardRendering` | only on attach to an existing object: the order's identity reads the document (`tpl.not_found`) and may write it (`tpl.no_target_rights`); the document has no content and no `tpl:Generated` (`tpl.content_present`). On create it reads nothing |
-| `commit` `create` on `tpl:Rendering` | `checkRendering` | once per object at the end of the operation, on the end state; nothing if the part is gone again or the carrier is the caller or created the document. Otherwise: one readable, active (or writable) template; `templateHash` as now; `worker` as the template gives; `requestedBy` the caller; data present and within 4 MiB (not for a document created failed) |
+| `commit` `create` on `tpl:Rendering` | `checkRendering` | once per object at the end of the operation, on the end state; nothing if the part is gone again or the carrier is the caller or created the document. It runs in the identity of the operation's caller, not of the order that wrote. Otherwise: one template, active (a draft only if the caller created the document and may write the template), read by the caller when the caller created the document (else the kernel's link check stands for it); `templateHash` as now; `worker` as the template gives; exactly one `requestedBy`, the caller or the document's creator; data present and within 4 MiB (not for a document created failed) |
 
 A frozen document takes no content, so one frozen while it waits could never be made nor ended.
 Once the document is made or discarded, nothing holds it. A document frozen all the same (before

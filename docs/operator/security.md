@@ -52,6 +52,17 @@ A LaTeX template is a program, and TeX does not limit reading.
 
 - The carrier `tpl:system` reads every type in the tenant, but only inside the module's operations
   and after the caller's own checks ([0002](../decisions/0002-carrier-reads-every-type.md)).
+- Whoever asks for a document creates it with their own rights: `create` on `dms:Document` and,
+  through the profile `tpl:issuer`, on `tpl:Rendering` in the target room; the module checks
+  the target room with that right before it writes
+  ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). The carrier writes
+  everything else (runs, content, failures, `retry`, `discard`, the stock).
+- Hooks hold a document made past the module to the same rules: `guardRendering` before the part
+  is attached to an existing document, `checkRendering` at the end of the operation, in the
+  identity of the operation's caller. `checkRendering` leaves out documents the carrier created.
+- **Never give any profile `delete` on `tpl:Rendering`** (nor `delete` on `*`) except the
+  carrier's: with it, the part could be taken off a document the carrier made and attached anew
+  past the checks.
 - Data operations run with the requester's rights; tenants decide which ones templates may call
   ([0012](../decisions/0012-data-operations-allow-list.md)).
 - A document is filed in the room of the first object; data from other rooms land there. Template

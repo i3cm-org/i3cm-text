@@ -117,7 +117,8 @@ it ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). In 
 
 - It declares the part type on `dms:Document` (`@requires(Document)`) and gives it with `request`
   as `mark: {type, values?, links?}`. The module `tpl` checks only its form and refuses a type of
-  `tpl`, `dms:Document`, `tasks:Task` and more than 20 links; the kernel checks the rest in the
+  `tpl`, `dms:Document`, `tasks:Task`, a link with a reference of `tpl` (such as
+  `tpl:Rendering.requestedBy`) and more than 20 links; the kernel checks the rest in the
   caller's order and its errors come back unchanged.
 - `tpl` never touches the mark afterwards. `store` takes `tpl:Rendering` off in the same order
   that sets the content and attaches `tpl:Generated` with `generatedAt`; a document with
@@ -129,7 +130,12 @@ it ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). In 
 - With `data`, or when it creates the document itself (checked by the hook `checkRendering`), the
   template's data rule does not apply.
 - Whoever calls needs `tpl:issuer`, `create` on `dms:Document` and `tpl:user` in the target room,
-  also the module's carrier when the operation writes as its carrier.
+  also the module's carrier when the operation writes as its carrier. `checkRendering` runs at
+  the end of the whole operation in the identity of its caller (a person, say) and accepts as
+  requester that caller or the identity that created the document (the module's carrier).
+- A document with the mark is discarded by `tpl:discard` only once the mark is off, or if the
+  module's carrier `tpl:system` may delete the mark's type: the caller would need `delete` on
+  every type, `tpl:Rendering` included, and no profile but the carrier's may hold that.
 
 ## The contract for drones
 
@@ -294,7 +300,8 @@ In version 0.4.0: no new id. `request` no longer answers `tpl.rendering_open`,
 `tpl.content_present` or `tpl.document_frozen` (asking again with `document` is gone). The hooks
 `guardRendering` and `checkRendering` answer `tpl.not_found`, `tpl.no_target_rights`,
 `tpl.content_present`, `tpl.broken_rendering` (with `params.reason` `template`, `worker` or
-`requestedBy`), `tpl.template_inactive`, `tpl.template_changed`, `tpl.no_data` and
+`requestedBy`: not exactly one requester, or neither the operation's caller nor the document's
+creator), `tpl.template_inactive`, `tpl.template_changed`, `tpl.no_data` and
 `tpl.data_too_large`; `renderInput` answers `tpl.broken_rendering` for a worker the template does
 not give and `tpl.data_too_large`.
 
@@ -319,7 +326,7 @@ not give and `tpl.data_too_large`.
 | `tpl.template_inactive` | 422 | template not active and the caller may not write it |
 | `tpl.no_content` | 422 | the template has no file |
 | `tpl.bad_data_rule` | 422 | invalid `dataRule`, or the data are not a JSON object |
-| `tpl.operation_not_allowed` | 422 | data operation not on the allow-list |
+| `tpl.operation_not_allowed` | 422 | data operation of the template not on the allow-list (also for a `request` with `data`) |
 | `tpl.bad_template` | 422 | engine, output, route, standard or e-invoice do not fit |
 | `tpl.target_ambiguous` | 422 | the first object lies in several rooms and not exactly one is readable and allows filing; `params.rooms`, `params.count` |
 | `tpl.no_data` | 422 | `retry`: the failed document holds no data (it failed at a limit of the request); discard it and ask for a new one. `checkRendering`: a rendering without data |

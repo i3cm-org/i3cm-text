@@ -88,7 +88,8 @@ modules come from `fixtures/foreign-profiles.json`. That fixture also carries, i
 shape, the mark of a requesting module: the part type `fibu:Unsent` (requires `dms:Document`,
 reference `fibu:Unsent.recipient`), its filter `fibu:unsentMade`
 (`channel.exists() and generatedAt.exists()`), and the test profiles `test:marker` (rights on the
-mark) and `test:renderingKeeper` (`write` and `delete` on `tpl:Rendering`).
+mark) and `test:renderingKeeper` (`write` and `delete` on `tpl:Rendering`; for the tests only:
+no real profile but the carrier's may hold `delete` on `tpl:Rendering`).
 
 `World` follows the kernel in these points as well: filters with `exists()` and `empty()` and
 attributes of attachable part types by their name (only where the reader may read that part);

@@ -142,8 +142,10 @@ the end of the operation: template, its state, worker, requester and data).
 that failed at a limit (a second order of the same operation), the content (`store`), failures
 (`fail`), `retry`, `discard` (or the caller deletes a document with a type the carrier may not
 delete) and the stock (`upgradeStock`). Hooks of the phase `commit` run in the identity of the
-operation's caller, so `checkRendering` also looks at who created a document to leave the
-carrier's own out. The failure state of a rendering is read and written in one place of the
+operation's caller, not of the order that wrote, so `checkRendering` looks at who created a
+document: it leaves the carrier's own out and accepts as requester the operation's caller or the
+document's creator (the carrier of a module that calls `tpl:request` inside a person's
+operation). That is safe only while nobody but the carrier holds `delete` on `tpl:Rendering`. The failure state of a rendering is read and written in one place of the
 code only, so that it can later move into the kernel.
 
 The module itself never renders ([0013](decisions/0013-module-does-not-render.md)). A document

@@ -158,6 +158,13 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 Do not assign `tpl:issuer` at the root unless everyone with `create` on `dms:Document` anywhere
 may ask for documents there.
 
+**Never give anyone `delete` on `tpl:Rendering`** (in a profile of your own, or through `*`),
+except the module's carrier, which has it already. With it, someone could take the part off a
+document the carrier made and attach one of their own past the module's checks. For the same
+reason a document with the mark of another module whose type the carrier may not delete is not
+deleted by `tpl:discard` (`tpl.foreign_type`): have the mark taken off first, or give the
+carrier `tpl:system` `delete` on the mark's type.
+
 ## The steward
 
 A document that finally fails (the worker reports a lasting error, the third attempt fails, or a

@@ -22,7 +22,8 @@ the operation's caller.
    and link against the caller. The target check is
    `may(room, "create@dms:Document+tpl:Rendering")`.
 2. `request` takes `mark: {type, values?, links?}`. The module checks its form and refuses a type
-   of `tpl`, `dms:Document`, `tasks:Task` and more than 20 links; the kernel checks the rest. The
+   of `tpl`, `dms:Document`, `tasks:Task`, a link with a reference of `tpl` and more than 20
+   links; the kernel checks the rest. The
    module never writes the mark afterwards; `store` sets `tpl:Generated.generatedAt`, so the
    module that asked finds its finished documents by a filter of its own.
 3. `request` also takes `data` (given data, without the template's data rule) and `room` (the
@@ -59,7 +60,14 @@ the operation's caller.
   module declares the rows itself.
 - With `data`, or a document a module creates itself, the template's data rule does not apply;
   the hooks check form, not content.
-- Deleting a marked document needs `delete` on the mark; the requester's `discard` of such a
-  document needs that right and `delete` on `tpl:Rendering`, or the mark is taken off first.
+- Deleting a marked document needs `delete` on every type of it. The requester's `discard` of a
+  document whose mark the carrier may not delete would need `delete` on `tpl:Rendering`, which
+  must not be given to anyone but the carrier (with it the part could be taken off a document the
+  carrier made and attached anew past `checkRendering`). Such a document is refused until the
+  mark is taken off, or the carrier gets `delete` on the mark's type. A later version may change
+  this.
+- `checkRendering` runs in the identity of the operation's caller. It accepts as requester that
+  caller or the identity that created the document, so a module may call `tpl:request` with its
+  carrier inside a person's operation; it leaves out documents the carrier created.
 - The task at a limit is a second order; an answer of the kernel at the limit could replace it
   later.

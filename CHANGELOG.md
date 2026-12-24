@@ -24,15 +24,21 @@ already waiting are still rendered. See "Upgrading from 0.3.0-alpha" in [MODULE.
   administrator assigns them; accounts (agents, drones, the carrier of another module) get them
   through the API.
 - **`request` takes `room`, `data` and `mark`.** `room` names the target room. `data` gives the
-  data as a JSON object; the template's data rule is then not applied and no data operation runs.
+  data as a JSON object; the template's data rule is then not applied and no data operation runs
+  (a data operation the template names must still be allowed in the tenant).
   `mark` attaches the part type of the module that asks (`{type, values?, links?}`) in the same
-  order; the module checks only its form and four bans (namespace `tpl`, `dms:Document`,
-  `tasks:Task`, more than 20 links), the kernel checks the rest.
+  order; the module checks only its form and five bans (a type of namespace `tpl`,
+  `dms:Document`, `tasks:Task`, a link with a reference of namespace `tpl`, more than 20 links),
+  the kernel checks the rest.
 - **Attaching `tpl:Rendering` past `request` is checked.** The hook `guardRendering` (before)
   refuses to attach the part to a document the caller may not write, or one with content or
   `tpl:Generated`. The hook `checkRendering` (at the end of the operation) checks template,
   template state, worker, requester and data size of every rendering not made by the module's
-  carrier.
+  carrier. The kernel runs it in the identity of the operation's caller; the requester may be
+  that caller or whoever created the document (the carrier of a module that calls
+  `tpl:request` with its carrier inside a person's operation). No profile but the carrier's may
+  hold `delete` on `tpl:Rendering`: with it, the part could be taken off a document the carrier
+  made and attached anew past the check.
 - **`request {document}` is gone:** it answers `tpl.bad_params` and points to `tpl:retry`, or to
   `tpl:discard` and a new request. `request` no longer answers `tpl.rendering_open`,
   `tpl.content_present` or `tpl.document_frozen`.
@@ -43,8 +49,11 @@ already waiting are still rendered. See "Upgrading from 0.3.0-alpha" in [MODULE.
   version have no `generatedAt`.
 - **`discard`** first ends the link of a run to the document, then deletes it: with the carrier,
   or, for a document with a type the carrier may not delete, with the caller's rights
-  (`tpl.foreign_type` when neither may).
-- **`upgradeStock`**: new step `requestRooms` (an empty request room goes with its assignments);
+  (`tpl.foreign_type` when neither may). The caller needs `delete` on every type of the document,
+  `tpl:Rendering` included, so in practice a document with such a mark is refused until the mark
+  is taken off. Several documents of one run are discarded in one call.
+- **`upgradeStock`**: new step `requestRooms` (an empty request room goes with its assignments; a
+  room that cannot go is passed over and kept);
   the last answer of the report adds `jobs` (`left`, `frozen`, `marked`), `jobType` (`"free"` or
   `"held"`) and `renderingRooms` (where documents wait, so where to assign `tpl:issuer`). The task
   of a mark on a frozen job says that it holds the type `tpl:Job`. `next` carries `"v": 2`; a `next`
