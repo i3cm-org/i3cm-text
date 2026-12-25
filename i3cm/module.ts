@@ -251,9 +251,9 @@ export const operations: OperationDef[] = [
  *   `tpl:RunCancel`, a task or a mark at a run is free, and `tpl:RunPending` comes off past the
  *   carrier only with the kernel's failure type (the failure list discards the run);
  * - `onFailure` writes the task when the kernel attaches a failure type; `onResolve` takes it off
- *   when the failure is resolved, and deletes an empty document the kernel's failure list
- *   discarded; one the carrier may not delete keeps a task that says who deletes it (written
- *   when the kernel notes the discard in the failure, while the rendering still hangs on it).
+ *   when the failure is resolved; an empty document the kernel's failure list discarded keeps a
+ *   task that says who deletes it (written when the kernel notes the discard in the failure,
+ *   while the rendering still hangs on it); nothing is deleted inside the kernel's order.
  */
 export const hooks: HookDef[] = [
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },

@@ -95,8 +95,9 @@ batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (
 Changes:
 
 - **Failed documents and runs are resolved in the kernel's failure list** (by `tpl:admin`); the
-  page "Handle failed documents" calls it. A discard there deletes the empty document, or leaves
-  it with a task that says who deletes it. The kernel detaches the rendering alone: when it notes
+  page "Handle failed documents" calls it. A discard there leaves the empty document with a task
+  that says who deletes it; the module deletes nothing inside the kernel's order, whose hooks of
+  other modules still read the document. The kernel detaches the rendering alone: when it notes
   the discard, the module ends the rendering's links and texts first (else the kernel refused the
   discard with `integrity.violated`).
 - **A run with a mark** asks whether the carrier may create the document together with the mark

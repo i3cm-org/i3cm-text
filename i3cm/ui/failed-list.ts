@@ -337,7 +337,7 @@ export class FailedListElement extends I3cmElement {
     if (byKernel.length) {
       const got = await resolveFailures(this.api, op, byKernel);
       out.retried.push(...got.retried);
-      out.discarded.push(...got.discarded);
+      out.emptied.push(...got.emptied);
       out.refused.push(...got.refused);
       for (const id of byKernel) this.selected.delete(id);
     }
@@ -357,7 +357,7 @@ export class FailedListElement extends I3cmElement {
       failed ? el("p", { class: "tpl-status" }, this.t("tpl-ui-stopped", { count: this.selected.size })) : null,
       outcomeView(this.t, out, label));
     this.busy = false;
-    if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: ids });
+    if (out.retried.length || out.discarded.length || out.released.length || out.emptied.length) this.changed({ documents: ids });
     else this.draw();
   }
 

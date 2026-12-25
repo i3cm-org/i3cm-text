@@ -634,12 +634,21 @@ fn failure_list(cat: &Catalog) {
     assert!(!o.carries(TASK), "onResolve took the task off");
     assert!(w.lockable(DRONE, "tpl:toRender").contains(&d));
     ok(store(w, &d));
-    // discard in the failure list: the empty document goes
+    // discard in the failure list: the empty document stays (nothing is deleted inside the
+    // kernel's order, whose later hooks still read it), and the task tells what to do
     let d = failed(&s, "N", &s.doc);
     ok(w.resolve(ADMIN, &d, RENDERING_FAILURE, "discard"));
-    assert!(w.obj(&d).is_none(), "onResolve deleted the empty document");
-    // the carrier may not delete it (a type of another module on it): it stays, and the task
-    // tells what to do
+    let o = w.obj(&d).expect("the empty document stays");
+    assert!(!o.carries(RENDERING) && !o.carries(RENDERING_FAILURE));
+    assert_eq!(o.parts[TASK]["subject"], crate::hooks::EMPTY_DOCUMENT);
+    assert!(
+        !o.texts.contains_key(TEXT_DATA),
+        "the rendering's data ended"
+    );
+    // whoever may delete documents there deletes it, outside that order
+    ok(w.order_as(GUARD, json!([{ "op": "delete", "id": d }])));
+    assert!(w.obj(&d).is_none());
+    // the carrier may not delete it (a type of another module on it): the same
     let d = ask(&s, "N", &s.doc);
     ok(w.order_as(
         GUARD,

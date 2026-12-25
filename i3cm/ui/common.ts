@@ -155,10 +155,11 @@ export function refusedText(t: T, errorId: string): string {
 /** One refusal of `retry` or `discard`. */
 export interface Refusal { document?: string; errorId?: string }
 /** What `retry` and `discard` answered, added up over calls. */
-export interface Outcome { retried: string[]; discarded: string[]; released: string[]; refused: Refusal[] }
+/** `emptied`: discarded in the kernel's failure list; the empty document stays with a task. */
+export interface Outcome { retried: string[]; discarded: string[]; released: string[]; emptied: string[]; refused: Refusal[] }
 
 export function emptyOutcome(): Outcome {
-  return { retried: [], discarded: [], released: [], refused: [] };
+  return { retried: [], discarded: [], released: [], emptied: [], refused: [] };
 }
 
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -179,6 +180,7 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
   if (out.retried.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-retried", { count: out.retried.length })));
   if (out.discarded.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-discarded", { count: out.discarded.length })));
   if (out.released.length) lines.push(el("p", { class: "tpl-released" }, t("tpl-ui-released", { count: out.released.length })));
+  if (out.emptied.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-emptied", { count: out.emptied.length })));
   if (out.refused.length) {
     lines.push(el("p", { class: "tpl-refused" }, t("tpl-ui-refused", { count: out.refused.length })));
     lines.push(el("ul", { class: "tpl-refused-list" }, out.refused.map((r) =>
@@ -191,14 +193,15 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
 /**
  * Retry or discard documents whose failure the kernel holds (`tpl:RenderingFailure`), one call
  * per document, through the kernel's failure list. It needs `delete` on the failure type at the
- * root room; a refusal of the kernel stands in `refused` with its error id.
+ * root room; a refusal of the kernel stands in `refused` with its error id. A discarded document
+ * stays empty with a task (`emptied`): whoever may delete documents in its room deletes it.
  */
 export async function resolveFailures(api: Api, op: "retry" | "discard", ids: string[]): Promise<Outcome> {
   const out = emptyOutcome();
   for (const id of ids) {
     try {
       await api(`/v1/failures/${encodeURIComponent(id)}/tpl%3ARendering/${op}`, { method: "POST" });
-      (op === "retry" ? out.retried : out.discarded).push(id);
+      (op === "retry" ? out.retried : out.emptied).push(id);
     } catch (e) {
       out.refused.push({ document: id, errorId: (e as { error_id?: string | null })?.error_id ?? "" });
     }

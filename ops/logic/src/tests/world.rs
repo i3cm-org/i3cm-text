@@ -2825,8 +2825,9 @@ impl World {
     /// the attempts; `discard` takes the processing type off as well. The `after` hooks on
     /// `detach` run in the kernel's identity. As the kernel does it: one fixed list of
     /// operations, so a hook that deleted the object or took the processing type off fails the
-    /// detach after it (`object.not_found`, `type.not_attached`); the detach takes the type alone
-    /// (its links and texts stay), and the end state is checked (`reference.type_lost`).
+    /// detach after it (`object.not_found`, `type.not_attached`), and one that deleted it fails
+    /// the order after its hooks; the detach takes the type alone (its links and texts stay),
+    /// and the end state is checked (`reference.type_lost`).
     pub fn resolve(&self, by: &str, id: &str, ftype: &str, action: &str) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
         self.transaction(|| {
@@ -2917,6 +2918,12 @@ impl World {
                 );
                 self.outer.set(prev);
                 r?;
+            }
+            // the kernel's order goes on with the object after the hooks (its log, and the hooks
+            // of other modules that read it, as tasks does at the end of the order): a hook that
+            // deleted it fails the whole discard
+            if !self.st.borrow().objects.contains_key(id) {
+                return Err(not_found(id));
             }
             self.end_state(&BTreeSet::from([id.to_string()]), &detached)?;
             self.run_transaction_hooks()?;

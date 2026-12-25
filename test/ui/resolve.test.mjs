@@ -43,6 +43,19 @@ test("discard asks first, then calls discard for the document", async () => {
   assert.equal(changed, 1);
 });
 
+test("a discard in the kernel's failure list says the empty document stays with a task", async () => {
+  const api = fakeApi((req) => req.method === "POST" && req.path.startsWith("/v1/failures/") ? { body: { resolution: "discarded" } } : undefined);
+  const e = await mount("tpl-resolve", { api, attrs: { document: uid(1), state: "failed", kernel: "" } });
+  let changed = 0;
+  e.addEventListener("i3cm-changed", () => changed++);
+  await click(byClass(e, "tpl-discard")[0]);
+  await click(byClass(e, "tpl-yes")[0]);
+  assert.deepEqual(api.calls.map((c) => c.path), [`/v1/failures/${uid(1)}/tpl%3ARendering/discard`]);
+  assert.match(textOf(e), /1 document\(s\) discarded: they stay empty with a task/);
+  assert.doesNotMatch(textOf(e), /document\(s\) deleted/);
+  assert.equal(changed, 1);
+});
+
 test("in a row of the list, the document comes from the attributes", async () => {
   const api = fakeApi(() => undefined);
   const e = await mount("tpl-resolve", { api, attrs: { document: uid(7), state: "failed" } });

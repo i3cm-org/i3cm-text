@@ -398,7 +398,7 @@ The rows of `tpl:keeper`:
 | K6 | grant `base:Assignment` in `tpl/requests` | ends the assignments of a request room `requestRooms` deletes |
 | K7 | create, write, delete `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport` in `root`; delete `tpl:RunCancel` in `root` | writes runs in their target rooms with their parts; deletes a run whose selection never ended |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a failure and takes it off |
-| K9 | delete `dms:Document` in `root` | `discard`, and the empty document the kernel's discard leaves |
+| K9 | delete `dms:Document` in `root` | `discard` |
 | K10 | create, delete `tpl:UpgradeFailure` in `tpl`; create, write, delete `tpl:UpgradeState` in `tpl` | the marks of `upgradeStock`; the id of its open transaction |
 | K11 | create, write `tpl:Config` and `base:ModuleConfig` in `tpl`; delete `tpl:Settings` in `tpl` | `upgradeStock` moves the settings of 0.2 into the configuration |
 | K12 | delete `tpl:Job` in `tpl`; place `tpl:Run` in `tpl/requests`; remove `tpl:Run` in `tpl` | `upgradeStock` takes the jobs of 0.2 apart and moves the runs of 0.1 |
@@ -531,7 +531,8 @@ past the module's operations to the same rules:
 - **`onFailure`**, when the kernel attaches `tpl:RenderingFailure` or `tpl:RunPendingFailure`:
   attaches the task (see [Failures](#failures)).
 - **`onResolve`**, when a failure type or a processing type comes off: takes the module's task
-  off; after the kernel's discard of a document deletes the empty document; after the kernel's
+  off; after the kernel's discard of a document ends the rendering's links and texts and leaves
+  the empty document with a task (it deletes nothing inside the kernel's order); after the kernel's
   retry of a rejected document makes it from the edition in force where the reason can be mended
   (see [Retrying a rejected document](#retrying-a-rejected-document)); after the kernel's
   retry of a run lets the run go on; after the kernel's discard of a run's work closes the run
@@ -623,10 +624,11 @@ A mark of `upgradeStock` carries a task for `tpl:admin`: `subject`
    `tpl:admin`. **Retry** takes the failure off; the document waits again and a drone takes it
    (the module's task goes; a rejected document is made from the edition in force where it can
    be). **Discard** takes the failure and the processing type off; the hook
-   `onResolve` deletes the then empty document if the carrier may delete it; otherwise, when the
-   kernel notes the discard in the failure, it turns the module's task into one with the subject
-   `empty document after a discard: whoever may delete documents in its room deletes it`, and the
-   document stays. For a run, retry lets it go on where its documents end, discard closes it.
+   `onResolve`, when the kernel notes the discard in the failure, ends the rendering's links and
+   texts and, for an empty document, turns the module's task into one with the subject
+   `empty document after a discard: whoever may delete documents in its room deletes it`. The
+   document stays: hooks of other modules in the kernel's order still read it, so the module
+   deletes nothing there; whoever may delete documents in its room deletes it. For a run, retry lets it go on where its documents end, discard closes it.
 2. **The module's operations** for what the kernel does not hold: [`retry`](#retry-and-discard)
    puts a rejected document (from `upgradeStock`: `tpl.template_changed`, `tpl.no_current`, an
    error of 0.4) back with the edition asked for, before the module has reported it;
@@ -1805,9 +1807,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   (every minute), not at once; until then it shows as `rejected`.
 - **Drones lock by filter.** A drone that holds a run or a document by a lock on its id, not by its
   filter, keeps the carrier from reporting the failure the drone may not report itself.
-- **Discarding in the kernel's failure list leaves the empty document** when the carrier may not
-  delete it (a type on it the carrier may not delete, such as a mark of another module): the
-  module's task then says `empty document after a discard: whoever may delete documents in its room deletes it`; `tpl:discard` no longer applies to it.
+- **Discarding in the kernel's failure list leaves the empty document**: the module's task then
+  says `empty document after a discard: whoever may delete documents in its room deletes it`; `tpl:discard` no longer applies to it. Deleting it inside the
+  kernel's order would fail the discard, since hooks of other modules there still read it.
 - **Failed documents are resolved only by `tpl:admin`** in the kernel's failure list (rights on
   the failure types at the root room); a steward of a room sees them but cannot resolve them.
 - **The page "Maintain templates" has no commands yet.** Draft, check, publish, discard a draft,

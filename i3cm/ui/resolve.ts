@@ -40,7 +40,7 @@ export class ResolveElement extends I3cmElement {
         ? await resolveFailures(this.api, op, [id])
         : addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
       this.result = outcomeView(this.t, out);
-      if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: [id] });
+      if (out.retried.length || out.discarded.length || out.released.length || out.emptied.length) this.changed({ documents: [id] });
     } catch (e) {
       this.result = errorView(e);
     } finally {

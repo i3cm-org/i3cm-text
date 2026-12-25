@@ -35,9 +35,10 @@
 //! * `onFailure`, when the kernel attaches a failure type: the task for the steward (a document)
 //!   or for the requester and the role (a run).
 //! * `onResolve`, when a failure type or the processing type comes off: takes the module's task
-//!   off; after the kernel discarded a document's rendering, deletes the empty document; after a
-//!   retry of a document the module rejected, makes it from the edition in force again where
-//!   the reason can be mended. It reads nothing for an ordinary write.
+//!   off; after the kernel discarded a document's rendering, leaves the empty document with a
+//!   task (nothing is deleted inside the kernel's order); after a retry of a document the module
+//!   rejected, makes it from the edition in force again where the reason can be mended. It reads
+//!   nothing for an ordinary write.
 
 use std::collections::BTreeSet;
 
@@ -932,22 +933,29 @@ pub(crate) fn run_missing(system: &dyn Host, view: &Value, id: &str) -> Vec<Valu
         .unwrap_or_default()
 }
 
-/// The subject of the task at a document the kernel discarded and the carrier may not delete.
+/// The subject of the task at an empty document the kernel discarded.
 pub const EMPTY_DOCUMENT: &str =
     "empty document after a discard: whoever may delete documents in its room deletes it";
 
-/// A document whose rendering the kernel discarded: an empty one goes if the carrier may delete
-/// it; otherwise it stays with the task written when the discard began (see `on_resolve`). One
-/// with a file stays as it is, without the module's task.
+/// A document whose rendering the kernel discarded. The module deletes nothing inside the
+/// kernel's order: other modules' hooks of that order still read the document (a hook that
+/// deleted it failed the whole discard with `object.not_found`). An empty one keeps the task
+/// written when the discard began (see `on_resolve`), written now if it is missing; whoever may
+/// delete documents in its room deletes it. One with a file stays as it is, without the
+/// module's task.
 fn end_discarded(system: &dyn Host, view: &Value, id: &str) -> Result<(), String> {
     let empty = !has_content(view) && !carries(view, GENERATED);
-    let mut ops = vec![];
-    if empty && system.may(id, "delete").unwrap_or(false) {
-        ops.extend(crate::manage::legacy_run_unlinks(system, view, id));
-        ops.push(json!({ "op": "delete", "id": id }));
-    } else if !empty && own_task(view) {
-        ops.extend(release_task(view, id));
-    }
+    let ops = if empty {
+        if own_task(view) && attr(view, TASK, "subject") == Some(EMPTY_DOCUMENT) {
+            vec![]
+        } else {
+            failure_task(view, id, EMPTY_DOCUMENT)
+        }
+    } else if own_task(view) {
+        release_task(view, id)
+    } else {
+        vec![]
+    };
     if !ops.is_empty() {
         system.order(&json!({ "ops": ops, "expectVersions": { id: version(view) } }))?;
     }
@@ -1034,16 +1042,13 @@ pub fn on_resolve(
     // hangs on the document; then it takes the failure off and detaches the rendering as it is,
     // without its links. So the rendering's links, texts and marker types end now, else the
     // detach would leave links of a type the document no longer carries and the kernel refuses
-    // the whole order. An empty document the carrier may not delete gets its task now as well (a
-    // task's role needs a type of the module on the object). Only the kernel's update of the
-    // failure names its resolution, so writes of this hook do not come back here.
+    // the whole order. An empty document gets its task now as well (a task's role needs a type
+    // of the module on the object); it is not deleted in this order. Only the kernel's update of
+    // the failure names its resolution, so writes of this hook do not come back here.
     if update {
         if carries(&view, RENDERING) {
             let mut ops = rendering_ties(&view, id);
-            if !has_content(&view)
-                && !carries(&view, GENERATED)
-                && !system.may(id, "delete").unwrap_or(false)
-            {
+            if !has_content(&view) && !carries(&view, GENERATED) {
                 ops.extend(failure_task(&view, id, EMPTY_DOCUMENT));
             }
             if !ops.is_empty() {

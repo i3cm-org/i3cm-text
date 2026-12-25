@@ -130,6 +130,7 @@ tpl-ui-pinned-missing = Das Dokument, für das diese Seite geöffnet wurde, ist 
 tpl-ui-retried = { $count } Dokument(e) neu angestoßen.
 tpl-ui-discarded = { $count } Dokument(e) gelöscht.
 tpl-ui-released = { $count } Dokument(e) hatten schon eine Datei und bleiben.
+tpl-ui-emptied = { $count } Dokument(e) verworfen: sie bleiben leer mit einer Aufgabe; wer in ihrem Raum Dokumente löschen darf, löscht sie.
 tpl-ui-refused = { $count } Dokument(e) abgelehnt:
 tpl-ui-nothing-done = Nichts wurde erledigt.
 tpl-ui-stopped = Abgebrochen; { $count } Dokument(e) sind noch ausgewählt. Wählen Sie das markierte ab und wiederholen Sie.
