@@ -97,6 +97,12 @@ Changes:
   error, and the third such end in a row marks it too. A dry run ends the same way. `lock.held` and
   `value.reserved` at the end abort the transaction and mark the series at once. An end that finds
   the transaction expired begins the series again.
+- **`upgradeStock` brings templates of 0.4 with a file over again**: the ticket for the file was
+  taken in the call that sent it in the series' transaction, where the kernel does not find it yet
+  (`ticket.invalid` for every such template, in real and dry runs). A call now takes the tickets
+  of up to 50 templates ahead (new type `tpl:UpgradeTicket`, read and written by the carrier only)
+  and the following calls use them; a refused ticket is taken again, the third refusal marks the
+  template, and a transaction begun again takes a fresh ticket.
 - **The page "Maintain templates" stops after 20 pages of a template's children** with its own
   message instead of saying the folder is missing.
 - **A frozen job of 0.2 no longer holds the type `tpl:Job`**: the kernel deletes frozen objects,

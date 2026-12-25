@@ -148,7 +148,7 @@ export const profiles: ProfileDef[] = [
     // K10 the marks of upgradeStock
     { sign: "+", art: ["create", "delete"], types: ["tpl:UpgradeFailure"], room: "tpl" },
     // K10 the state of upgradeStock: the open transaction of the series it brings over
-    { sign: "+", art: ["create", "write", "delete"], types: ["tpl:UpgradeState"], room: "tpl" },
+    { sign: "+", art: ["create", "write", "delete"], types: ["tpl:UpgradeState", "tpl:UpgradeTicket"], room: "tpl" },
     // K11 upgradeStock: the settings of 0.2 into the configuration
     { sign: "+", art: ["create", "write"], types: ["tpl:Config", "base:ModuleConfig"], room: "tpl" },
     { sign: "+", art: ["delete"], types: ["tpl:Settings"], room: "tpl" },

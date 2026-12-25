@@ -718,6 +718,21 @@ impl World {
             })
             .collect();
         self.written_in_order(named.iter(), "tx.written_in_order")?;
+        // a ticket the open order made is not committed yet: the request does not find it
+        if ops.iter().any(|o| {
+            o["ticket"]
+                .as_str()
+                .is_some_and(|t| self.fresh_tickets.borrow().contains(t))
+        }) {
+            // the request entered the transaction: the kernel aborts it (`rejected`)
+            let e = kerr(
+                "ticket.invalid",
+                "the ticket is unknown, used, released, expired or from another tenant",
+            );
+            let now = self.clock.get();
+            self.txw.borrow_mut().list[i].abort("rejected", Some(&e), now);
+            return Err(e);
+        }
         let mut req = v.clone();
         let expect = req
             .as_object_mut()

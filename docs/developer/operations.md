@@ -90,7 +90,9 @@ Brings the stock of earlier versions over, one bounded part per call, as the car
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
 (with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
 transaction per template with its waiting documents: series with edition 1; the open
-transaction's id lies in `tpl:UpgradeState`), `documents`, `openRuns`, `activeRoom`, `report`.
+transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
+earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket
+only once the call that took it is committed), `documents`, `openRuns`, `activeRoom`, `report`.
 `next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
 for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
 again; `dryRun` tries every template in a transaction that is rolled back and names those that

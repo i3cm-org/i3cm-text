@@ -307,6 +307,14 @@ transaction, and a second one with `dry: true` for dry runs; only the carrier wr
 `tpl:admin` reads them. Should two first calls make one each, the oldest of each kind counts and
 the schedule `failRejected` deletes the others once they name nothing.
 
+### `tpl:UpgradeTicket`
+
+A pickup ticket for the file of a template of 0.4 that `upgradeStock` took in one call for the
+transaction of a later one: `template`, `ticket`, `version` (the template's version it was taken
+for) and `tries` (tickets refused before). One object per template in the room `tpl`, deleted once
+a transaction attached its ticket and when the step `templates` ends. Only the carrier reads and
+writes them: a ticket gives the file to whoever holds it.
+
 ### Types kept for the stock
 
 `tpl:Job` and `tpl:Settings` (from 0.2) are still declared so that `upgradeStock` can take them
@@ -409,7 +417,7 @@ The rows of `tpl:keeper`:
 | K7 | create, write, delete `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport` in `root`; delete `tpl:RunCancel` in `root` | writes runs in their target rooms with their parts; deletes a run whose selection never ended |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a failure and takes it off |
 | K9 | delete `dms:Document` in `root` | `discard` |
-| K10 | create, delete `tpl:UpgradeFailure` in `tpl`; create, write, delete `tpl:UpgradeState` in `tpl` | the marks of `upgradeStock`; the id of its open transaction |
+| K10 | create, delete `tpl:UpgradeFailure` in `tpl`; create, write, delete `tpl:UpgradeState` and `tpl:UpgradeTicket` in `tpl` | the marks of `upgradeStock`; the id of its open transaction; the tickets for the files of templates of 0.4 |
 | K11 | create, write `tpl:Config` and `base:ModuleConfig` in `tpl`; delete `tpl:Settings` in `tpl` | `upgradeStock` moves the settings of 0.2 into the configuration |
 | K12 | delete `tpl:Job` in `tpl`; place `tpl:Run` in `tpl/requests`; remove `tpl:Run` in `tpl` | `upgradeStock` takes the jobs of 0.2 apart and moves the runs of 0.1 |
 | K13 | create, write, delete, freeze `tpl:Edition` and `tpl:Asset` in `tpl`; place `tpl:Edition` in `tpl`; write `tpl:Template` in `tpl`; create, delete `tpl:Retired` in `tpl` | `publish`, `proof`, `upgradeStock`: editions and their assets (only the carrier freezes), `current`, the mark of a retired series of 0.4 |
@@ -807,7 +815,15 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
    its own per template, together with its waiting documents** (see the table above). The first
    request of the transaction makes edition 1 (in every room of the template but `tpl/active`),
    moves the assets over to it, numbers, freezes and sets it in force for an active template, and
-   takes the template out of `tpl/active`; the next requests bring the waiting documents of the
+   takes the template out of `tpl/active`. The file of the template goes over by a pickup ticket
+   that an earlier call took: a ticket module code takes is written in the call's own order, and a
+   request of a transaction finds it only once that call is committed. A call that meets a
+   template without a ticket takes the tickets of it and of up to 50 templates after it
+   (`tpl:UpgradeTicket`) and stops; the following calls use them. A ticket the kernel refuses
+   (`ticket.invalid`: it lapsed after 24 hours, or another transaction holds it) is taken again
+   for the next call, the third refusal marks the template; a transaction begun again after it was
+   lost takes a fresh ticket, never the one an earlier transaction attached. The next requests
+   bring the waiting documents of the
    series over, 100 per request (they name edition 1 or get `rejectedWith`). Then the transaction
    ends: all of it or nothing. A transaction may stay open across calls; the module keeps its id at
    the server in `tpl:UpgradeState` (one object in the room `tpl`), so a lost `next` does not leave

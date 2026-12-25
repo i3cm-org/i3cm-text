@@ -83,6 +83,8 @@ pub const GENERATED: &str = "tpl:Generated";
 pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
 /// The state of `upgradeStock` at the server: the open transaction of the series it brings over.
 pub const UPGRADE_STATE: &str = "tpl:UpgradeState";
+/// A ticket for the file of a template of 0.4 that `upgradeStock` took for a later call.
+pub const UPGRADE_TICKET: &str = "tpl:UpgradeTicket";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
 pub const JOB: &str = "tpl:Job";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.

@@ -84,7 +84,7 @@ use crate::{
     LINK_RENDERING_REQUESTER, LINK_RENDERING_TEMPLATE, LINK_RUN_EDITION, LINK_TEMPLATE_CURRENT,
     RENDERING, RENDERING_FAILURE, RETIRED, ROLE_ADMIN, RUN, RUN_PENDING, RUN_REPORT, SETTINGS,
     TASK, TEMPLATE, TEXT_DATA, TEXT_DESCRIPTION, TEXT_JOB_DATA, TEXT_JOB_ERROR, TEXT_REJECTED,
-    TEXT_SAMPLE, UPGRADE_FAILURE, UPGRADE_STATE, WORKER, bad_param, error,
+    TEXT_SAMPLE, UPGRADE_FAILURE, UPGRADE_STATE, UPGRADE_TICKET, WORKER, bad_param, error,
 };
 
 /// The path of the room for active templates of 0.4.
@@ -1707,7 +1707,11 @@ fn templates_step(
         {
             Some(n) if ids.is_empty() => cursor.after = Some(n.to_string()),
             Some(_) => {}
-            None => return Ok(false),
+            None => {
+                // the tickets of templates that were not brought over (marked, passed over) go
+                drop_tickets(system, None)?;
+                return Ok(false);
+            }
         }
     }
 }
@@ -1737,7 +1741,31 @@ fn begin_series(
     if converted(&view) {
         return Ok(Progress::Done);
     }
-    let (ops, local, hash, published) = template_ops(system, rooms_, run, id, &view)?;
+    // the file goes over by a ticket taken in an earlier call: one taken now is a row of the open
+    // order, which a request of the transaction does not find before this call is committed
+    let stored = if has_content(&view) {
+        stored_ticket(system, id)?.filter(|t| t.version == version(&view))
+    } else {
+        None
+    };
+    let (ops, local, hash, published) = template_ops(
+        system,
+        rooms_,
+        run,
+        id,
+        &view,
+        stored.as_ref().map(|t| t.ticket.as_str()),
+    )?;
+    if has_content(&view) && stored.is_none() {
+        take_tickets(system, rooms_, id, &view)?;
+        cursor.tx = Some(TxState {
+            template: id.to_string(),
+            restarts,
+            stalls,
+            ..TxState::default()
+        });
+        return Ok(Progress::Stop);
+    }
     let is_large = large(system, id)?;
     // one transaction of upgradeStock per tenant: one the state names (a lost next, a second
     // caller) goes first
@@ -1777,7 +1805,31 @@ fn begin_series(
         "transaction": tx }),
     );
     let edition = match answer {
-        Ok(a) => crate::created(&a, &local)?,
+        Ok(a) => {
+            // the transaction holds the ticket now: a later begin takes a fresh one
+            drop_tickets(system, Some(id))?;
+            crate::created(&a, &local)?
+        }
+        // the ticket is not (any more) valid: the kernel aborted the transaction; a fresh one
+        // in this call, used by the next, at most TICKET_TRIES times
+        Err(e) if crate::error_id(&e).as_deref() == Some("ticket.invalid") && stored.is_some() => {
+            let tries = stored.as_ref().map_or(0, |t| t.tries);
+            crate::tx::roll_back(system, &tx)?;
+            run.state_write = Some((String::new(), String::new()));
+            if tries + 1 >= TICKET_TRIES {
+                drop_tickets(system, Some(id))?;
+                mark_series(system, rooms_, run, cursor, start, id, &e)?;
+                return Ok(Progress::Done);
+            }
+            keep_ticket(system, rooms_, id, &view, tries + 1)?;
+            cursor.tx = Some(TxState {
+                template: id.to_string(),
+                restarts,
+                stalls,
+                ..TxState::default()
+            });
+            return Ok(Progress::Stop);
+        }
         Err(e) => {
             return match crate::tx::classify(&e) {
                 // the transaction stays open, but the next call starts the template again
@@ -1822,6 +1874,132 @@ fn begin_series(
     };
     cursor.tx = Some(t.clone());
     go_on(system, rooms_, run, cursor, start, t)
+}
+
+/// How often a ticket for the file of a template may be refused (`ticket.invalid`) before the
+/// template is marked.
+pub const TICKET_TRIES: u64 = 3;
+
+/// A ticket for the file of a template, taken in an earlier call (`tpl:UpgradeTicket`).
+struct StoredTicket {
+    ticket: String,
+    version: i64,
+    tries: u64,
+}
+
+/// Templates whose tickets one call takes ahead.
+pub const TICKETS_AHEAD: u32 = 50;
+
+/// The object `tpl:UpgradeTicket` of template `template` and the ticket it keeps.
+fn ticket_object(
+    system: &dyn Host,
+    template: &str,
+) -> Result<Option<(String, StoredTicket)>, String> {
+    let q = json!({ "equals": { "template": template } });
+    for item in items(&system.query(UPGRADE_TICKET, &q)?) {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = system.get(id)?;
+        let Some(p) = part(&view, UPGRADE_TICKET) else {
+            continue;
+        };
+        if p.get("template").and_then(Value::as_str) != Some(template) {
+            continue;
+        }
+        if let Some(ticket) = p.get("ticket").and_then(Value::as_str) {
+            return Ok(Some((
+                id.to_string(),
+                StoredTicket {
+                    ticket: ticket.to_string(),
+                    version: p.get("version").and_then(Value::as_i64).unwrap_or(-1),
+                    tries: p.get("tries").and_then(Value::as_u64).unwrap_or(0),
+                },
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// The ticket taken for template `template` in an earlier call, if any.
+fn stored_ticket(system: &dyn Host, template: &str) -> Result<Option<StoredTicket>, String> {
+    Ok(ticket_object(system, template)?.map(|(_, t)| t))
+}
+
+/// Takes a ticket for the file of template `template` (with `tries` refused before) and keeps it
+/// in the open order for a later call.
+fn keep_ticket(
+    system: &dyn Host,
+    rooms_: &ModuleRooms,
+    template: &str,
+    view: &Value,
+    tries: u64,
+) -> Result<(), String> {
+    let ticket = system.content_ticket(template)?;
+    let values = json!({ "template": template, "ticket": ticket, "version": version(view),
+        "tries": tries });
+    let op = match ticket_object(system, template)? {
+        Some((id, _)) => json!({ "op": "update", "id": id, "types": { UPGRADE_TICKET: values } }),
+        // one local name per template: a call takes several
+        None => {
+            json!({ "op": "create", "ref": format!("tpl-ticket-{template}"), "room": rooms_.tpl,
+            "types": { UPGRADE_TICKET: values } })
+        }
+    };
+    system.order(&json!([op])).map(|_| ())
+}
+
+/// Takes the tickets of template `first` and of the templates of 0.4 with a file after it, up to
+/// [`TICKETS_AHEAD`], that have none for their version yet: one call takes them, the following
+/// ones use them.
+fn take_tickets(
+    system: &dyn Host,
+    rooms_: &ModuleRooms,
+    first: &str,
+    view: &Value,
+) -> Result<(), String> {
+    keep_ticket(system, rooms_, first, view, 0)?;
+    let page = system.query(
+        TEMPLATE,
+        &json!({ "where": "", "limit": TICKETS_AHEAD, "after": first }),
+    )?;
+    for item in items(&page) {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let v = system.get(id)?;
+        if converted(&v) || !has_content(&v) {
+            continue;
+        }
+        if stored_ticket(system, id)?.is_some_and(|t| t.version == version(&v)) {
+            continue;
+        }
+        keep_ticket(system, rooms_, id, &v, 0)?;
+    }
+    Ok(())
+}
+
+/// Deletes the kept ticket of template `template` (all of them without one): the transaction
+/// holds the one it attached, a later begin takes a fresh one (a ticket an order of a transaction
+/// attached is never used a second time).
+fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String> {
+    let q = match template {
+        Some(t) => json!({ "equals": { "template": t } }),
+        None => json!({ "where": "", "limit": 100 }),
+    };
+    // a page at a time; what is deleted is not found again
+    for _ in 0..20 {
+        let ops: Vec<Value> = items(&system.query(UPGRADE_TICKET, &q)?)
+            .iter()
+            .filter_map(|o| o.get("id").and_then(Value::as_str))
+            .map(|id| json!({ "op": "delete", "id": id }))
+            .collect();
+        if ops.is_empty() {
+            break;
+        }
+        system.order(&json!(ops))?;
+    }
+    Ok(())
 }
 
 /// The finding of a series whose transaction did not come to its end [`TX_RESTARTS`] times.
@@ -2196,6 +2374,7 @@ fn template_ops(
     run: &Run,
     id: &str,
     view: &Value,
+    ticket: Option<&str>,
 ) -> Result<(Vec<Value>, String, String, bool), String> {
     crate::series::assets(system, view)?;
     purpose_free(system, id, view)?;
@@ -2242,8 +2421,8 @@ fn template_ops(
             );
         }
     }
-    if has_content(view) {
-        let mut op = json!({ "op": "content", "id": local, "ticket": system.content_ticket(id)? });
+    if let Some(ticket) = ticket.filter(|_| has_content(view)) {
+        let mut op = json!({ "op": "content", "id": local, "ticket": ticket });
         for k in ["mediaType", "filename"] {
             if let Some(v) = view
                 .pointer(&format!("/content/{k}"))

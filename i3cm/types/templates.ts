@@ -318,6 +318,23 @@ export class UpgradeState {
   startedAt?: string;
 }
 
+/**
+ * A pickup ticket for the file of a template of 0.4 that `upgradeStock` took in one call, for the
+ * request of the series' transaction in a later call: a ticket module code takes is written in the
+ * open order and is found by a request of an explicit transaction only once that order is
+ * committed. `version` is the template's version it was taken for, `tries` counts the tickets
+ * refused before. One object per template in the room `tpl`, deleted once a transaction attached
+ * the ticket and when the step ends; only the module's carrier reads and writes them (a ticket
+ * gives the file to whoever holds it).
+ */
+@ns("tpl") @noFreeze
+export class UpgradeTicket {
+  @indexed template!: string;
+  ticket!: string;
+  version!: Int;
+  tries!: Int;
+}
+
 @ns("tpl") @noFreeze
 export class UpgradeFailure {
   @indexed objectId!: string;

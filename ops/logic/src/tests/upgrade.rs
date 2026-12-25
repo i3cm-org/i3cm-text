@@ -1467,6 +1467,7 @@ fn a_template_whose_order_fails_midway_keeps_its_assets_and_gets_no_edition() {
     w.fail_write(&assets[1], Some("object.frozen"));
     // the request of its transaction fails: the transaction is aborted and the template marked
     // in the same call
+    take_tickets(w);
     ok(call(w, json!({})));
     assert_eq!(
         marks(w),
@@ -1574,6 +1575,7 @@ fn documents_brought_over_in_the_call_that_made_edition_one_name_it() {
     let waiting = old_waiting(&s, &t, &hash, "open");
     let draft_hash = hash_of(w, &t_draft);
     let waiting_draft = old_waiting(&s, &t_draft, &draft_hash, "open");
+    take_tickets(w);
     let first = ok(call(w, json!({})));
     assert_eq!(first["templates"]["converted"], 2, "{first}");
     assert_eq!(first["documents"]["linked"], 1, "{first}");
@@ -1724,6 +1726,7 @@ fn the_report_counts_documents_left_before_and_after_the_documents_step() {
     let other = old_made(&s, &t, "sha256:other", false);
     old_made(&s, &t, &hash, false);
     old_waiting(&s, &t, &hash, "open");
+    take_tickets(w);
     // the templates only: the series of the setup and the template of 0.4
     ok(call(
         w,
@@ -1788,6 +1791,7 @@ fn a_template_changed_before_its_order_is_brought_over_from_its_new_state() {
     let w = &s.w;
     let (t, _) = old_template(w, "Moving", "active", None);
     w.fail_write(&t, Some("version.changed"));
+    take_tickets(w);
     ok(call(w, json!({})));
     assert_eq!(
         marks(w),
@@ -1879,12 +1883,26 @@ fn series_waiting(s: &Setup, name: &str, n: usize) -> (String, Vec<String>) {
     (t, docs)
 }
 
+/// The call that takes the tickets for the files of the templates of 0.4: as in the kernel, a
+/// request of a transaction finds a ticket only once the call that took it is committed, so the
+/// transactions begin in the next call.
+pub(super) fn take_tickets(w: &World) {
+    let r = ok(call(
+        w,
+        json!({ "next": { "v": 4, "step": "templates", "after": null } }),
+    ));
+    assert_eq!(r["next"]["tx"]["id"], "", "no transaction began: {r}");
+}
+
 /// A call of the step `templates` that stops right after the first request of the transaction
 /// of the first series of 0.4: the second reading of the clock in the step passes the deadline.
 fn call_until_first_request(w: &World, params: Value) -> Value {
     let mut params = params;
     if params.get("next").is_none() {
         params["next"] = json!({ "v": 4, "step": "templates", "after": null });
+    }
+    if w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty() {
+        take_tickets(w);
     }
     w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
     let r = ok(call(w, params));
@@ -2137,12 +2155,118 @@ fn a_dry_end_that_meets_a_lock_is_repeated_as_the_real_one() {
     assert!(w.open_txs("tpl:system").is_empty());
 }
 
+fn tickets_taken(w: &World) -> usize {
+    w.calls()
+        .iter()
+        .filter(|c| c.starts_with("tpl:system content_ticket "))
+        .count()
+}
+
+#[test]
+fn the_file_of_a_template_goes_over_by_a_ticket_taken_in_the_call_before() {
+    // a ticket module code takes is a row of the open order: a request of the transaction finds
+    // it only once that call is committed
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "File", 2);
+    let r1 = ok(call(w, json!({})));
+    assert!(w.open_txs("tpl:system").is_empty(), "{r1}");
+    assert_eq!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).len(), 1);
+    assert_eq!(tickets_taken(w), 1);
+    let answers = upgrade_all(w, json!({ "next": r1["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    assert!(
+        !w.obj(&e[0]).unwrap().content.is_null(),
+        "the file went over"
+    );
+    for d in &docs {
+        assert_eq!(w.obj(d).unwrap().ends("edition"), e);
+    }
+    assert_eq!(total(&answers, "templates.converted"), 1);
+    assert_eq!(tickets_taken(w), 1, "one ticket");
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn one_call_takes_the_tickets_of_the_templates_ahead() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let ts: Vec<String> = (0..4)
+        .map(|i| old_template(w, &format!("Ahead {i}"), "active", None).0)
+        .collect();
+    take_tickets(w);
+    assert_eq!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).len(), 4);
+    upgrade_all(w, json!({}));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    for t in &ts {
+        assert_eq!(editions(w, t).len(), 1);
+    }
+    assert_eq!(tickets_taken(w), 4);
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_lapsed_ticket_is_taken_again_and_after_three_the_template_is_marked() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Lapsed", 1);
+    take_tickets(w);
+    w.expire_tickets();
+    // the request finds the ticket no more: a fresh one, for the next call
+    let r = ok(call(w, json!({})));
+    assert!(marks(w).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty(), "{r}");
+    assert_eq!(tickets_taken(w), 2);
+    upgrade_all(w, json!({ "next": r["next"] }));
+    assert_eq!(editions(w, &t).len(), 1);
+    assert!(marks(w).is_empty());
+    // every ticket lapses: the third refusal marks the template
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Always lapsed", 1);
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..10 {
+        if r.get("more").is_none() {
+            break;
+        }
+        w.expire_tickets();
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    assert_eq!(
+        marks(w),
+        vec![(t.clone(), "templates".into(), Some("ticket.invalid".into()))]
+    );
+    assert_eq!(tickets_taken(w), 3);
+    assert!(editions(w, &t).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty());
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_transaction_begun_again_takes_a_fresh_ticket() {
+    // the transaction attached the ticket: a later begin never sends it a second time
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Again", 150);
+    let first = call_until_first_request(w, json!({}));
+    let open = w.open_txs("tpl:system");
+    assert_eq!(open.len(), 1, "{first}");
+    w.expire_tx(&open[0]);
+    upgrade_all(w, json!({ "next": first["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(editions(w, &t).len(), 1);
+    assert_eq!(tickets_taken(w), 2);
+}
+
 #[test]
 fn a_held_lock_at_the_template_waits_and_the_third_call_marks_it() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     let (t, _) = series_waiting(&s, "Held", 1);
     w.fail_write(&t, Some("lock.held"));
+    take_tickets(w);
     let r1 = ok(call(w, json!({})));
     assert_eq!(r1["waiting"], json!({ "id": t, "errorId": "lock.held" }));
     let r2 = ok(call(w, json!({ "next": r1["next"] })));
@@ -2244,6 +2368,7 @@ fn a_dry_run_over_more_than_a_minute_keeps_its_transaction() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     series_waiting(&s, "Slow", 300);
+    take_tickets(w);
     w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
     let mut r = ok(call(w, json!({ "dryRun": true })));
     let tx = w.open_txs("tpl:system");
@@ -2276,6 +2401,7 @@ fn a_call_that_fails_after_its_begin_leaves_no_transaction_open() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     let (t, docs) = series_waiting(&s, "Fails", 2);
+    take_tickets(w);
     // noting the state at the server fails after the transaction began
     w.fail_create(crate::UPGRADE_STATE, Some("server.busy"));
     w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);

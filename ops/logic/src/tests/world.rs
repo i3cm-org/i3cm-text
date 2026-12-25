@@ -233,6 +233,10 @@ pub struct World {
     protect: Cell<bool>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
     changes: RefCell<BTreeMap<String, Change>>,
+    /// Tickets `content-ticket` made in the open order: as in the kernel, they are rows of the
+    /// open order's database transaction, and a request of an explicit transaction (its own
+    /// database transaction) does not find them before the open order is committed.
+    fresh_tickets: RefCell<BTreeSet<String>>,
     /// Taking a processing type off takes its open failure along.
     detach_takes_failure: Cell<bool>,
     /// Hook operations the test switched off.
@@ -357,6 +361,7 @@ impl World {
             commits: RefCell::new(vec![]),
             protect: Cell::new(false),
             changes: RefCell::new(BTreeMap::new()),
+            fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
             hooks_off: RefCell::new(BTreeSet::new()),
             outer: Cell::new(false),
@@ -618,6 +623,11 @@ impl World {
     /// The host calls so far, in sequence, as `"<identity> <function> <argument>"`; an order
     /// lists the kinds of its operations and ends in ` expectVersions` if it carried them. Not
     /// rolled back with a transaction.
+    /// Every ticket `content-ticket` made lapses (expired), as after its 24 hours.
+    pub fn expire_tickets(&self) {
+        self.st.borrow_mut().tickets.clear();
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.log.borrow().clone()
     }
@@ -1348,6 +1358,7 @@ impl World {
             // an order outside an operation is a module order of its own
             self.order_refs.borrow_mut().clear();
             self.changes.borrow_mut().clear();
+            self.fresh_tickets.borrow_mut().clear();
         }
         if v.get("transaction").is_some_and(|t| !t.is_null()) {
             return self.tx_order(who, v);
@@ -2825,6 +2836,7 @@ impl World {
         final_: bool,
     ) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
+        self.fresh_tickets.borrow_mut().clear();
         self.transaction(|| self.count_failure(by, id, type_, message, final_))
     }
 
@@ -2956,6 +2968,7 @@ impl World {
     /// and the end state is checked (`reference.type_lost`).
     pub fn resolve(&self, by: &str, id: &str, ftype: &str, action: &str) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
+        self.fresh_tickets.borrow_mut().clear();
         self.transaction(|| {
             let processing = self
                 .cat
@@ -3324,6 +3337,7 @@ impl World {
         }
         if self.depth.get() == 0 {
             self.changes.borrow_mut().clear();
+            self.fresh_tickets.borrow_mut().clear();
         }
         self.transaction(|| self.run_op(identity, op, &params, false))
     }
@@ -3337,6 +3351,7 @@ impl World {
         f: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.changes.borrow_mut().clear();
+        self.fresh_tickets.borrow_mut().clear();
         self.transaction(|| {
             self.depth.set(self.depth.get() + 1);
             self.order_refs.borrow_mut().clear();
@@ -3505,6 +3520,9 @@ impl Host for Handle<'_> {
         let ticket = format!("ct-{id}-{}", st.tickets.len() + st.next as usize);
         st.next += 1;
         st.tickets.insert(ticket.clone(), content);
+        if self.w.depth.get() > 0 {
+            self.w.fresh_tickets.borrow_mut().insert(ticket.clone());
+        }
         Ok(ticket)
     }
     fn clock_ms(&self) -> u64 {
