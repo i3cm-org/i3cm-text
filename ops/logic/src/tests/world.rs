@@ -45,7 +45,7 @@
 //! * Types are attached and taken off (`attach`, `detach`); the end state of every order is
 //!   checked: a type whose `@requires` is gone (`type.precondition`) and a link of a type taken
 //!   off (`reference.type_lost`) fail it with `integrity.violated`; a `tasks:Task` must name a
-//!   role of a namespace the object carries (the task module's rule).
+//!   role of a namespace the object carries, or a person in `assignees` (the task module's rule).
 //! * Links made by an order are kept under their reference (`dms:Document.concerns`), so that
 //!   `unlink` with a reference ends only those; links made by the builders lie under the bare end.
 //! * Texts belong to the type that declares them: writing one needs `write` on that type and the
@@ -2555,7 +2555,7 @@ impl World {
             }
             if let Some(task) = o.parts.get(crate::TASK) {
                 let role = task.get("role").and_then(Value::as_str).unwrap_or("");
-                if role.is_empty() {
+                if role.is_empty() && o.ends("assignees").is_empty() {
                     return Err(kerr(
                         "tasks.no_responsible",
                         "a task names a role or a person",

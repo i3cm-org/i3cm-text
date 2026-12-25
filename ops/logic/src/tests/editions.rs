@@ -487,10 +487,14 @@ fn discard_draft_takes_a_task_on_the_draft_off_first() {
         if let Some(r) = role {
             values["role"] = json!(r);
         }
-        ok(w.order_as(
-            GUARD,
-            json!([{ "op": "attach", "id": d, "type": crate::TASK, "values": values }]),
-        ));
+        // a task without a role names a person
+        let mut ops =
+            vec![json!({ "op": "attach", "id": d, "type": crate::TASK, "values": values })];
+        if role.is_none() {
+            ops.push(json!({ "op": "link", "reference": "tasks:Task.assignees",
+                "from": d, "to": AUTHOR }));
+        }
+        ok(w.order_as(GUARD, json!(ops)));
         assert!(w.obj(&d).unwrap().carries("tasks:Open"), "{role:?}");
         // the author holds no right on the task or the marker: the carrier takes them off first
         ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
