@@ -458,6 +458,31 @@ fn runs_and_their_parts_are_written_only_by_the_module() {
 }
 
 #[test]
+fn a_run_the_caller_cannot_read_is_not_there_for_it() {
+    // as the kernel since 0.13.0-alpha.2: read first, before the rights, the state errors and
+    // the `before` hooks of the module (which would otherwise tell that the run exists)
+    let s = world();
+    let w = &s.w;
+    let run = started(&s, 2);
+    w.account("Z");
+    for ops in [
+        json!([{ "op": "update", "id": run, "types": { RUN: { "total": 9 } } }]),
+        json!([{ "op": "detach", "id": run, "type": RUN_PENDING }]),
+        json!([{ "op": "attach", "id": run, "type": RUN_REPORT, "values": {} }]),
+        json!([{ "op": "attach", "id": run, "type": RUN, "values": {} }]),
+        json!([{ "op": "text", "id": run, "textType": "tpl:selected", "content": "[]" }]),
+        json!([{ "op": "unlink", "id": run, "end": "edition" }]),
+        json!([{ "op": "link", "reference": "tpl:Run.requestedBy", "from": run, "to": "Z" }]),
+        json!([{ "op": "freeze", "id": run }]),
+        json!([{ "op": "delete", "id": run }]),
+    ] {
+        let e = err(w.order_as("Z", ops.clone()));
+        assert_eq!(eid(&e), "object.not_found", "{ops}");
+    }
+    assert!(w.obj(&run).is_some());
+}
+
+#[test]
 fn the_producer_writes_nothing_at_a_run() {
     let s = world();
     let w = &s.w;

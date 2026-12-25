@@ -887,6 +887,8 @@ fn marked_among(system: &dyn Host, ids: &[String]) -> Result<BTreeSet<String>, S
 /// Errors that say nothing about the one object (a lock on the room tree, the time limit, the
 /// module held, missing rights of the carrier, a missing room): passed on unchanged, to be
 /// repeated with the same `next` once the cause is gone, never a reason to pass an object over.
+/// An object the carrier cannot read answers `object.not_found` (the kernel reads first), as one
+/// that is gone: a matter of that object.
 fn systemic(e: &str) -> bool {
     let Some(id) = crate::error_id(e) else {
         return false;
@@ -958,10 +960,16 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     )
 }
 
-/// Errors the step `requestRooms` passes on unchanged: they concern every room.
+/// Errors the step `requestRooms` passes on unchanged: they concern every room. `room.unknown`
+/// is the kernel's refusal at a room the carrier cannot read, here the parent of every request
+/// room.
 fn rights_missing(e: &str) -> bool {
-    crate::error_id(e)
-        .is_some_and(|id| id == "rights.denied" || id == "order.retry" || id.starts_with("module."))
+    crate::error_id(e).is_some_and(|id| {
+        id == "rights.denied"
+            || id == "room.unknown"
+            || id == "order.retry"
+            || id.starts_with("module.")
+    })
 }
 
 /// The error of a call in which deleting the request room `room` failed: nothing of the call is

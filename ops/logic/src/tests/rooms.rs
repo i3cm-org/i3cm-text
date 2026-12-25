@@ -365,3 +365,26 @@ fn the_catalog_has_no_conditions() {
         }
     }
 }
+
+#[test]
+fn refusals_at_a_room_the_caller_cannot_read() {
+    // as the kernel since 0.13.0-alpha.2: a refusal at a room the caller cannot read is
+    // `room.unknown`, a room it cannot read is not there for it
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let create = json!([{ "op": "create", "room": s.docs,
+        "types": { DOCUMENT: { "title": "Letter" } } }]);
+    w.account("Z");
+    assert_eq!(
+        err(w.order_as("Z", create.clone()))["error_id"],
+        "room.unknown"
+    );
+    assert_eq!(
+        err(w.order_as("Z", json!([{ "op": "delete", "id": s.docs }])))["error_id"],
+        "object.not_found"
+    );
+    // who reads the room learns that the right is missing
+    w.account("ZR");
+    w.assign("ZR", "test:roomReader", None);
+    assert_eq!(err(w.order_as("ZR", create))["error_id"], "rights.denied");
+}

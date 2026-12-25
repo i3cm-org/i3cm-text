@@ -13,7 +13,8 @@
 //!   same room. The rule manages only its own (and moves an object to the rule's fallback room
 //!   rather than take its last placement). `place` and `remove` by hand answer as the kernel
 //!   does: `object.not_found` for an object the caller cannot read, `rights.denied` without the
-//!   right, `object.not_in_room` for a room the object is not in, `placement.owned` where only
+//!   right (`room.unknown` at a room the caller cannot read), `object.not_in_room` for a room the
+//!   object is not in, `placement.owned` where only
 //!   the rule's placement lies (where one by hand lies next to it, only that one ends), and
 //!   `object.last_room` for the last placement. `placement.denied` comes only from the rule.
 //! * Every host call is recorded (`World::calls`), so tests can check the order of reads and
@@ -26,8 +27,14 @@
 //!   `@requires` only together with what it requires, as the kernel asks it.
 //! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
 //!   removing stay free.
-//! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
-//!   who cannot read the job therefore gets the hook's `tpl.not_found`.
+//! * Read first, as the kernel since 0.13.0-alpha.2: every operation on an existing object needs
+//!   read on it (an object the same order created counts as readable) before its rights, its
+//!   state errors and its `before` hooks; otherwise `object.not_found`, as for an unknown id. A
+//!   room the caller cannot read is not there for it either. A refusal at a room the caller
+//!   cannot read (creating, placing or removing there, deleting a room below it) answers
+//!   `room.unknown`; the park room keeps its own answer.
+//! * On `delete` the `before` hooks run after the read check and before the rights of the
+//!   delete.
 //! * A placement rule needs `place` in the target room for every type of the object and read on
 //!   the object, as the module's carrier; it takes its own placement back without `remove`.
 //!   [`World::rules_run`] runs the rules over the whole stock, as the kernel's sync does after
@@ -950,6 +957,37 @@ impl World {
             .is_some_and(|o| self.readable(st, who, o))
     }
 
+    /// As the kernel since 0.13.0-alpha.2: every operation on an existing object first needs
+    /// read on it (an object the same order created counts as readable), before the rights, the
+    /// state errors and the `before` hooks; otherwise `object.not_found`, as for an unknown id.
+    fn read_first(&self, who: &str, id: &str, created: &BTreeSet<String>) -> Result<(), String> {
+        if created.contains(id) {
+            return Ok(());
+        }
+        let st = self.st.borrow();
+        if st.rooms.contains_key(id) {
+            return if self.room_readable(&st, who, id) {
+                Ok(())
+            } else {
+                Err(not_found(id))
+            };
+        }
+        match st.objects.get(id) {
+            Some(o) if self.readable(&st, who, o) => Ok(()),
+            _ => Err(not_found(id)),
+        }
+    }
+
+    /// A refusal at a room the caller cannot read answers `room.unknown` (kernel 0.13.0-alpha.2;
+    /// park rooms keep their own error): it says nothing about what lies there.
+    fn at_room(&self, st: &State, who: &str, room: &str, e: String) -> String {
+        if room == PARK || self.room_readable(st, who, room) {
+            e
+        } else {
+            kerr("room.unknown", &format!("no readable room {room}"))
+        }
+    }
+
     // ----- reading -----
 
     fn view(&self, who: &str, id: &str) -> Result<Value, String> {
@@ -1387,7 +1425,7 @@ impl World {
                     }
                     let id = if let Some(attrs) = types.get(ROOM) {
                         if !self.grants(&st, who, "create", ROOM, &room) {
-                            return Err(denied("create base:Room"));
+                            return Err(self.at_room(&st, who, &room, denied("create base:Room")));
                         }
                         let name = attrs["name"].as_str().unwrap_or("").to_string();
                         if st.inject_room.as_deref() == Some(name.as_str())
@@ -1428,7 +1466,12 @@ impl World {
                             }
                             let art = if t == ASSIGNMENT { "grant" } else { "create" };
                             if !self.grants(&st, who, art, t, &room) {
-                                return Err(denied(&format!("{art} {t}")));
+                                return Err(self.at_room(
+                                    &st,
+                                    who,
+                                    &room,
+                                    denied(&format!("{art} {t}")),
+                                ));
                             }
                         }
                         if let Some(a) = types.get(ASSIGNMENT) {
@@ -1508,6 +1551,7 @@ impl World {
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
                     if type_ != ASSIGNMENT {
+                        self.read_first(who, &from, &created)?;
                         self.before_hooks(who, "link", &from, Some(end), None, op)?;
                     }
                     let mut st = self.st.borrow_mut();
@@ -1581,6 +1625,7 @@ impl World {
                 "unlink" => {
                     let id = res(&locals, &op["id"]);
                     let end = op["end"].as_str().unwrap_or("").to_string();
+                    self.read_first(who, &id, &created)?;
                     self.before_hooks(who, "unlink", &id, Some(&end), None, op)?;
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1682,6 +1727,7 @@ impl World {
                 "text" => {
                     let id = res(&locals, &op["id"]);
                     let tt0 = op["textType"].as_str().unwrap_or("").to_string();
+                    self.read_first(who, &id, &created)?;
                     self.before_hooks(who, "text", &id, None, Some(&tt0), op)?;
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1790,6 +1836,7 @@ impl World {
                             "only the kernel writes a failure type",
                         ));
                     }
+                    self.read_first(who, &id, &created)?;
                     if kind == "update" {
                         self.before_hooks(who, "update", &id, None, None, op)?;
                     } else {
@@ -1950,7 +1997,12 @@ impl World {
                         .iter()
                         .all(|t| self.grants(&st, who, kind, t, &room))
                     {
-                        return Err(denied(&format!("{kind} in {room}")));
+                        return Err(self.at_room(
+                            &st,
+                            who,
+                            &room,
+                            denied(&format!("{kind} in {room}")),
+                        ));
                     }
                     self.write_fail(&id)?;
                     let key = (id.clone(), room.clone());
@@ -1964,7 +2016,12 @@ impl World {
                             st.hand_too.insert(key);
                         }
                     } else if !there {
-                        return Err(kerr("object.not_in_room", "the object is not in the room"));
+                        return Err(self.at_room(
+                            &st,
+                            who,
+                            &room,
+                            kerr("object.not_in_room", "the object is not in the room"),
+                        ));
                     } else if !by_hand {
                         return Err(kerr("placement.owned", "the placement belongs to a rule"));
                     } else if by_rule {
@@ -1982,6 +2039,7 @@ impl World {
                 }
                 "freeze" => {
                     let id = res(&locals, &op["id"]);
+                    self.read_first(who, &id, &created)?;
                     let types = {
                         let st = self.st.borrow();
                         st.objects
@@ -2030,10 +2088,19 @@ impl World {
                     if let Some(room) = room {
                         let mut st = self.st.borrow_mut();
                         let parent = room.parent.clone().unwrap_or_default();
-                        if !self.room_readable(&st, who, &id)
-                            || !self.grants(&st, who, "delete", ROOM, &parent)
-                        {
-                            return Err(denied("delete base:Room"));
+                        if !self.room_readable(&st, who, &id) {
+                            return Err(not_found(&id));
+                        }
+                        if !self.grants(&st, who, "delete", ROOM, &parent) {
+                            return Err(self.at_room(
+                                &st,
+                                who,
+                                &parent,
+                                denied("delete base:Room"),
+                            ));
+                        }
+                        if let Some(e) = self.write_fails.borrow().get(&id) {
+                            return Err(kerr(e, "prepared failure"));
                         }
                         let busy = st.rooms.values().any(|r| r.parent.as_deref() == Some(&id))
                             || st.objects.values().any(|o| o.rooms.contains(&id));
@@ -2043,6 +2110,7 @@ impl World {
                         st.rooms.remove(&id);
                         continue;
                     }
+                    self.read_first(who, &id, &created)?;
                     let types = {
                         let st = self.st.borrow();
                         st.objects

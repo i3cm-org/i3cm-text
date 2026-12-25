@@ -1166,6 +1166,37 @@ fn the_report_names_the_rooms_where_documents_wait() {
 }
 
 #[test]
+fn a_refusal_at_the_parent_of_the_request_rooms_is_passed_on() {
+    // the kernel answers `room.unknown` for a refusal at a room the carrier cannot read: that
+    // is the parent of every request room, so the step stops and nothing is passed over
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (room, _) = empty_request_room(&s, "M");
+    w.fail_write(&room, Some("room.unknown"));
+    let mut params = json!({});
+    let e = loop {
+        match call(w, params.clone()) {
+            Ok(r) => {
+                assert!(
+                    r.get("more").is_some(),
+                    "the step goes on past the refusal: {r}"
+                );
+                params = json!({ "next": r["next"] });
+            }
+            Err(e) => break serde_json::from_str::<Value>(&e).unwrap(),
+        }
+    };
+    let e = &e;
+    assert_eq!(e["error_id"], "room.unknown");
+    assert!(e.get("params").and_then(|p| p.get("next")).is_none());
+    assert_eq!(w.rooms_named("M").len(), 1);
+    w.fail_write(&room, None);
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(total(&answers, "requestRooms.removed"), 1);
+    assert!(w.rooms_named("M").is_empty());
+}
+
+#[test]
 fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
     let s = setup(&Catalog::load());
     let w = &s.w;

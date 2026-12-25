@@ -179,7 +179,14 @@ fn a_mark_is_created_with_the_document_in_one_order() {
     assert!(o.carries(DOCUMENT) && o.carries(RENDERING) && o.carries(MARK));
     assert_eq!(o.parts[MARK]["channel"], "mail");
     assert_eq!(o.ends("recipient"), vec![s.doc2.clone()]);
-    // without the right to attach it: the kernel's error, no document
+    // without the right to attach it: the kernel's error, no document; `N` reads no room
+    // object, so the refusal at the target room is `room.unknown`
+    let before = ids(w);
+    let e = err(w.call("N", "request", marked(&s)));
+    assert_eq!(eid(&e), "room.unknown");
+    assert_eq!(ids(w), before);
+    // who reads the room gets the missing right
+    w.assign("N", "test:roomReader", None);
     let before = ids(w);
     let e = err(w.call("N", "request", marked(&s)));
     assert_eq!(eid(&e), "rights.denied");
@@ -527,11 +534,12 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
     w.account("X");
     w.assign("X", "tpl:user", Some(&w.room("tpl")));
     w.assign("X", "tpl:issuer", Some(ROOT));
+    // the kernel reads first: the object is not there for it, before the module's hook
     let e = err(w.order_as(
         "X",
         json!([{ "op": "attach", "id": d, "type": RENDERING, "values": {} }]),
     ));
-    assert_eq!(eid(&e), "tpl.not_found");
+    assert_eq!(eid(&e), "object.not_found");
     // reads, does not write, attaches: refused by the hook, though attaching asks only for create
     w.account("RO");
     w.assign("RO", "tpl:user", Some(&w.room("tpl")));
