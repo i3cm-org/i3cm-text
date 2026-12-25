@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.5.0-alpha.3 (in progress)
+## 0.5.0-alpha.3 (2026-12-25)
 
 - **Deleting objects that carry a task (tasks 0.8):** the tasks module keeps a marker
   (`tasks:Open`, later also `tasks:Escalation`) on every open task and every task with a role, and
