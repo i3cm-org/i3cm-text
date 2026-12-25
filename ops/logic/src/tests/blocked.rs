@@ -142,25 +142,26 @@ fn an_error_of_the_trial_leaves_only_its_object_out() {
 }
 
 #[test]
-fn a_reference_the_order_releases_and_one_of_an_earlier_delete_hold_nothing_back() {
-    let h = scripted(|_| {
-        Ok(answer(
-            vec![
-                blocker("run", "renderedDocuments", "a"),
-                blocker("y", "concerns", "earlier"),
-            ],
-            2,
-            false,
-        ))
+fn a_reference_the_order_releases_holds_nothing_back_one_at_a_part_does() {
+    let h = scripted(|asked| {
+        let mut list = vec![blocker("run", "renderedDocuments", "a")];
+        if asked.contains(&"b".to_string()) {
+            // the target is a part deleted with `b`, not `b` itself
+            list.push(blocker("y", "concerns", "part-of-b"));
+        }
+        let n = list.len();
+        Ok(answer(list, n, false))
     });
     let released = vec![(
         "run".to_string(),
         "renderedDocuments".to_string(),
         "a".to_string(),
     )];
-    let s = split(&h, &ids(&["a"]), &released);
+    let s = split(&h, &ids(&["a", "b"]), &released);
     assert_eq!(s.free, ids(&["a"]));
-    assert!(s.held.is_empty());
+    assert_eq!(s.held.len(), 1);
+    assert_eq!(s.held[0].id, "b");
+    assert_eq!(s.held[0].reason, REFERENCED);
 }
 
 /// `discard` over three waiting documents: a link of someone else holds one, the trial of the

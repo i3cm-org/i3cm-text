@@ -94,6 +94,7 @@ fn read(a: &Value, ids: &[String], released: &[Released]) -> Answer {
         .unwrap_or(false);
     let mut named = vec![];
     let mut own = 0u64;
+    let mut elsewhere = 0u64;
     for b in &list {
         let (object, field, target) = (s(b, "object"), s(b, "field"), s(b, "target"));
         if released
@@ -105,13 +106,16 @@ fn read(a: &Value, ids: &[String], released: &[Released]) -> Answer {
         }
         if ids.contains(&target) {
             named.push((target, object, field));
+        } else {
+            elsewhere += 1;
         }
     }
-    // blockers whose target is none of the ids stand in the way of an earlier delete of the
-    // order; leaving these ids out does not help, they are not counted against them
+    // a blocker whose target is none of the ids points at a part deleted with one of them, or
+    // stands in the way of an earlier delete of the order: it cannot be laid at one id, so the
+    // answer does not clear the set (asked one by one, it holds the id asked)
     Answer {
         named,
-        complete: !hidden && !capped && total == list.len() as u64,
+        complete: !hidden && !capped && total == list.len() as u64 && elsewhere == 0,
         total: total.saturating_sub(own),
         hidden: hidden || capped,
     }
@@ -145,7 +149,6 @@ pub fn split(host: &dyn Host, ids: &[String], released: &[Released]) -> Split {
             break;
         };
         let a = read(&a, &rest, released);
-        // what the kernel names all points elsewhere (at an earlier delete of the order)
         if a.named.is_empty() && a.complete {
             return Split { free: rest, held };
         }
@@ -187,7 +190,6 @@ pub fn together(host: &dyn Host, id: &str, ids: &[String], released: &[Released]
     match host.blockers(ids) {
         Ok(a) => {
             let a = read(&a, ids, released);
-            // what the kernel names all points elsewhere (at an earlier delete of the order)
             if a.named.is_empty() && a.complete {
                 return None;
             }
