@@ -1,4 +1,4 @@
-// Copy of wit/module.wit of the kernel (i3cm:module@0.13.0), unchanged.
+// Copy of wit/module.wit of the kernel at v0.13.0-alpha.3 (i3cm:module@0.13.0), unchanged.
 package i3cm:module@0.13.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.
