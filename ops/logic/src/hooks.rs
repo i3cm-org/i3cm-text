@@ -941,9 +941,9 @@ pub const EMPTY_DOCUMENT: &str =
 /// kernel's order: other modules' hooks of that order still read the document (a hook that
 /// deleted it failed the whole discard with `object.not_found`). An empty one keeps the task
 /// written when the discard began (see `on_resolve`); whoever may delete documents in its room
-/// deletes it. Nothing is written for it here: without the
-/// rendering the document carries no type of the module, which a task's role needs. One with a
-/// file stays as it is, without the module's task.
+/// deletes it. Nothing is written for it here: without the rendering the document carries no
+/// type of the module, which a task's role needs. One with a file stays as it is, without the
+/// module's task.
 fn end_discarded(system: &dyn Host, view: &Value, id: &str) -> Result<(), String> {
     let empty = !has_content(view) && !carries(view, GENERATED);
     if !empty && own_task(view) {

@@ -628,7 +628,8 @@ A mark of `upgradeStock` carries a task for `tpl:admin`: `subject`
    texts and, for an empty document, turns the module's task into one with the subject
    `empty document after a discard: whoever may delete documents in its room deletes it`. The
    document stays: hooks of other modules in the kernel's order still read it, so the module
-   deletes nothing there; whoever may delete documents in its room deletes it. For a run, retry lets it go on where its documents end, discard closes it.
+   deletes nothing there; whoever may delete documents in its room deletes it. For a run, retry
+   lets it go on where its documents end, discard closes it.
 2. **The module's operations** for what the kernel does not hold: [`retry`](#retry-and-discard)
    puts a rejected document (from `upgradeStock`: `tpl.template_changed`, `tpl.no_current`, an
    error of 0.4) back with the edition asked for, before the module has reported it;
@@ -1808,8 +1809,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 - **Drones lock by filter.** A drone that holds a run or a document by a lock on its id, not by its
   filter, keeps the carrier from reporting the failure the drone may not report itself.
 - **Discarding in the kernel's failure list leaves the empty document**: the module's task then
-  says `empty document after a discard: whoever may delete documents in its room deletes it`; `tpl:discard` no longer applies to it. Deleting it inside the
-  kernel's order would fail the discard, since hooks of other modules there still read it.
+  says `empty document after a discard: whoever may delete documents in its room deletes it`;
+  `tpl:discard` no longer applies to it. Deleting it inside the kernel's order would fail the
+  discard, since hooks of other modules there still read it.
 - **Failed documents are resolved only by `tpl:admin`** in the kernel's failure list (rights on
   the failure types at the root room); a steward of a room sees them but cannot resolve them.
 - **The page "Maintain templates" has no commands yet.** Draft, check, publish, discard a draft,

@@ -1,6 +1,6 @@
 import { ApiError, I3cmElement, el, loadBatches, pageHref, type Api } from "@i3cm/ui";
 import {
-  addAnswer, chunks, download, emptyOutcome, errorView, locate, operation, outcomeView, question, redraw, resolveFailures, type Outcome,
+  addAnswer, chunks, discardQuestion, download, emptyOutcome, errorView, locate, operation, outcomeView, question, redraw, resolveFailures, type Outcome,
 } from "./common.ts";
 import { goToNode, templateRow } from "./template-list.ts";
 import { stateView } from "./state.ts";
@@ -321,6 +321,11 @@ export class FailedListElement extends I3cmElement {
   }
 
   /** `retry` or `discard` for the selection, 50 per call, one call after the other. */
+  /** Whether the kernel holds the failure of the document: it is resolved in its failure list. */
+  private byKernel(id: string): boolean {
+    return !!(this.rows.get(id) ?? (this.pinned?.id === id ? this.pinned : undefined))?.kernel;
+  }
+
   async act(op: "retry" | "discard"): Promise<void> {
     const ids = this.chosen();
     if (!ids.length || this.busy) return;
@@ -332,7 +337,7 @@ export class FailedListElement extends I3cmElement {
     const out: Outcome = emptyOutcome();
     let failed: unknown = null;
     // the kernel resolves the failures it holds; the module the documents it rejected or of 0.4
-    const kernel = (id: string) => !!(this.rows.get(id) ?? (this.pinned?.id === id ? this.pinned : undefined))?.kernel;
+    const kernel = (id: string) => this.byKernel(id);
     const byKernel = ids.filter(kernel);
     if (byKernel.length) {
       const got = await resolveFailures(this.api, op, byKernel);
@@ -476,7 +481,7 @@ export class FailedListElement extends I3cmElement {
       el("button", { type: "button", class: "tpl-discard-selected", "data-focus": "discard", disabled: this.busy || !n,
         onclick: () => { if (!this.busy && this.chosen().length) { this.asking = true; this.focusNext = "ask:no"; this.draw(); } } }, t("tpl-ui-discard")),
       this.asking
-        ? question(t, t("tpl-ui-discard-question", { count: n }),
+        ? question(t, discardQuestion(t, this.chosen().filter((id) => this.byKernel(id)).length, n),
           () => { this.focusNext = "discard"; void this.act("discard"); },
           () => { this.asking = false; this.focusNext = "discard"; this.draw(); })
         : null,
