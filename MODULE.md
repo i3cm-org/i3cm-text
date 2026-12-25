@@ -709,8 +709,8 @@ Brings the stock of earlier versions over to this version, one bounded part per 
 carrier `tpl:system`. It needs no lifecycle hook and holds nothing back in the tenant; only, until
 a series is brought over, nobody can ask for a document from it.
 
-Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` at `tpl` (or
-above) and tenant administrators. Others get `rights.denied` (404) and nothing is written.
+Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` assigned at the root (without a
+room) or at `tpl`, and tenant administrators. Others get `rights.denied` (404) and nothing is written.
 
 | Parameter | Type | Meaning |
 |---|---|---|
