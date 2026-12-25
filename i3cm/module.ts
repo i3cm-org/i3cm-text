@@ -1,6 +1,6 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.1",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.2",
   // explicit transactions and fail of module code, and the kernel's failure list; kernels before
   // 0.13.0-alpha.2 ignore kernelFeatures, and 0.13.0-alpha.2 has no images
   minKernel: "0.13.0-alpha.3", kernelFeatures: ["failures", "module-transactions"] };
