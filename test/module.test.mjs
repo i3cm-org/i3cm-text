@@ -51,8 +51,9 @@ test("the pages main, renderings and config with level, titleKey, icon and requi
   const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
   assert.match(crate, /^0\.5\.0-/);
   assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
-  // the field takes MAJOR.MINOR.PATCH; the pre-release 0.13.0-alpha.1 of the kernel counts as 0.13.0
-  assert.match(moduleTs, /minKernel: "0\.13\.0"/);
+  // the first kernel release with the features the module needs (a pre-release, ordered as SemVer)
+  assert.match(moduleTs, /minKernel: "0\.13\.0-alpha\.3"/);
+  assert.match(moduleTs, /kernelFeatures: \["failures", "module-transactions"\]/);
 });
 
 /** The profiles of module.ts: name, assign and their rows as written. */
