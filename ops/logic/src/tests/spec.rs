@@ -1135,7 +1135,8 @@ fn discard_with_task(cat: &Catalog) {
         let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
         assert_eq!(r["discarded"], json!([d]), "marker {marker}: {r}");
         assert!(w.obj(&d).is_none());
-    } // a task with another module's role is not the module's to take off (the tasks module would
+    }
+    // a task with another module's role is not the module's to take off (the tasks module would
     // refuse it and fail the whole call): the document is refused on its own, as before
     let s = world(cat);
     let w = &s.w;

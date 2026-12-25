@@ -213,7 +213,9 @@ pub(crate) fn delete_ops(view: &Value, id: &str) -> Vec<Value> {
 }
 
 /// Whether `host` may delete the object in an order that first takes its task off (`task_off`):
-/// `delete` on every type but the markers that go with the task.
+/// `delete@<type>` on every type the view lists except `TASK_MARKS` (`tasks:Task` itself is
+/// checked, since taking it off needs `delete` on it). Where `task_off` takes nothing off,
+/// `may(id, "delete")` on the whole object.
 pub(crate) fn may_delete(host: &dyn Host, view: &Value, id: &str) -> Result<bool, String> {
     if task_off(view, id).is_empty() {
         return host.may(id, "delete");

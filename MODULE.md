@@ -803,7 +803,7 @@ schedules and generators `operation.direct_only` (409), before it runs.
 | Parameter | Type | Meaning |
 |---|---|---|
 | `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 4`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
-| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning. At most 25 marks per call; the rest follows with `next` |
 | `dryRun` | boolean, optional | Only the step `templates`: every series goes through its transaction, which is ended with `dry_run` and rolled back. Nothing of the stock is written, no mark either (only the state of dry runs, `tpl:UpgradeState` with `dry`); the last answer names the series that would fail. While a series is in its dry transaction, its locks hold the template and its waiting documents, as in a real run Not with `retryFailed` (`tpl.bad_params`) |
 | `limit` | integer 1 to 100, optional | Objects one call handles at most; default 50 |
 
@@ -813,7 +813,8 @@ were copied. A call that stops early answers `more` and a `next`. If a call stil
 kernel's `module.timeout`, nothing of it was written: repeat it with the same `next` and a smaller
 `limit`. The steps, in this order:
 
-1. `clearFailures` (only with `retryFailed`): deletes the marks; their tasks end with them.
+1. `clearFailures` (only with `retryFailed`): deletes the marks, at most 25 per call (the rest
+   follows with `next`); their tasks end with them.
 2. `config`: the `tpl:Settings` of 0.2 become the one `tpl:Config`.
 3. `runs`: runs of 0.1 that still lie in the room `tpl` move into the request room of their account.
 4. `jobs`: every `tpl:Job` of 0.2 is taken apart where it lies (an open job becomes a waiting

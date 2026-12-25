@@ -6,7 +6,7 @@
   (`tasks:Open`, later also `tasks:Escalation`) on every open task and every task with a role, and
   the kernel asks `delete` on every type of an object it deletes. Wherever the module deletes an
   object that may carry `tasks:Task` (a document in `discard`, a run in `cancelRun` or when its
-  selection cannot be completed, a failure mark of the upgrade in `retryFailed`, a job of 0.4
+  selection cannot be completed, a failure mark of the upgrade in `retryFailed`, a job of 0.2
   during the upgrade), it now takes the task off first in the same order, and the marker goes
   with it. `discard` no longer refuses a waiting document with the module's task as
   `tpl.foreign_type`. Works with tasks 0.7 as well. Only the module's own task or one without a

@@ -469,6 +469,36 @@ fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
 }
 
 #[test]
+fn discard_draft_takes_a_task_on_the_draft_off_first() {
+    // a task with the module's role and one without a role; the tasks module marks both
+    for role in [Some("tpl:author"), None] {
+        let s = world(&Catalog::load());
+        let w = &s.w;
+        let t = new_series(w, "Tasked");
+        let d = id(
+            &ok(w.call(
+                AUTHOR,
+                "draft",
+                json!({ "template": t, "engine": "typst", "output": "pdf" }),
+            )),
+            "edition",
+        );
+        let mut values = json!({ "subject": "Look at the draft", "status": "open" });
+        if let Some(r) = role {
+            values["role"] = json!(r);
+        }
+        ok(w.order_as(
+            GUARD,
+            json!([{ "op": "attach", "id": d, "type": crate::TASK, "values": values }]),
+        ));
+        assert!(w.obj(&d).unwrap().carries("tasks:Open"), "{role:?}");
+        // the carrier holds no right on the marker: only with the task off first is it deleted
+        ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
+        assert!(w.obj(&d).is_none(), "{role:?}");
+    }
+}
+
+#[test]
 fn a_letterhead_series_is_made_drafted_and_published_like_any_other() {
     let s = world(&Catalog::load());
     let w = &s.w;

@@ -2939,7 +2939,7 @@ fn handle_job(
     };
     let readable = |id: &String| system.get(id).is_ok();
     let the_run = refs(&view, "run").into_iter().find(|r| readable(r));
-    // a task of 0.4 on the job goes first, with its marker
+    // a task on the job of 0.2 goes first, with its marker
     let delete = delete_ops(&view, id);
     let guard = |ops: Vec<Value>| json!({ "ops": ops, "expectVersions": { id: version(&view) } });
     match attr(&view, JOB, "state").unwrap_or("") {

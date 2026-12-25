@@ -91,7 +91,7 @@ Brings the stock of earlier versions over, one bounded part per call, as the car
 and module carriers get `operation.human_only` (409), calls from module code, hooks, schedules and
 generators `operation.direct_only` (409). Call it with
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
-(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
+(with `retryFailed`; at most 25 marks per call, the rest follows with `next`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
 transaction per template with its waiting documents: series with edition 1; the open
 transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
 earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket
