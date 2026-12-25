@@ -71,8 +71,10 @@
 //!   for an identity with `delete` on the failure type at the root room. Only the kernel writes a
 //!   failure type (`failure.kernel_only`); taking the processing type off while its failure hangs
 //!   fails on the precondition of the failure type, unless [`World::detach_takes_failure`] is on.
-//! * `freeze` freezes the parts along and is refused for an object with a `@noFreeze` type
-//!   (`object.no_freeze`); `hold` needs `write` on one type of the object; `content-ticket` gives a
+//! * `freeze` marks the object; as in the kernel it is frozen with its parts at the end of the
+//!   transaction (the operation called, or the order from outside), before the hooks of its end,
+//!   so reads and writes later in the same operation still see it unfrozen. It is refused for an
+//!   object with a `@noFreeze` type (`object.no_freeze`); `hold` needs `write` on one type of the object; `content-ticket` gives a
 //!   ticket for an object's content that a `content` operation takes (the same file, no copy).
 
 use std::cell::{Cell, RefCell};
@@ -184,6 +186,9 @@ struct State {
     tickets: BTreeMap<String, Value>,
     /// Attempts the kernel counted: (object, processing type) -> (attempts, waiting until).
     attempts: BTreeMap<(String, String), (u32, u64)>,
+    /// Objects a `freeze` of the running transaction marked: frozen with their parts at its end,
+    /// before the hooks of its end read the end state.
+    to_freeze: BTreeSet<String>,
 }
 
 pub struct World {
@@ -2006,17 +2011,9 @@ impl World {
                         ));
                     }
                     self.write_fail(&id)?;
-                    // the parts freeze along
-                    let parts: Vec<String> = st
-                        .objects
-                        .values()
-                        .filter(|p| p.whole.as_deref() == Some(id.as_str()))
-                        .map(|p| p.id.clone())
-                        .collect();
-                    st.objects.get_mut(&id).unwrap().frozen = true;
-                    for p in parts {
-                        st.objects.get_mut(&p).unwrap().frozen = true;
-                    }
+                    // as in the kernel, frozen at the end of the transaction: later reads and
+                    // writes of the same operation see it unfrozen
+                    st.to_freeze.insert(id.clone());
                     self.record_no_part(&st, &id, "freeze", who);
                 }
                 "delete" => {
@@ -2593,6 +2590,7 @@ impl World {
     /// The hooks of phase `transaction`, once per hook over what the transaction changed, as the
     /// carrier, read-only, in pages of 100.
     fn run_transaction_hooks(&self) -> Result<(), String> {
+        self.freeze_marked();
         let changes: BTreeMap<String, Change> = std::mem::take(&mut *self.changes.borrow_mut());
         if changes.is_empty() {
             return Ok(());
@@ -2649,8 +2647,31 @@ impl World {
         Ok(())
     }
 
+    /// Freezes what the running transaction marked, with the parts at its end state.
+    fn freeze_marked(&self) {
+        let mut st = self.st.borrow_mut();
+        let marked = std::mem::take(&mut st.to_freeze);
+        for id in marked {
+            let parts: Vec<String> = st
+                .objects
+                .values()
+                .filter(|p| p.whole.as_deref() == Some(id.as_str()))
+                .map(|p| p.id.clone())
+                .collect();
+            if let Some(o) = st.objects.get_mut(&id) {
+                o.frozen = true;
+            }
+            for p in parts {
+                if let Some(o) = st.objects.get_mut(&p) {
+                    o.frozen = true;
+                }
+            }
+        }
+    }
+
     /// The end of a transaction: the hooks of phase `commit`, then of phase `transaction`.
     fn finish(&self, who: &str) -> Result<(), String> {
+        self.freeze_marked();
         self.run_commits(who)?;
         self.run_transaction_hooks()
     }
