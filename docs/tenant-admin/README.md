@@ -45,7 +45,9 @@ Then read the last answer and act on it:
   `{"retryFailed": true}`.
 - **`activeRoom`**: the room `tpl/active` of 0.4 is gone, or kept because it still holds
   assignments. **Assign `tpl:user` again** at `tpl` or at a room below it; then end the
-  assignments at `tpl/active` and run `upgradeStock` again.
+  assignments at `tpl/active` and run `upgradeStock` again. `tpl:issuer`, `tpl:runner` and
+  `tpl:generatedReader` name no room, as in 0.4: assigned at the root with the profile's rooms they
+  act nowhere; assign them at the rooms where documents are made (or lie).
 - **`documents.rejected`**: documents that waited for a template that changed after the request, or
   that was a draft. Retry them with the edition in force before the schedule reports them as
   failed: `tpl:retry {"documents": [...], "edition": "current"}` (publish a draft first); after

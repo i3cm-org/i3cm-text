@@ -704,6 +704,9 @@ For tenant administrators:
 - **`tpl:user`** assigned at the room `tpl/active` is assigned again at `tpl` or at a room below it
   (the report names `activeRoom.assignments`). A holder of `tpl:user` now sees drafts and retired
   series of the room as well; only the edition in force is used.
+- **`tpl:issuer`, `tpl:runner` and `tpl:generatedReader`** name no room, as in 0.4: assigned at
+  the root room with the profile's rooms they act nowhere. Assign them at the rooms where documents
+  are made (or lie, for `tpl:generatedReader`).
 - **Changing a template** no longer happens at the template itself: make a draft, change it,
   publish it. A change counts only after publication; a waiting document is made from the edition
   that was in force when it was asked for.
