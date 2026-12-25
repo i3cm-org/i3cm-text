@@ -26,24 +26,27 @@ function stripComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1");
 }
 
-/** The pages of module.ts: name, level, titleKey and the text of requires. */
+/** The pages of module.ts: name, level, titleKey, icon (if any) and the text of requires. */
 function pages() {
   const code = stripComments(moduleTs);
   const m = /^export\s+const\s+pages\b[\s\S]*?\n\];/m.exec(code);
   assert.ok(m, "module.ts declares pages");
-  return [...m[0].matchAll(/\{\s*name:\s*"([^"]+)",\s*level:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*titleKey:\s*"([^"]+)",\s*requires:\s*(\{[^\n]*\})\s*\}/g)]
-    .map(([, name, level, title, titleKey, requires]) => ({ name, level, title, titleKey, requires: requires.replace(/\s+/g, " ") }));
+  return [...m[0].matchAll(/\{\s*name:\s*"([^"]+)",\s*level:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*titleKey:\s*"([^"]+)",\s*(?:icon:\s*"([^"]+)",\s*)?requires:\s*(\{[^\n]*\})\s*\}/g)]
+    .map(([, name, level, title, titleKey, icon, requires]) => ({ name, level, title, titleKey, ...(icon ? { icon } : {}), requires: requires.replace(/\s+/g, " ") }));
 }
 
-test("the pages main, renderings and config with level, titleKey and requires", () => {
+test("the pages main, renderings and config with level, titleKey, icon and requires", () => {
   assert.deepEqual(pages(), [
-    { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
+    { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main", icon: "templates.svg",
       requires: '{ may: { art: "write", type: "tpl:Template", room: "tpl" } }' },
-    { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings",
+    { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings", icon: "failed.svg",
       requires: '{ profiles: ["steward"] }' },
     { name: "config", level: "moduleadmin", title: "Template settings", titleKey: "tpl-page-config",
       requires: '{ may: { art: "write", type: "tpl:Config", room: "tpl" } }' },
   ]);
+  // a work page names an icon of the module (typecat refuses one without: page.no_icon)
+  for (const p of pages().filter((p) => p.level === "work"))
+    assert.ok(p.icon && existsSync(path.join(root, "i3cm/ui/icons", p.icon)), `${p.name}: i3cm/ui/icons/${p.icon}`);
   // the module and its operations crate carry one version
   const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
   assert.match(crate, /^0\.5\.0-/);

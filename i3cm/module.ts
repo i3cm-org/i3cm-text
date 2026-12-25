@@ -320,10 +320,10 @@ export const filters: Record<string, FilterDef> = {
  */
 export const pages: PageDef[] = [
   /** Series with their editions; for whoever writes them. */
-  { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
+  { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main", icon: "templates.svg",
     requires: { may: { art: "write", type: "tpl:Template", room: "tpl" } } },
   /** Failed documents of the rooms the caller is steward of (the list shows only what it reads). */
-  { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings",
+  { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings", icon: "failed.svg",
     requires: { profiles: ["steward"] } },
   /** Transitional: the module's configuration, until the kernel's shared settings page shows it to
    *  whoever may write it. */
