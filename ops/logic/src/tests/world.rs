@@ -66,8 +66,18 @@
 //!   `and`; attributes of types attachable to the filter's type count by their name, where the
 //!   reader may read that part.
 //! * An object records who created it (`created_by` of its view).
-//! * With [`World::protect_references`] an object another object links to is not deleted
-//!   (`reference.protected`, a stand-in until the kernel names its error).
+//! * References protect their target, as in the kernel since 0.13.0-beta.1: a delete still ends
+//!   the links of the model, but every link a live object outside the deleted set held to the
+//!   deleted object (or one of its parts) is noted, and at the end of the operation (the order
+//!   from outside, or the operation called) a holder still there and not frozen refuses the whole
+//!   operation with 409 `object.referenced` (`params.blockers` as `{object, type, field,
+//!   target}` the identity reads, `total`, `more_hidden`). Links of assignments to their holder
+//!   are the kernel's own and do not count; a link of the builders under a bare end counts where
+//!   a type of its holder declares that end. `blockers` answers the same without failing (the
+//!   ids given, their parts and what the operation deleted so far, as a trial): `object.not_found`
+//!   for an id the identity cannot read that the operation did not delete, `object.frozen` for a
+//!   part of a frozen whole, `room.not_empty` for a room that is not empty; [`World::fail_blockers`]
+//!   prepares an error for an id (`blockers.unavailable`, …).
 //! * Hooks of phase `transaction` run once per hook at the end of the transaction (the operation
 //!   called, or the order from outside), as the carrier, read-only, in pages of 100, with
 //!   `changed: [{id, kinds, deleted, attached, detached, by}]`; `kinds` hold every change of the
@@ -233,9 +243,13 @@ pub struct World {
     poison: RefCell<Option<String>>,
     /// Hooks of phase `commit` the running operation called for: (op, object, params).
     commits: RefCell<Vec<(String, String, Value)>>,
-    /// Deleting an object others link to is refused (a kernel whose references protect their
+    /// Links that live objects held to what the running operation deleted: (holder, link key,
     /// target).
-    protect: Cell<bool>,
+    doomed: RefCell<Vec<(String, String, String)>>,
+    /// What the running operation deleted.
+    deleted: RefCell<BTreeSet<String>>,
+    /// Errors `blockers` answers for an id.
+    blockers_fails: RefCell<BTreeMap<String, String>>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
     changes: RefCell<BTreeMap<String, Change>>,
     /// Tickets `content-ticket` made in the open order: as in the kernel, they are rows of the
@@ -368,7 +382,9 @@ impl World {
             tick: Cell::new(0),
             poison: RefCell::new(None),
             commits: RefCell::new(vec![]),
-            protect: Cell::new(false),
+            doomed: RefCell::new(vec![]),
+            deleted: RefCell::new(BTreeSet::new()),
+            blockers_fails: RefCell::new(BTreeMap::new()),
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
@@ -757,9 +773,160 @@ impl World {
         }
     }
 
-    /// From now on deleting an object another object links to is refused (`true`), or not.
-    pub fn protect_references(&self, on: bool) {
-        self.protect.set(on);
+    /// From now on `blockers` answers the kernel error `error_id` when it is asked about `id`
+    /// (alone or with others); `None` ends it.
+    pub fn fail_blockers(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.blockers_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Whether a link `key` held by `holder` protects its target: not a link of the kernel's
+    /// records of rights, and under a bare end only where a type of the holder declares the end.
+    fn protecting(&self, st: &State, holder: &Obj, key: &str) -> bool {
+        if st.assignments.contains(&holder.id) {
+            return false;
+        }
+        if type_of_key(key).is_some() {
+            return true;
+        }
+        let cat = self.cat.borrow();
+        holder.types.iter().any(|t| cat.declares(t, key))
+    }
+
+    /// The links live objects outside `set` hold to an object of `set`: (holder, key, target).
+    fn links_into(&self, st: &State, set: &BTreeSet<String>) -> Vec<(String, String, String)> {
+        let mut out = vec![];
+        for o in st.objects.values() {
+            if set.contains(&o.id) || o.frozen {
+                continue;
+            }
+            for (k, list) in &o.refs {
+                for t in list {
+                    if set.contains(t) && self.protecting(st, o, k) {
+                        out.push((o.id.clone(), k.clone(), t.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The answer of the kernel for blockers `found`, as `who` may see them.
+    fn blockers_answer(&self, st: &State, who: &str, found: &[(String, String, String)]) -> Value {
+        let mut list = vec![];
+        let mut hidden = false;
+        for (holder, key, target) in found {
+            let Some(o) = st.objects.get(holder) else {
+                continue;
+            };
+            if !self.readable(st, who, o) {
+                hidden = true;
+                continue;
+            }
+            let type_ = type_of_key(key)
+                .map(String::from)
+                .or_else(|| {
+                    let cat = self.cat.borrow();
+                    o.types.iter().find(|t| cat.declares(t, key)).cloned()
+                })
+                .unwrap_or_default();
+            list.push(
+                json!({ "object": holder, "type": type_, "field": end_of(key), "target": target }),
+            );
+        }
+        let total = list.len();
+        list.truncate(100);
+        json!({ "blockers": list, "total": total, "more_hidden": hidden })
+    }
+
+    /// The links noted by the deletes of the running operation whose holder is still there and
+    /// not frozen.
+    fn still_doomed(&self, st: &State) -> Vec<(String, String, String)> {
+        let deleted = self.deleted.borrow();
+        self.doomed
+            .borrow()
+            .iter()
+            .filter(|(h, _, _)| {
+                !deleted.contains(h) && st.objects.get(h).is_some_and(|o| !o.frozen)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The kernel's check at the end of an order: live references to what it deleted refuse it.
+    fn check_referenced(&self, who: &str) -> Result<(), String> {
+        let st = self.st.borrow();
+        let found = self.still_doomed(&st);
+        if found.is_empty() {
+            return Ok(());
+        }
+        let params = self.blockers_answer(&st, who, &found);
+        Err(json!({ "error_id": "object.referenced",
+            "description": "live references point at what the order deletes",
+            "params": params, "status": 409 })
+        .to_string())
+    }
+
+    /// `blockers` of module code: what would stand in the way of deleting `ids` now.
+    pub(super) fn blockers(&self, who: &str, ids: &[String]) -> Result<Value, String> {
+        for id in ids {
+            if let Some(e) = self.blockers_fails.borrow().get(id) {
+                return Err(kerr(e, "prepared failure"));
+            }
+        }
+        let st = self.st.borrow();
+        let mut set: BTreeSet<String> = self.deleted.borrow().clone();
+        for id in ids {
+            if self.deleted.borrow().contains(id) {
+                continue;
+            }
+            if st.rooms.contains_key(id) {
+                let busy = st.rooms.values().any(|r| r.parent.as_deref() == Some(id))
+                    || st
+                        .objects
+                        .values()
+                        .any(|o| o.rooms.contains(id) && !ids.contains(&o.id));
+                if busy {
+                    return Err(kerr("room.not_empty", "the room is not empty"));
+                }
+                continue;
+            }
+            let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
+            if !self.readable(&st, who, o) {
+                return Err(not_found(id));
+            }
+            if o.whole
+                .as_ref()
+                .and_then(|w| st.objects.get(w))
+                .is_some_and(|w| w.frozen)
+            {
+                return Err(kerr("object.frozen", "the whole is frozen"));
+            }
+            set.insert(id.clone());
+            for p in st
+                .objects
+                .values()
+                .filter(|p| p.whole.as_deref() == Some(id))
+            {
+                set.insert(p.id.clone());
+            }
+        }
+        let mut found = self.links_into(&st, &set);
+        for d in self.still_doomed(&st) {
+            if !set.contains(&d.0) && !found.contains(&d) {
+                found.push(d);
+            }
+        }
+        Ok(self.blockers_answer(&st, who, &found))
+    }
+
+    /// A new operation from outside: nothing deleted yet.
+    fn fresh_deletes(&self) {
+        self.doomed.borrow_mut().clear();
+        self.deleted.borrow_mut().clear();
     }
 
     /// Freezes an object.
@@ -1452,6 +1619,7 @@ impl World {
         let outside = self.depth.get() == 0;
         if outside {
             // an order outside an operation is a module order of its own
+            self.fresh_deletes();
             self.order_refs.borrow_mut().clear();
             self.changes.borrow_mut().clear();
             self.fresh_tickets.borrow_mut().clear();
@@ -2346,38 +2514,23 @@ impl World {
                     {
                         return Err(kerr("object.frozen", "the whole is frozen"));
                     }
-                    if self.protect.get()
-                        && st
-                            .objects
-                            .values()
-                            .any(|x| x.id != id && x.refs.values().any(|l| l.contains(&id)))
-                    {
-                        return Err(kerr(
-                            "reference.protected",
-                            "another object links to the object",
-                        ));
-                    }
-                    // as the kernel: an object that needs a link (`Ref<…>!`) may not lose its last one
-                    // through the delete of the target, unless it is frozen (since 0.13.0-alpha.2 a
-                    // frozen holder no longer keeps the minimum: its frozen version keeps the link)
-                    {
-                        let cat = self.cat.borrow();
-                        let short = st.objects.values().find(|p| {
-                            p.id != id
-                                && p.whole.as_deref() != Some(id.as_str())
-                                && !p.frozen
-                                && p.refs.iter().any(|(k, v)| {
-                                    cat.required_refs.contains(k) && v.len() == 1 && v[0] == id
-                                })
-                        });
-                        if let Some(p) = short {
-                            return Err(json!({ "error_id": "integrity.violated",
-                                "description": "the order leaves an object without a link it needs",
-                                "params": { "cause": "cardinality.violated", "id": p.id } })
-                            .to_string());
-                        }
-                    }
+                    // as the kernel since 0.13.0-beta.1: the links live objects hold to the
+                    // object and its parts are noted; the end of the operation refuses it while
+                    // one of them stands (`object.referenced`). A required link counts like any
+                    // other (no `cardinality.violated` any more: the holder keeps its link).
                     self.write_fail(&id)?;
+                    if self.in_tx.borrow().is_none() {
+                        let mut set: BTreeSet<String> = BTreeSet::from([id.clone()]);
+                        set.extend(
+                            st.objects
+                                .values()
+                                .filter(|p| p.whole.as_deref() == Some(id.as_str()))
+                                .map(|p| p.id.clone()),
+                        );
+                        let found = self.links_into(&st, &set);
+                        self.doomed.borrow_mut().extend(found);
+                        self.deleted.borrow_mut().extend(set);
+                    }
                     self.tx_delete_lock(&id)?;
                     self.record(&st, &id, "delete", who, None);
                     if let Some(c) = self.changes.borrow_mut().get_mut(&id) {
@@ -2965,6 +3118,7 @@ impl World {
     fn finish(&self, who: &str) -> Result<(), String> {
         self.freeze_marked();
         self.run_commits(who)?;
+        self.check_referenced(who)?;
         self.run_transaction_hooks()
     }
 
@@ -3485,6 +3639,7 @@ impl World {
         if self.depth.get() == 0 {
             self.changes.borrow_mut().clear();
             self.fresh_tickets.borrow_mut().clear();
+            self.fresh_deletes();
         }
         self.transaction(|| self.run_op(identity, op, &params, false))
     }
@@ -3499,6 +3654,7 @@ impl World {
     ) -> Result<T, String> {
         self.changes.borrow_mut().clear();
         self.fresh_tickets.borrow_mut().clear();
+        self.fresh_deletes();
         self.transaction(|| {
             self.depth.set(self.depth.get() + 1);
             self.order_refs.borrow_mut().clear();
@@ -3723,6 +3879,10 @@ impl Host for Handle<'_> {
             return Err(read_only());
         }
         self.w.module_fail(&self.who, id, request)
+    }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.w.note(&self.who, "blockers", &ids.join(","));
+        self.w.blockers(&self.who, ids)
     }
 }
 

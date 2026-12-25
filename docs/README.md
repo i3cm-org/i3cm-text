@@ -59,8 +59,9 @@ docs/
 
 ## State of this documentation
 
-The documentation describes what is built: the module `tpl` 0.5.0-alpha.3, built against the
-kernel tag `v0.13.0-alpha.3` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) and the modules
+The documentation describes what is built: the module `tpl` 0.5.0-alpha.3 with the unreleased
+changes for kernel 0.13.0-beta.1 (see [CHANGELOG.md](../CHANGELOG.md)), built against the kernel
+commit `cf228d2` (before 0.13.0-beta.1) of [i3cm-base](https://github.com/i3cm-org/i3cm-base) and the modules
 `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. What comes next is described only in
 [next-milestone.md](next-milestone.md) and always marked as planned.
 

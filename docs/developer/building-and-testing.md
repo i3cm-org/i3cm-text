@@ -17,7 +17,8 @@ The repository holds four Cargo projects with their own lock files and a module 
 Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
 for packing and type checks Node 22 and a checkout of
 [i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
-(`v0.13.0-alpha.3`; the module's `minKernel` is `0.13.0-alpha.3` and its `kernelFeatures` are
+(commit `cf228d2` (before 0.13.0-beta.1), which has the host function `blockers`; the module's `minKernel` is still
+`0.13.0-alpha.3` and its `kernelFeatures` are
 `failures` and `module-transactions`; the component's copy of the module interface is in
 `ops/wit/`), and the published packages of the modules it
 requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
@@ -101,7 +102,10 @@ order need no `write`; attaching a type asks only for `create` on it; frozen obj
 `transaction` (at the end of the whole open order of an operation, once per page of changed
 objects, with `changed` and `by`) and `after` (on attach and detach); hooks get read-only handles
 (a write answers `module.read_only`); views name the identity that created an object
-(`created_by`); `protect_references(true)` refuses to delete an object another object links to.
+(`created_by`); references protect their target as in kernel 0.13.0-beta.1: links that live
+objects outside the deleted set hold to a deleted object refuse the whole operation at its end
+with `object.referenced`, and `blockers` answers the same as a trial without failing
+(`fail_blockers` prepares an error such as `blockers.unavailable` for an id).
 
 **The failure path.** `World::fail` is the kernel's `POST /v1/objects/{id}/fail`: it asks the
 reporter for `write` on the processing type, counts the attempt, sets the waiting time and attaches
@@ -117,6 +121,7 @@ Test groups (files in `ops/logic/src/tests/`):
 |---|---|
 | `flow.rs` | the operations against the fake `Host`: data rules, given data, titles, hashes, worker choice, the drone's operations |
 | `spec.rs` | documents end to end against `World`: request with the edition in force, drone, the kernel's failure count and the task, the failure list, `state`, `retry`, `discard`, `runState`, freezing, every row of `tpl:keeper` |
+| `blocked.rs` | deleting while live references protect their target: the batch split over a scripted `blockers`, `discard` leaving out held documents, the module's own links released in the same order, the kernel's refusal at the end of an order, `discardDraft` refused with `tpl.referenced` |
 | `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
 | `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
 | `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, a rendering attached by hand by an account the tenant gave `write` on it, `discard` with the carrier or the caller |
@@ -171,7 +176,7 @@ declarations of `@i3cm/ui`; `ui.import`, `ui.tag_name`). How the pages are built
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
-workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.3`, on GitHub-hosted runners:
+workflow pinned to a commit, against the kernel commit `cf228d2` (before 0.13.0-beta.1), on GitHub-hosted runners:
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`

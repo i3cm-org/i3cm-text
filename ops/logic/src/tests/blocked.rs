@@ -1,0 +1,265 @@
+//! Deleting while live references protect their target: `blocked::split` against a scripted
+//! `blockers`, and the batches and single deletes of the module against the stateful test host.
+
+use std::cell::RefCell;
+
+use serde_json::{Value, json};
+
+use super::catalog::Catalog;
+use super::rooms::{err, ok};
+use super::spec::{AUTHOR, GUARD, STEWARD, ask, eid, world};
+use crate::Host;
+use crate::blocked::{Held, REFERENCED, split};
+
+/// A host whose `blockers` answers by a script over the ids asked, and records them.
+struct Scripted<F: Fn(&[String]) -> Result<Value, String>> {
+    answer: F,
+    asked: RefCell<Vec<Vec<String>>>,
+}
+
+impl<F: Fn(&[String]) -> Result<Value, String>> Host for Scripted<F> {
+    fn me(&self) -> String {
+        "tpl:system".into()
+    }
+    fn get(&self, _id: &str) -> Result<Value, String> {
+        unimplemented!()
+    }
+    fn order(&self, _ops: &Value) -> Result<Value, String> {
+        unimplemented!()
+    }
+    fn text(&self, _id: &str, _text_type: &str) -> Result<String, String> {
+        unimplemented!()
+    }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.asked.borrow_mut().push(ids.to_vec());
+        (self.answer)(ids)
+    }
+}
+
+fn scripted<F: Fn(&[String]) -> Result<Value, String>>(answer: F) -> Scripted<F> {
+    Scripted {
+        answer,
+        asked: RefCell::new(vec![]),
+    }
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn blocker(object: &str, field: &str, target: &str) -> Value {
+    json!({ "object": object, "type": "x:Holder", "field": field, "target": target })
+}
+
+fn answer(list: Vec<Value>, total: usize, hidden: bool) -> Value {
+    json!({ "blockers": list, "total": total, "more_hidden": hidden })
+}
+
+fn kerr(id: &str) -> String {
+    json!({ "error_id": id, "description": "", "params": {} }).to_string()
+}
+
+#[test]
+fn a_batch_nothing_holds_is_asked_once() {
+    let h = scripted(|_| Ok(answer(vec![], 0, false)));
+    let s = split(&h, &ids(&["a", "b", "b", "c"]), &[]);
+    assert_eq!(s.free, ids(&["a", "b", "c"]));
+    assert!(s.held.is_empty());
+    assert_eq!(h.asked.borrow().len(), 1);
+}
+
+#[test]
+fn a_blocker_named_leaves_its_target_out_and_the_rest_is_asked_again() {
+    let h = scripted(|asked| {
+        Ok(if asked.contains(&"b".to_string()) {
+            answer(vec![blocker("x", "concerns", "b")], 1, false)
+        } else {
+            answer(vec![], 0, false)
+        })
+    });
+    let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+    assert_eq!(s.free, ids(&["a", "c"]));
+    assert_eq!(
+        s.held,
+        vec![Held {
+            id: "b".into(),
+            reason: REFERENCED.into(),
+            total: 1,
+            hidden: false
+        }]
+    );
+    assert_eq!(
+        *h.asked.borrow(),
+        vec![ids(&["a", "b", "c"]), ids(&["a", "c"])]
+    );
+}
+
+#[test]
+fn hidden_or_capped_blockers_are_asked_object_by_object() {
+    for extra in [
+        json!({ "more_hidden": true }),
+        json!({ "total_capped": true }),
+    ] {
+        let h = scripted(|asked| {
+            let mut a = answer(vec![], 0, false);
+            if asked.contains(&"b".to_string()) {
+                for (k, v) in extra.as_object().unwrap() {
+                    a[k] = v.clone();
+                }
+                a["total"] = json!(0);
+            }
+            Ok(a)
+        });
+        let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+        assert_eq!(s.free, ids(&["a", "c"]), "{extra}");
+        assert_eq!(s.held.len(), 1);
+        assert_eq!(s.held[0].id, "b");
+        assert_eq!(s.held[0].reason, REFERENCED);
+        assert!(s.held[0].hidden, "{extra}");
+        assert_eq!(h.asked.borrow().len(), 4);
+    }
+}
+
+#[test]
+fn an_error_of_the_trial_leaves_only_its_object_out() {
+    let h = scripted(|asked| {
+        if asked.contains(&"c".to_string()) {
+            Err(kerr("blockers.unavailable"))
+        } else {
+            Ok(answer(vec![], 0, false))
+        }
+    });
+    let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+    assert_eq!(s.free, ids(&["a", "b"]));
+    assert_eq!(s.held.len(), 1);
+    assert_eq!(s.held[0].reason, "blockers.unavailable");
+    assert_eq!(s.held[0].report()["errorId"], "blockers.unavailable");
+    // an answer that is no kernel error at all
+    let h = scripted(|_| Err("broken".to_string()));
+    let s = split(&h, &ids(&["a"]), &[]);
+    assert!(s.free.is_empty());
+    assert_eq!(s.held[0].reason, crate::blocked::BLOCKERS_FAILED);
+}
+
+#[test]
+fn a_reference_the_order_releases_and_one_of_an_earlier_delete_hold_nothing_back() {
+    let h = scripted(|_| {
+        Ok(answer(
+            vec![
+                blocker("run", "renderedDocuments", "a"),
+                blocker("y", "concerns", "earlier"),
+            ],
+            2,
+            false,
+        ))
+    });
+    let released = vec![(
+        "run".to_string(),
+        "renderedDocuments".to_string(),
+        "a".to_string(),
+    )];
+    let s = split(&h, &ids(&["a"]), &released);
+    assert_eq!(s.free, ids(&["a"]));
+    assert!(s.held.is_empty());
+}
+
+/// `discard` over three waiting documents: a link of someone else holds one, the trial of the
+/// kernel refuses another; the third goes, and the answer names neither the referencing object
+/// nor anything of it.
+#[test]
+fn discard_leaves_out_what_live_references_hold() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let a = ask(&s, "N", &s.doc);
+    let b = ask(&s, "N", &s.doc);
+    let c = ask(&s, "N", &s.doc);
+    w.link(&s.doc2, "dms:Document.concerns", &b);
+    w.fail_blockers(&c, Some("blockers.unavailable"));
+    let r = ok(w.call(STEWARD, "discard", json!({ "documents": [a, b, c] })));
+    assert_eq!(r["discarded"], json!([a]), "{r}");
+    let refused = r["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 2, "{r}");
+    let of = |d: &str| refused.iter().find(|x| x["document"] == d).unwrap().clone();
+    assert_eq!(of(&b)["errorId"], "tpl.referenced");
+    assert_eq!(of(&b)["references"], 1);
+    assert_eq!(of(&c)["errorId"], "blockers.unavailable");
+    assert!(!r.to_string().contains(&s.doc2), "{r}");
+    assert!(w.obj(&a).is_none());
+    assert!(w.obj(&b).is_some() && w.obj(&c).is_some());
+    // once the link is gone (and the kernel answers), both go
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "unlink", "id": s.doc2, "end": "concerns",
+            "reference": "dms:Document.concerns", "target": b }]),
+    ));
+    w.fail_blockers(&c, None);
+    let r = ok(w.call(STEWARD, "discard", json!({ "documents": [b, c] })));
+    assert_eq!(r["discarded"], json!([b, c]), "{r}");
+}
+
+/// The module's own link of a run of 0.4 to a waiting document ends in the order that deletes
+/// it: it does not hold the document back, and the delete is not refused at the end.
+#[test]
+fn discard_releases_the_links_of_the_module_to_the_document() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let d = ask(&s, "N", &s.doc);
+    let run = w.object(
+        &[(crate::RUN, json!({ "filter": "@x:all", "total": 1 }))],
+        &[&w.room("tpl")],
+    );
+    w.link(&run, "tpl:Run.renderedDocuments", &d);
+    let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
+    assert_eq!(r["discarded"], json!([d]), "{r}");
+    assert!(w.obj(&d).is_none());
+    assert!(!w.obj(&run).unwrap().ends("renderedDocuments").contains(&d));
+}
+
+/// Without `blockers` the kernel refuses the whole operation at its end: what the module would
+/// meet if it did not ask.
+#[test]
+fn a_delete_a_live_reference_holds_fails_the_whole_order_at_its_end() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let d = ask(&s, "N", &s.doc);
+    w.link(&s.doc2, "dms:Document.concerns", &d);
+    let e = err(w.order_as(GUARD, json!([{ "op": "delete", "id": d }])));
+    assert_eq!(eid(&e), "object.referenced", "{e}");
+    assert_eq!(e["params"]["blockers"][0]["object"], json!(s.doc2));
+    assert_eq!(e["params"]["blockers"][0]["target"], json!(d));
+    assert!(w.obj(&d).is_some());
+    // the referencing object deleted in the same order: nothing stands in the way
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "delete", "id": d }, { "op": "delete", "id": s.doc2 }]),
+    ));
+    assert!(w.obj(&d).is_none());
+}
+
+/// `discardDraft` of a draft someone else's link points at: `tpl.referenced`, nothing written.
+#[test]
+fn discard_draft_refuses_while_a_live_reference_holds_the_draft() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let t = ok(w.call(
+        AUTHOR,
+        "draft",
+        json!({ "template": s.t, "engine": "typst", "output": "pdf" }),
+    ));
+    let d = t["edition"].as_str().unwrap().to_string();
+    w.link(&s.doc2, "dms:Document.concerns", &d);
+    let before = w.obj(&d).unwrap().version;
+    let e = err(w.call(AUTHOR, "discardDraft", json!({ "template": s.t })));
+    assert_eq!(eid(&e), "tpl.referenced", "{e}");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["references"], 1);
+    assert!(!e.to_string().contains(&s.doc2), "{e}");
+    assert_eq!(w.obj(&d).unwrap().version, before);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "unlink", "id": s.doc2, "end": "concerns",
+            "reference": "dms:Document.concerns", "target": d }]),
+    ));
+    ok(w.call(AUTHOR, "discardDraft", json!({ "template": s.t })));
+    assert!(w.obj(&d).is_none());
+}

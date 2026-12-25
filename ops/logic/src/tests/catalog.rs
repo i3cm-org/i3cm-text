@@ -81,8 +81,6 @@ pub struct Catalog {
     pub text_types: Vec<(String, String)>,
     /// References whose holder is a part of its target (`@partOf`).
     pub part_refs: Vec<String>,
-    /// References the holder needs at least one link of (`Ref<…>!`, holder `min` 1 or more).
-    pub required_refs: Vec<String>,
     /// (type, attribute, allowed values) of every `Enum` attribute.
     pub enums: Vec<(String, String, Vec<String>)>,
 }
@@ -264,13 +262,6 @@ impl Catalog {
                         .map(|a| (s(t, "name"), s(a, "name"), strings(&a["vt"]["values"])))
                         .collect::<Vec<_>>()
                 })
-                .collect(),
-            required_refs: v["references"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["holder"]["min"].as_u64().is_some_and(|m| m >= 1))
-                .map(|r| s(r, "name"))
                 .collect(),
             targets: v["references"]
                 .as_array()

@@ -1,5 +1,49 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.1 (unreleased)
+
+For kernel 0.13.0-beta.1, built against the kernel commit `cf228d2` (before 0.13.0-beta.1). Not
+released; the version of the package stays 0.5.0-alpha.3 until it is.
+
+**Breaking:**
+
+- **A kernel with the host function `blockers`** (0.13.0-beta.1, added after 0.13.0-alpha.4): the
+  component imports it, so a kernel without it cannot load the component. `minKernel` still names
+  0.13.0-alpha.3 until 0.13.0-beta.1 is released. `ops/wit/module.wit` is the kernel's copy at
+  that commit (WIT `i3cm:module@0.13.0` with `blockers`).
+
+**Changes:**
+
+- **Deleting while references protect their target.** From kernel 0.13.0-beta.1 on, a live
+  reference from an object outside what an order deletes (any reference field, also
+  `tasks:Task.concerns`, also of other modules) makes the kernel refuse the whole order at its end
+  with `object.referenced`. The module now asks the kernel first (`blockers`) wherever it deletes,
+  and deletes only what nothing holds:
+  - `discard` leaves such a document out and lists it in `refused` (`tpl.referenced` with
+    `references` and `hidden`, or the error of the kernel's trial such as
+    `blockers.unavailable`); the others go.
+  - `upgradeStock` keeps a failure mark (`retryFailed`), a settings object of 0.2, a request room,
+    the room `tpl/active` and a ticket that something holds, and names them in the new `held` of
+    its answer (`{count, items: [{step, id, errorId, references?, hidden?}]}`). A job of 0.2 that
+    is held is passed over and marked in the same call, with the cause `tpl.referenced` or the
+    trial's error, instead of failing the call; `retryFailed` tries it again.
+  - The schedule `failRejected` keeps a second state of `upgradeStock` that something holds for the
+    next minute.
+  - `discardDraft`, `cancelRun` of a run whose selection never ended, and `stepRun` for a run whose
+    selection cannot be completed answer the new error `tpl.referenced` (409, `references`,
+    `hidden`) and write nothing.
+  - No answer names the referencing objects: the module asks as its carrier, which may read what
+    the caller cannot.
+  - The module's own references go in the same order: `discard` unlinks a run of 0.4 that names the
+    document before it deletes it, and that link does not count as a blocker.
+  - An error of `blockers`, and an answer with blockers the carrier does not see or the kernel
+    stopped counting, keep the object (counted) and never fail the batch.
+- **A series with only a draft** is now refused by the kernel with `object.referenced` (its draft
+  points at it) instead of `integrity.violated`.
+- **Tests:** the test host models the kernel's refusal at the end of an operation and `blockers`;
+  new tests for batches with a held object, the module's own links released, and errors of
+  `blockers`.
+
 ## 0.5.0-alpha.3 (2026-12-25)
 
 - **Deleting objects that carry a task (tasks 0.8):** the tasks module keeps a marker

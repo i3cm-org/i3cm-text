@@ -65,6 +65,9 @@ impl tpl_logic::Host for Kernel<'_> {
     fn fail(&self, id: &str, request: &Value) -> Result<Value, String> {
         parse(self.0.fail(id, &request.to_string())?)
     }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        parse(self.0.blockers(ids)?)
+    }
     fn clock_ms(&self) -> u64 {
         // WASI monotonic clock; the instance lives for one order at most
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

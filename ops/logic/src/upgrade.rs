@@ -13,7 +13,10 @@
 //!    waiting for its rendering, with the job's data, hashes, attempts and error; a done job links
 //!    its document to its run; failed and incomplete jobs are deleted. Each job in an order of its
 //!    own that also deletes it, so no job is ever converted twice.
-//!    A job that cannot be deleted (locked, or protected by a link of someone else) is marked. A
+//!    A job that cannot be deleted (locked) is marked by the next call; one a live reference of
+//!    someone else holds (asked first with `blockers`) is passed over and marked in the same call.
+//!    Wherever a step deletes, it asks `blockers` first and leaves what is held standing, named in
+//!    `held` of the answer (see `crate::blocked`). A
 //!    frozen job goes like any other: the kernel deletes a frozen object as a whole since
 //!    0.13.0-alpha.2.
 //! 5. `requestRooms`: a request room under `tpl/requests` that holds nothing but assignments (no
@@ -577,9 +580,26 @@ pub struct Report {
     pub runs_closed_ids: Vec<String>,
     /// The room `tpl/active`: deleted, or kept with assignments.
     pub active_room: Option<Value>,
+    /// Objects of the module a step would have deleted but left standing, because live
+    /// references point at them or the kernel's trial refused (`blockers`): how many, and the
+    /// first [`MAX_FAILED_IDS`] as `{step, id, errorId, references?, hidden?}`.
+    pub held: u64,
+    pub held_items: Vec<Value>,
 }
 
 impl Report {
+    /// Notes the objects a step left standing (`blockers`).
+    fn hold(&mut self, step: Step, held: &[crate::blocked::Held]) {
+        for h in held {
+            self.held += 1;
+            if self.held_items.len() < MAX_FAILED_IDS {
+                let mut v = h.report();
+                v["step"] = json!(step.name());
+                self.held_items.push(v);
+            }
+        }
+    }
+
     fn fail(&mut self, id: &str) {
         self.failed += 1;
         if self.failed_ids.len() < MAX_FAILED_IDS && !self.failed_ids.iter().any(|i| i == id) {
@@ -618,6 +638,9 @@ impl Report {
         }
         if let Some(a) = &self.active_room {
             v["activeRoom"] = a.clone();
+        }
+        if self.held > 0 {
+            v["held"] = json!({ "count": self.held, "items": self.held_items });
         }
         v
     }
@@ -1014,6 +1037,15 @@ fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
         k.unmarked = true;
     }
     let cause = cause_of(&cause);
+    // an object passed over in the same call it was found held in (`blockers`) has no entry yet
+    if !retry.skip.iter().any(|k| k.step == step && k.id == id) {
+        retry.skip.push(Skip {
+            step,
+            id: id.to_string(),
+            cause: cause["error_id"].as_str().unwrap_or("").to_string(),
+            unmarked: true,
+        });
+    }
     error(
         "tpl.upgrade_mark_failed",
         "writing the failure mark of an object failed; nothing of this call was written",
@@ -1096,23 +1128,30 @@ fn section(
                 }
                 let page = system.query(UPGRADE_FAILURE, &q)?;
                 let marks = items(&page);
+                let ids: Vec<String> = marks
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(String::from))
+                    .collect();
+                if let Some(last) = ids.last() {
+                    cursor.after = Some(last.clone());
+                }
+                // a mark live references point at stays (the kernel would refuse the whole
+                // call): its object stays passed over, the next run with retryFailed tries again
+                let split = crate::blocked::split(system, &ids, &[]);
+                run.report.hold(Step::ClearFailures, &split.held);
                 let mut ops = vec![];
-                for m in &marks {
-                    let Some(id) = m.get("id").and_then(Value::as_str) else {
-                        continue;
-                    };
+                for id in &split.free {
                     // the mark carries a task with a role: it goes first, with its marker
                     let view = system.get(id)?;
                     if let Some(o) = object_id_of(&view, system)? {
                         run.cleared.insert(o);
                     }
                     ops.extend(delete_ops(&view, id));
-                    cursor.after = Some(id.to_string());
                 }
                 if !ops.is_empty() {
                     system.order(&Value::Array(ops))?;
                 }
-                run.report.failures_cleared += marks.len() as u64;
+                run.report.failures_cleared += split.free.len() as u64;
                 used += marks.len();
                 cleared += marks.len();
                 match page
@@ -1224,6 +1263,17 @@ fn section(
                         pass_failed(system, &rooms.tpl, run, &start, Step::Jobs, &k, is_marked)?;
                     } else if is_marked {
                         run.report.fail(id);
+                    } else if let Some(cause) = job_held(system, id)? {
+                        // live references hold the job (the kernel would refuse the whole call
+                        // at its end): passed over and marked in this call, as a job whose
+                        // delete failed
+                        let k = Skip {
+                            step: Step::Jobs,
+                            id: id.clone(),
+                            cause,
+                            unmarked: false,
+                        };
+                        pass_failed(system, &rooms.tpl, run, &start, Step::Jobs, &k, false)?;
                     } else {
                         match handle_job(system, rooms, run, id, handled > 0) {
                             Ok(true) => {}
@@ -1277,6 +1327,19 @@ fn section(
                         run.report.request_rooms_kept += 1;
                     } else {
                         match empty_request_room(system, &room)? {
+                            // live references or another refusal of the kernel's trial: kept,
+                            // without failing the call
+                            Some(assignments)
+                                if !held_room(
+                                    system,
+                                    run,
+                                    Step::RequestRooms,
+                                    &room,
+                                    &assignments,
+                                ) =>
+                            {
+                                run.report.request_rooms_kept += 1;
+                            }
                             Some(assignments) => {
                                 let mut ops: Vec<Value> = assignments
                                     .iter()
@@ -2039,15 +2102,25 @@ fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String>
         None => json!({ "where": "", "limit": 100 }),
     };
     // a page at a time; what is deleted is not found again
+    let mut held: BTreeSet<String> = BTreeSet::new();
     for _ in 0..20 {
-        let ops: Vec<Value> = items(&system.query(UPGRADE_TICKET, &q)?)
+        let ids: Vec<String> = items(&system.query(UPGRADE_TICKET, &q)?)
             .iter()
-            .filter_map(|o| o.get("id").and_then(Value::as_str))
-            .map(|id| json!({ "op": "delete", "id": id }))
+            .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
+            .filter(|id| !held.contains(id))
             .collect();
-        if ops.is_empty() {
+        // a ticket live references point at stays (the kernel would refuse the whole call); it
+        // is found again and left again
+        let split = crate::blocked::split(system, &ids, &[]);
+        held.extend(split.held.into_iter().map(|h| h.id));
+        if split.free.is_empty() {
             break;
         }
+        let ops: Vec<Value> = split
+            .free
+            .iter()
+            .map(|id| json!({ "op": "delete", "id": id }))
+            .collect();
         system.order(&json!(ops))?;
     }
     Ok(())
@@ -2778,9 +2851,37 @@ fn active_room(system: &dyn Host, run: &mut Run) -> Result<(), String> {
             Some(json!({ "kept": true, "assignments": assignments, "objects": others }));
         return Ok(());
     }
+    if !held_room(system, run, Step::ActiveRoom, &room, &[]) {
+        run.report.active_room =
+            Some(json!({ "kept": true, "assignments": 0, "objects": 0, "held": true }));
+        return Ok(());
+    }
     system.order(&json!([{ "op": "delete", "id": room }]))?;
     run.report.active_room = Some(json!({ "removed": true }));
     Ok(())
+}
+
+/// Whether a room may go with its `assignments` now: nothing points at them, and the kernel's
+/// trial does not refuse (`blockers`). What holds it is noted in the report.
+fn held_room(
+    system: &dyn Host,
+    run: &mut Run,
+    step: Step,
+    room: &str,
+    assignments: &[String],
+) -> bool {
+    let ids: Vec<String> = assignments
+        .iter()
+        .cloned()
+        .chain(std::iter::once(room.to_string()))
+        .collect();
+    match crate::blocked::together(system, room, &ids, &[]) {
+        None => true,
+        Some(h) => {
+            run.report.hold(step, &[h]);
+            false
+        }
+    }
 }
 
 /// The assignments of a request room that holds nothing else (no other object, no room below
@@ -2875,12 +2976,16 @@ fn config(system: &dyn Host, rooms: &ModuleRooms, run: &mut Run) -> Result<(), S
             json!({ "op": "create", "ref": "tpl-cfg", "room": rooms.tpl, "types": { CONFIG: { "dataOperations": ops_list } } })
         }
     }];
-    for s in &settings {
+    // settings live references point at stay (merged again by the next call, which changes
+    // nothing)
+    let split = crate::blocked::split(system, &settings, &[]);
+    run.report.hold(Step::Config, &split.held);
+    for s in &split.free {
         ops.push(json!({ "op": "delete", "id": s }));
     }
     system.order(&Value::Array(ops))?;
     run.report.config_merged += settings.len() as u64;
-    run.report.config_removed += settings.len() as u64;
+    run.report.config_removed += split.free.len() as u64;
     Ok(())
 }
 
@@ -2921,6 +3026,22 @@ fn handle_run(
     system.order(&Value::Array(ops))?;
     run.report.runs_moved += 1;
     Ok(true)
+}
+
+/// What holds a job back from its delete, asked before anything of it is written: `None` when
+/// nothing does (or the job is gone), else the error id of the mark (`tpl.referenced`, or the
+/// refusal of the kernel's trial such as `blockers.unavailable`). An error that says nothing about
+/// the job is passed on.
+fn job_held(system: &dyn Host, id: &str) -> Result<Option<String>, String> {
+    match crate::blocked::check_one(system, "job", id, &[]) {
+        Ok(()) => Ok(None),
+        Err(e) if systemic(&e) => Err(e),
+        Err(e) => match crate::error_id(&e) {
+            Some(i) if i == "object.not_found" => Ok(None),
+            Some(i) => Ok(Some(i)),
+            None => Ok(Some(crate::blocked::BLOCKERS_FAILED.to_string())),
+        },
+    }
 }
 
 /// One job of 0.2, taken apart where it lies; read first, then one order that also deletes it.

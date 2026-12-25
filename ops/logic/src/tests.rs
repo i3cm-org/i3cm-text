@@ -1,3 +1,4 @@
+mod blocked;
 mod catalog;
 mod editions;
 mod failure_state;

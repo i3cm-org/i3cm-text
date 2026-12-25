@@ -99,7 +99,9 @@ pub(crate) fn request_room(
     match others.into_iter().next() {
         Some(other) => {
             // Deliberate: if deleting the own empty room fails, the whole operation fails and
-            // its transaction takes the room back; it is not left standing.
+            // its transaction takes the room back; it is not left standing. Nothing can point at
+            // a room this call created (and the room tree is no reference), so `blockers` is not
+            // asked.
             system.order(&json!([{ "op": "delete", "id": own }]))?;
             Ok(other)
         }

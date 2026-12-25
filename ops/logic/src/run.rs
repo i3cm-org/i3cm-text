@@ -623,6 +623,9 @@ fn deleted_run(
     guard: &Value,
     e: &str,
 ) -> Result<Value, String> {
+    // live references from outside hold the run: it stays, and the call fails (the kernel would
+    // refuse the whole call at its end); a later step tries again
+    crate::blocked::check_one(system, "run", run, &[])?;
     system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
     Ok(
@@ -989,7 +992,9 @@ pub fn cancel_run(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         return Ok(json!({ "run": run, "cancelled": false }));
     }
     if !carries(&view, RUN_PENDING) {
-        // the selection never ended: the run goes (a task first, with its marker)
+        // the selection never ended: the run goes (a task first, with its marker), unless live
+        // references from outside hold it (`tpl.referenced`)
+        crate::blocked::check_one(system, "run", run, &[])?;
         system.order(&json!({ "ops": delete_ops(&view, run), "expectVersions": guard }))?;
         return Ok(json!({ "run": run, "cancelled": true, "deleted": true }));
     }
