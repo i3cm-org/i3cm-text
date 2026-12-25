@@ -1999,6 +1999,99 @@ fn an_end_that_meets_a_lock_is_repeated_with_the_open_transaction() {
 }
 
 #[test]
+fn an_end_that_meets_locks_three_times_marks_the_series_and_rolls_back() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Stuck", 2);
+    w.end_meets_locks(3);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(ends_of_tx(w), 3, "{answers:?}");
+    assert_eq!(
+        marks(w),
+        vec![(t.clone(), "templates".into(), Some("order.retry".into()))]
+    );
+    assert!(
+        editions(w, &t).is_empty(),
+        "nothing of the transaction stays"
+    );
+    for d in &docs {
+        assert!(w.obj(d).unwrap().ends("edition").is_empty());
+    }
+    assert!(w.open_txs("tpl:system").is_empty(), "rolled back");
+    assert_eq!(upgrade_states(w), vec![None]);
+}
+
+#[test]
+fn a_held_lock_at_the_end_aborts_and_marks_at_once() {
+    // the kernel aborts a transaction whose end meets a lock: it is not ended again
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Held at the end", 2);
+    w.end_meets_held_lock();
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(ends_of_tx(w), 1, "{answers:?}");
+    assert_eq!(
+        marks(w),
+        vec![(t.clone(), "templates".into(), Some("lock.held".into()))]
+    );
+    assert!(editions(w, &t).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty());
+}
+
+#[test]
+fn a_transaction_that_expires_between_two_stalled_ends_is_begun_again() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Expiring", 2);
+    w.end_meets_locks(1);
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..20 {
+        if r["waiting"]["errorId"] == "order.retry" {
+            break;
+        }
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    assert_eq!(r["waiting"]["errorId"], "order.retry", "{r}");
+    let open = w.open_txs("tpl:system");
+    assert_eq!(open.len(), 1);
+    w.expire_tx(&open[0]);
+    upgrade_all(w, json!({ "next": r["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    for d in &docs {
+        assert_eq!(w.obj(d).unwrap().ends("edition"), e);
+    }
+    assert!(w.open_txs("tpl:system").is_empty());
+    assert_eq!(upgrade_states(w), vec![None]);
+}
+
+#[test]
+fn a_dry_end_that_meets_a_lock_is_repeated_as_the_real_one() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Dry", 2);
+    w.end_meets_locks(1);
+    let answers = upgrade_all(w, json!({ "dryRun": true }));
+    let dry_ends = w
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("tpl:system end_transaction ") && c.ends_with(" dry_run"))
+        .count();
+    assert_eq!(dry_ends, 2, "{answers:?}");
+    assert!(
+        answers
+            .iter()
+            .any(|a| a["waiting"]["errorId"] == "order.retry"),
+        "{answers:?}"
+    );
+    assert_eq!(last(&answers)["count"], 0, "nothing would fail");
+    assert!(marks(w).is_empty());
+    assert!(editions(w, &t).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty());
+}
+
+#[test]
 fn a_held_lock_at_the_template_waits_and_the_third_call_marks_it() {
     let s = setup(&Catalog::load());
     let w = &s.w;

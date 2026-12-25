@@ -13,8 +13,9 @@
 //!    waiting for its rendering, with the job's data, hashes, attempts and error; a done job links
 //!    its document to its run; failed and incomplete jobs are deleted. Each job in an order of its
 //!    own that also deletes it, so no job is ever converted twice.
-//!    A job that cannot be deleted (frozen, locked, or protected by a link of someone else) is
-//!    marked; the task of a frozen one says that it holds the type `tpl:Job`.
+//!    A job that cannot be deleted (locked, or protected by a link of someone else) is marked. A
+//!    frozen job goes like any other: the kernel deletes a frozen object as a whole since
+//!    0.13.0-alpha.2.
 //! 5. `requestRooms`: a request room under `tpl/requests` that holds nothing but assignments (no
 //!    run, no job, no room) is emptied and deleted in one order: first its assignments, then the
 //!    room. `startRun` makes it again when its account starts a run. A room whose deletion fails
@@ -1018,15 +1019,10 @@ fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
     )
 }
 
-/// The subject of the task of a failure mark: the step and the cause; a frozen job says what it
+/// The subject of the task of a failure mark: the step and the cause.
 /// holds.
 fn mark_subject(step: &str, cause: &str) -> String {
     let cause = if cause.is_empty() { "unknown" } else { cause };
-    if step == Step::Jobs.name() && cause == "object.frozen" {
-        return format!(
-            "upgradeStock: {step} \u{2013} {cause}: a frozen job holds the type {JOB}; unfreeze it, then run with retryFailed"
-        );
-    }
     format!("upgradeStock: {step} \u{2013} {cause}")
 }
 
@@ -2107,11 +2103,22 @@ fn go_on(
             break;
         }
     }
+    // an end that meets a conflict of the moment leaves the transaction open (kernel
+    // 0.13.0-alpha.2): the next call ends it again, as a request that met a lock is sent again;
+    // a dry run the same way, so that it reports what the real run would meet
     if cursor.dry {
-        cursor.tx = None;
-        run.state_write = Some((String::new(), String::new()));
-        if let Err(e) = system.end_transaction(&t.id, &json!({ "dry_run": true })) {
-            mark_series(system, rooms_, run, cursor, start, &id, &e)?;
+        match system.end_transaction(&t.id, &json!({ "dry_run": true })) {
+            Err(e) if crate::tx::classify_end(&e) == crate::tx::Class::Temporary => {
+                cursor.tx = Some(t.clone());
+                return stall(system, rooms_, run, cursor, start, &id, &e, t.stalls);
+            }
+            r => {
+                cursor.tx = None;
+                run.state_write = Some((String::new(), String::new()));
+                if let Err(e) = r {
+                    mark_series(system, rooms_, run, cursor, start, &id, &e)?;
+                }
+            }
         }
         crate::tx::roll_back(system, &t.id)?;
         return Ok(Progress::Done);
@@ -2125,11 +2132,16 @@ fn go_on(
             // reports
             crate::parts::fail_rejected(system, &t.rejected);
         }
-        // an end that runs into a lock leaves the transaction open (kernel 0.13.0-alpha.2): the
-        // next call ends it again, as a request that met a lock is sent again
-        Err(e) if crate::tx::classify(&e) == crate::tx::Class::Temporary => {
+        Err(e) if crate::tx::classify_end(&e) == crate::tx::Class::Temporary => {
             cursor.tx = Some(t.clone());
             return stall(system, rooms_, run, cursor, start, &id, &e, t.stalls);
+        }
+        // gone meanwhile (expired): the next call reads its state and begins again
+        Err(e) if crate::tx::classify_end(&e) == crate::tx::Class::NotOpen => {
+            cursor.tx = Some(t.clone());
+            run.waiting =
+                Some(json!({ "id": id, "errorId": crate::error_id(&e).unwrap_or_default() }));
+            return Ok(Progress::Stop);
         }
         Err(e) => {
             cursor.tx = None;
@@ -3025,8 +3037,11 @@ fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option
 /// `stock` is `"converted"` once nothing is left.
 fn stock_of(system: &dyn Host, c: &Value, tally: &Tally) -> Result<Value, String> {
     let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    // `frozen` is a part of `left`: a frozen job is taken apart like any other by a further run
+    // (the kernel deletes frozen objects since 0.13.0-alpha.2), it holds the type only as long as
+    // it is left; the count stays in the answer for its readers
     let j = json!({ "left": n("jobsLeft"), "frozen": n("jobsFrozen"), "marked": tally.jobs });
-    let free = n("jobsLeft") == 0 && n("jobsFrozen") == 0 && tally.jobs == 0;
+    let free = n("jobsLeft") == 0 && tally.jobs == 0;
     let rooms: Vec<Value> = c["rooms"]
         .as_array()
         .into_iter()

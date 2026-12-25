@@ -90,6 +90,8 @@ document until `upgradeStock` has run** in the tenant. The order:
    `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each answer,
    **until an answer has no `more`**. Until then `request` and `startRun` answer
    `tpl.not_converted`; waiting documents stay. A `next` kept from 0.4 is refused: start without it.
+   An `upgradeStock` started before this version and resumed after the update may answer
+   `query.bad_after` on its stored cursor: start it again with `{}`; what it brought over stays.
    A dry run first (`{"dryRun": true}`) names the series that would fail; do not run it beside a
    real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
    one of a real run, which then begins that series again.

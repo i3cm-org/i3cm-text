@@ -45,6 +45,17 @@ pub fn classify(e: &str) -> Class {
     }
 }
 
+/// The class of an error of `end-transaction`. Only a conflict of the moment of the end itself
+/// (`order.retry`, `tenant.busy`, `server.busy`) leaves the transaction open; a lock or a reserved
+/// value met at the end aborts it (kernel 0.13.0-alpha.2), as any other error does.
+pub fn classify_end(e: &str) -> Class {
+    match error_id(e).as_deref() {
+        Some("order.retry" | "tenant.busy" | "server.busy") => Class::Temporary,
+        Some("lock.held" | "value.reserved") => Class::Aborted,
+        _ => classify(e),
+    }
+}
+
 /// Opens a transaction for the carrier with [`TTL_SECS`], or with the tenant's limit when the
 /// kernel names a lower one. Answers its id.
 pub fn begin(system: &dyn Host) -> Result<String, String> {
@@ -204,5 +215,10 @@ mod tests {
         assert_eq!(classify(&e("tx.expired")), Class::NotOpen);
         assert_eq!(classify(&e("tx.too_large")), Class::TooLarge);
         assert_eq!(classify(&e("version.changed")), Class::Aborted);
+        assert_eq!(classify_end(&e("order.retry")), Class::Temporary);
+        assert_eq!(classify_end(&e("server.busy")), Class::Temporary);
+        assert_eq!(classify_end(&e("lock.held")), Class::Aborted);
+        assert_eq!(classify_end(&e("value.reserved")), Class::Aborted);
+        assert_eq!(classify_end(&e("tx.expired")), Class::NotOpen);
     }
 }

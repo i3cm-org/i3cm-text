@@ -58,6 +58,8 @@ pub(super) struct Txs {
     end_late: Option<String>,
     /// Ends that run into a lock and answer `order.retry`, leaving the transaction open.
     end_retries: u32,
+    /// The next end meets a lock of another account (`lock.held`) and aborts the transaction.
+    end_held: bool,
 }
 
 #[derive(Clone, Default)]
@@ -192,10 +194,17 @@ impl World {
         self.txw.borrow_mut().end_late = Some(outcome.into());
     }
 
-    /// The next `n` ends run into a lock: `order.retry` (409), and the transaction stays open,
-    /// as the kernel answers since 0.13.0-alpha.2 (before, the end aborted it).
+    /// The next `n` ends (also dry ones) run into a lock: `order.retry` (409), and the
+    /// transaction stays open, as the kernel answers since 0.13.0-alpha.2 (before, the end
+    /// aborted it).
     pub fn end_meets_locks(&self, n: u32) {
         self.txw.borrow_mut().end_retries = n;
+    }
+
+    /// The next end (also a dry one) meets a lock it cannot wait for: `lock.held`, and the
+    /// transaction is aborted, as the kernel's transactions page says for the end.
+    pub fn end_meets_held_lock(&self) {
+        self.txw.borrow_mut().end_held = true;
     }
 
     /// The end of transaction `id`, left `ending`, comes to `committed` (`true`) or `aborted`.
@@ -797,7 +806,16 @@ impl World {
             }
         }
         let dry = req["dry_run"].as_bool().unwrap_or(false);
-        if !dry && self.txw.borrow().end_retries > 0 {
+        if std::mem::take(&mut self.txw.borrow_mut().end_held) {
+            let e = kerr(
+                "lock.held",
+                "an object of the transaction is locked by another order",
+            );
+            let now = self.clock.get();
+            self.txw.borrow_mut().list[i].abort("aborted", Some(&e), now);
+            return Err(e);
+        }
+        if self.txw.borrow().end_retries > 0 {
             self.txw.borrow_mut().end_retries -= 1;
             return Err(kerr(
                 "order.retry",
