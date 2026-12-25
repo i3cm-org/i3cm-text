@@ -56,6 +56,8 @@ pub(super) struct Txs {
     crash_after: Option<u32>,
     steps: u32,
     end_late: Option<String>,
+    /// Ends that run into a lock and answer `order.retry`, leaving the transaction open.
+    end_retries: u32,
 }
 
 #[derive(Clone, Default)]
@@ -188,6 +190,12 @@ impl World {
     pub fn end_runs_late(&self, outcome: &str) {
         assert!(["open", "aborted", "committed", "ending"].contains(&outcome));
         self.txw.borrow_mut().end_late = Some(outcome.into());
+    }
+
+    /// The next `n` ends run into a lock: `order.retry` (409), and the transaction stays open,
+    /// as the kernel answers since 0.13.0-alpha.2 (before, the end aborted it).
+    pub fn end_meets_locks(&self, n: u32) {
+        self.txw.borrow_mut().end_retries = n;
     }
 
     /// The end of transaction `id`, left `ending`, comes to `committed` (`true`) or `aborted`.
@@ -789,6 +797,13 @@ impl World {
             }
         }
         let dry = req["dry_run"].as_bool().unwrap_or(false);
+        if !dry && self.txw.borrow().end_retries > 0 {
+            self.txw.borrow_mut().end_retries -= 1;
+            return Err(kerr(
+                "order.retry",
+                "the end ran into a lock; end the transaction again",
+            ));
+        }
         let valid = self.st.borrow().clone();
         let pending = self.pending(i, &valid);
         let saved = self.enter(id, pending.clone(), changes);

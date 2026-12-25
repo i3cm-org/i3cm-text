@@ -2107,9 +2107,9 @@ fn go_on(
             break;
         }
     }
-    cursor.tx = None;
-    run.state_write = Some((String::new(), String::new()));
     if cursor.dry {
+        cursor.tx = None;
+        run.state_write = Some((String::new(), String::new()));
         if let Err(e) = system.end_transaction(&t.id, &json!({ "dry_run": true })) {
             mark_series(system, rooms_, run, cursor, start, &id, &e)?;
         }
@@ -2118,12 +2118,24 @@ fn go_on(
     }
     match system.end_transaction(&t.id, &json!({})) {
         Ok(_) => {
+            cursor.tx = None;
+            run.state_write = Some((String::new(), String::new()));
             run.report.templates_converted += 1;
             // the documents it rejected fail now; what does not fit in the time, the schedule
             // reports
             crate::parts::fail_rejected(system, &t.rejected);
         }
-        Err(e) => mark_series(system, rooms_, run, cursor, start, &id, &e)?,
+        // an end that runs into a lock leaves the transaction open (kernel 0.13.0-alpha.2): the
+        // next call ends it again, as a request that met a lock is sent again
+        Err(e) if crate::tx::classify(&e) == crate::tx::Class::Temporary => {
+            cursor.tx = Some(t.clone());
+            return stall(system, rooms_, run, cursor, start, &id, &e, t.stalls);
+        }
+        Err(e) => {
+            cursor.tx = None;
+            run.state_write = Some((String::new(), String::new()));
+            mark_series(system, rooms_, run, cursor, start, &id, &e)?;
+        }
     }
     Ok(Progress::Done)
 }

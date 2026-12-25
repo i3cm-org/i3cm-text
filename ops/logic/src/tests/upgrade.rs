@@ -1973,6 +1973,32 @@ fn an_end_refused_marks_the_series_in_the_same_call_and_the_next_one_goes_on() {
 }
 
 #[test]
+fn an_end_that_meets_a_lock_is_repeated_with_the_open_transaction() {
+    // the kernel leaves the transaction open when its end answers `order.retry`: the next call
+    // ends the same transaction, nothing is marked
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Locked", 2);
+    w.end_meets_locks(1);
+    let answers = upgrade_all(w, json!({}));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(ends_of_tx(w), 2, "the end is repeated once");
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    for d in &docs {
+        assert_eq!(w.obj(d).unwrap().ends("edition"), e);
+    }
+    assert_eq!(total(&answers, "templates.converted"), 1);
+    assert!(
+        answers
+            .iter()
+            .any(|a| a["waiting"]["errorId"] == "order.retry"),
+        "{answers:?}"
+    );
+    assert_eq!(upgrade_states(w), vec![None]);
+}
+
+#[test]
 fn a_held_lock_at_the_template_waits_and_the_third_call_marks_it() {
     let s = setup(&Catalog::load());
     let w = &s.w;
