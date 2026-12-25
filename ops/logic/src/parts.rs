@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use crate::view::{attr, attr_i64, carries, has_text, part, refs};
+use crate::view::{attr, attr_i64, carries, frozen, has_text, part, refs};
 use crate::{
     ATTEMPT, DEADLINE, Host, LINK_RENDERING_EDITION, LINK_RENDERING_REQUESTER, LINK_RENDERING_RUN,
     LINK_RENDERING_TEMPLATE, MODULE_TOOL, MODULE_VERSION, RENDERING, RENDERING_FAILURE, RESOLVE,
@@ -191,9 +191,14 @@ pub(crate) const TASK_MARKS: [&str; 2] = ["tasks:Open", "tasks:Escalation"];
 
 /// What goes before deleting an object that carries `tasks:Task`, in the same order: the task is
 /// taken off, and its marker with it (the kernel asks `delete` on every type of an object it
-/// deletes, the marker included). Empty without a task, or where `release_task` leaves it.
+/// deletes, the marker included). Only the module's own task or one without a role: the tasks
+/// module refuses taking off a task with another module's role (`tasks.part_reserved`), which
+/// would fail the whole operation. Empty without such a task, where `release_task` leaves it,
+/// and on a frozen object: the kernel takes nothing off a frozen object but deletes it whole, and
+/// the tasks module keeps no marker on it.
 pub(crate) fn task_off(view: &Value, id: &str) -> Vec<Value> {
-    if carries(view, TASK) {
+    let role = attr(view, TASK, "role").filter(|r| !r.is_empty());
+    if carries(view, TASK) && !frozen(view) && (role.is_none() || own_task(view)) {
         release_task(view, id)
     } else {
         vec![]

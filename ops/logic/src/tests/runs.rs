@@ -1354,6 +1354,36 @@ fn a_list_with_an_id_twice_or_an_object_of_another_type_starts_or_keeps_no_run()
 }
 
 #[test]
+fn a_selection_that_cannot_complete_deletes_the_run_with_its_task_taken_off_first() {
+    let s = world();
+    let w = &s.w;
+    w.guardian("G");
+    let list = objects(&s, "d", 12);
+    w.tick_ms(1000);
+    let r = ok(start(&s, "N", json!({ "objects": list })));
+    w.tick_ms(0);
+    let run = run_id(&r);
+    assert_eq!(r["more"], true);
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "attach", "id": run, "type": TASK,
+            "values": { "subject": "Run", "status": "open", "role": "tpl:steward" } }]),
+    ));
+    assert!(w.obj(&run).unwrap().carries("tasks:Open"));
+    w.set_attr(&s.t, crate::TEMPLATE, "forType", json!("fibu:Invoice"));
+    let e = err(start(
+        &s,
+        "N",
+        json!({ "objects": list, "run": run, "after": r["next"] }),
+    ));
+    assert!(
+        ["tpl.not_readable", "tpl.wrong_type"].contains(&eid(&e)),
+        "{e}"
+    );
+    assert!(w.obj(&run).is_none(), "the run is deleted");
+}
+
+#[test]
 fn a_thousand_unreadable_objects_end_the_check_of_five_thousand() {
     let s = world();
     let w = &s.w;

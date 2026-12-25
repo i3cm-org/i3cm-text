@@ -9,13 +9,19 @@
   selection cannot be completed, a failure mark of the upgrade in `retryFailed`, a job of 0.4
   during the upgrade), it now takes the task off first in the same order, and the marker goes
   with it. `discard` no longer refuses a waiting document with the module's task as
-  `tpl.foreign_type`. Works with tasks 0.7 as well.
+  `tpl.foreign_type`. Works with tasks 0.7 as well. Only the module's own task or one without a
+  role is taken off; a task with another module's role stays, and the delete is refused as before
+  (in `discard` per document, `tpl.foreign_type`). A frozen object is deleted whole, its task with
+  it. `discardDraft` takes a task on the draft off the same way.
+- **`retryFailed`** deletes at most 25 failure marks per call (each goes with its task); the rest
+  follows in the next call.
 - **New kind `letterhead`** for `tpl:Template` (`kind`), for a letterhead series. Additive:
   existing series keep their kind; a series of this kind is drafted and published like any other.
 - **`upgradeStock` is `humanOnly`**: only a person's account starts it, with a request of its own.
   An agent a person invited never gets the rights its steps hand out (`grant.reserved`) and failed
-  midway; agent accounts, drones, module code, hooks and schedules now get the kernel's
-  `operation.human_only` (409) before it runs.
+  midway; agent accounts, drones and module carriers now get the kernel's
+  `operation.human_only` (409), and calls from module code, hooks, schedules and generators
+  `operation.direct_only` (409), before it runs.
 - **Docs:** MODULE.md, "Base templates of other modules": `tpl:publish` is called in a later
   order than the one that created the edition; in the same order an edition another account wrote
   is refused with `tpl.publish_only`.

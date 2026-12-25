@@ -366,7 +366,8 @@ pub fn discard_draft(
     for a in refs(&draft, "assets") {
         ops.push(json!({ "op": "delete", "id": a }));
     }
-    ops.push(json!({ "op": "delete", "id": draft_id }));
+    // a task a person put on the draft goes first, with its marker
+    ops.extend(crate::parts::delete_ops(&draft, &draft_id));
     // a series of 0.4 stays brought over without its edition 1
     if crate::legacy::template_status(&view).is_some() {
         ops.push(json!({ "op": "update", "id": id,

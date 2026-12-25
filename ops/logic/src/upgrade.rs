@@ -119,6 +119,9 @@ const SETTINGS_READ: usize = 10;
 pub const MAX_FAILED_IDS: usize = 50;
 /// Failure marks per query.
 const MARKS_PER_PAGE: u32 = 200;
+/// Failure marks `retryFailed` deletes in one call: each is read and goes with its task (some ten
+/// operations each), in one order; the rest follows in the next call.
+const MARKS_CLEARED_PER_CALL: usize = 25;
 /// Rooms `renderingRooms` names at most.
 pub const REPORT_ROOMS: usize = 50;
 /// The form of `next`; a `next` without it, or of another form, is refused.
@@ -1077,14 +1080,17 @@ fn section(
     let mut pages = 0usize;
     // objects of the steps `runs` and `jobs` handled in this call
     let mut handled = 0usize;
+    let mut cleared = 0usize;
     loop {
         match cursor.step {
             Step::Report => return report(system, run, cursor),
             Step::ClearFailures => {
-                if used >= run.limit {
+                if used >= run.limit || cleared >= MARKS_CLEARED_PER_CALL {
                     return Ok(Some(cursor));
                 }
-                let mut q = json!({ "limit": (run.limit - used).min(MARKS_PER_PAGE as usize) });
+                let mut q = json!({ "limit": (run.limit - used)
+                    .min(MARKS_CLEARED_PER_CALL - cleared)
+                    .min(MARKS_PER_PAGE as usize) });
                 if let Some(a) = &cursor.after {
                     q["after"] = json!(a);
                 }
@@ -1108,6 +1114,7 @@ fn section(
                 }
                 run.report.failures_cleared += marks.len() as u64;
                 used += marks.len();
+                cleared += marks.len();
                 match page
                     .get("next")
                     .and_then(Value::as_str)

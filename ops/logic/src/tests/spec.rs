@@ -1135,7 +1135,22 @@ fn discard_with_task(cat: &Catalog) {
         let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
         assert_eq!(r["discarded"], json!([d]), "marker {marker}: {r}");
         assert!(w.obj(&d).is_none());
-    }
+    } // a task with another module's role is not the module's to take off (the tasks module would
+    // refuse it and fail the whole call): the document is refused on its own, as before
+    let s = world(cat);
+    let w = &s.w;
+    let d = ask(&s, "N", &s.doc);
+    let plain = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": TASK,
+            "values": { "subject": "Theirs", "status": "open", "role": "dms:clerk" } }]),
+    ));
+    assert!(w.obj(&d).unwrap().carries("tasks:Open"));
+    let r = ok(w.call(STEWARD, "discard", json!({ "documents": [d, plain] })));
+    assert_eq!(r["discarded"], json!([plain]), "{r}");
+    assert_eq!(refused(&r)[0], (d.clone(), "tpl.foreign_type".to_string()));
+    assert!(w.obj(&d).unwrap().carries(TASK));
 }
 
 #[test]

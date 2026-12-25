@@ -721,7 +721,6 @@ impl World {
         };
     }
 
-    /// From now on deleting an object another object links to is refused (`true`), or not.
     /// Whether the tasks module keeps its marker `tasks:Open` (tasks 0.8, the default) or not
     /// (tasks 0.7).
     pub fn tasks_open_marker(&self, on: bool) {
@@ -758,6 +757,7 @@ impl World {
         }
     }
 
+    /// From now on deleting an object another object links to is refused (`true`), or not.
     pub fn protect_references(&self, on: bool) {
         self.protect.set(on);
     }
