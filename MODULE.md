@@ -1488,8 +1488,10 @@ What the module does when it is activated or upgraded:
 2. If one exists, do nothing. Never overwrite it: an author may have published a new edition.
 3. If none exists, create in one order the series (`name`, `kind`, `purpose`, `forType`), its draft
    edition (`engine`, `output` and the rest, the template file as content) and one `tpl:Asset` per
-   file, linked to the edition; then call `tpl:publish` for the series. The creating account needs
-   the rights of `tpl:author` in the room.
+   file, linked to the edition. The creating account needs the rights of `tpl:author` in the room.
+4. Call `tpl:publish` for the series **in a later order** (a later call or run of a schedule), not
+   in the order that created the edition: an edition that another account wrote in the same order
+   is refused with `tpl.publish_only`.
 
 The step is idempotent. An upgrade of the module never replaces a series a tenant has adapted; to
 bring a new version of a base template, leave it to an author (a new draft) or use a new purpose.
