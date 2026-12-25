@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.5.0-alpha.2 (in progress)
+## 0.5.0-alpha.2 (2026-12-25)
 
 For kernel 0.13.0-alpha.3 or later (`minKernel` `0.13.0-alpha.3`, `kernelFeatures` `failures` and
 `module-transactions`; WIT `i3cm:module@0.13.0`: explicit transactions and `fail` for module code,
