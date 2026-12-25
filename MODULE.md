@@ -160,7 +160,11 @@ An edition has no status field. Its state follows from what it is:
 A document points to the edition it is made from, so a new edition never changes a waiting
 document. A published edition or a proof is deleted by nobody but the carrier (hook
 `guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
-itself (`object.frozen`). A draft is deleted with `discardDraft` or directly. A series with a
+itself (`object.frozen`). A draft is deleted with `discardDraft` or directly; `discardDraft` has
+the carrier first take off a task on the draft with the module's role or none (the author holds
+no right on it), while a task with another module's role or with linked sub-tasks or occurrences
+stays and the delete is refused with the kernel's error (a task on an asset is not taken off). A
+series with a
 published edition or a proof is likewise deleted by nobody but the carrier (hook
 `guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
 longer holds the series it needs, so the delete would leave it without one. A series with only a
@@ -436,7 +440,10 @@ Who writes:
 - **The caller** creates the document it asks for, in its own order (`request`): `dms:Document`,
   `tpl:Rendering` with its links and data, and the mark of a module that asks. **An author**
   writes series and drafts with their own rights (`draft`, `discardDraft`, `retire`, `revive`,
-  `cloneAsNew`, and directly through the API).
+  `cloneAsNew`, and directly through the API). Only a task on a draft with the module's role or
+  none, on which the author holds no right, the carrier takes off before `discardDraft` deletes
+  it; a task with another module's role or with linked sub-tasks or occurrences stays and the
+  delete is refused with the kernel's error; a task on an asset of the draft is not taken off.
 - **The carrier** `tpl:system` does everything else: it publishes (`publish`), makes proofs
   (`proof`), writes batch runs and creates their documents (`startRun`, `stepRun`), sets the
   content (`store`), ends documents and runs (`retry`, `discard`, `retryRun`), writes the task of
@@ -1187,7 +1194,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A series of 0.4 loses its field `status` with it and stays brought over |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role or with linked sub-tasks or occurrences stays, and the delete is then refused with the kernel's error. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |

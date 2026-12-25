@@ -503,6 +503,34 @@ fn discard_draft_takes_a_task_on_the_draft_off_first() {
 }
 
 #[test]
+fn discard_draft_leaves_a_task_of_another_module_and_is_refused() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let t = new_series(w, "Theirs");
+    let d = id(
+        &ok(w.call(
+            AUTHOR,
+            "draft",
+            json!({ "template": t, "engine": "typst", "output": "pdf" }),
+        )),
+        "edition",
+    );
+    ok(w.order_as(
+        GUARD,
+        json!([
+            { "op": "attach", "id": d, "type": "x:Tag", "values": {} },
+            { "op": "attach", "id": d, "type": crate::TASK,
+                "values": { "subject": "Theirs", "status": "open", "role": "x:owner" } }
+        ]),
+    ));
+    let before = w.obj(&d).unwrap().version;
+    err(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
+    let o = w.obj(&d).expect("the draft stays");
+    assert!(o.carries(crate::TASK) && o.carries("tasks:Open"));
+    assert_eq!(o.version, before, "nothing written");
+}
+
+#[test]
 fn a_letterhead_series_is_made_drafted_and_published_like_any_other() {
     let s = world(&Catalog::load());
     let w = &s.w;

@@ -12,7 +12,7 @@
   `tpl.foreign_type`. Works with tasks 0.7 as well. Only the module's own task or one without a
   role is taken off; a task with another module's role stays, and the delete is refused as before
   (in `discard` per document, `tpl.foreign_type`). A frozen object is deleted whole, its task with
-  it. In `discardDraft` the carrier takes a task on the draft off first, then the author deletes it.
+  it. In `discardDraft` the carrier holds the series and takes a task on the draft (the module's role or none) off first, then the author deletes it; another module's task stays and the delete is refused.
 - **`retryFailed`** deletes at most 25 failure marks per call (each goes with its task); the rest
   follows in the next call.
 - **New kind `letterhead`** for `tpl:Template` (`kind`), for a letterhead series. Additive:
