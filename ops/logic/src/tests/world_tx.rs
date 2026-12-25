@@ -75,6 +75,8 @@ struct Tx {
     /// Targets of its links: its delete locks.
     linked: BTreeSet<String>,
     changes: BTreeMap<String, Change>,
+    /// Objects its requests froze: frozen at its end, before the hooks of the end.
+    to_freeze: BTreeSet<String>,
     expect: BTreeMap<String, i64>,
     txn: Option<u64>,
     seq: Option<u64>,
@@ -592,6 +594,7 @@ impl World {
     /// The valid state with what transaction `i` wrote laid over it.
     fn pending(&self, i: usize, valid: &State) -> State {
         let mut p = valid.clone();
+        p.to_freeze = self.txw.borrow().list[i].to_freeze.clone();
         for (id, o) in &self.txw.borrow().list[i].objs {
             match o {
                 Some(o) => {
@@ -738,6 +741,7 @@ impl World {
                     }
                 }
                 tx.changes = changes;
+                tx.to_freeze.extend(after.to_freeze.iter().cloned());
                 if let Some(ev) = expect.as_object() {
                     for (k, v) in ev {
                         if let Some(v) = v.as_i64() {
@@ -854,6 +858,10 @@ impl World {
                 }
             }
         }
+        // what its requests froze is frozen with its end
+        let marked = self.txw.borrow().list[i].to_freeze.clone();
+        self.st.borrow_mut().to_freeze.extend(marked);
+        self.freeze_marked();
         self.durable(&before);
         let mut t = self.txw.borrow_mut();
         t.seq += 1;
