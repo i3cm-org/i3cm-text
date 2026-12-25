@@ -833,6 +833,29 @@ with `net`, `tax`, `gross` or `due`, each given amount must agree with the compu
 after rounding to two decimals. Otherwise the error is `einvoice.amount_mismatch`, which
 names the field, the given and the computed amount. Leave the amounts out of the data.
 
+**VAT booked from gross prices.** A seller who prices gross takes the VAT out of the gross
+sum of each rate, and that amount may lie one cent from base times rate: 15.00 at 19 % is
+booked as 12.61 net and 2.39 VAT, while 12.61 times 19 % gives 2.40. The data may then give
+the booked VAT in `totals.taxes`:
+
+```json
+"totals": { "taxes": [
+  { "category": "S", "rate": "19.00", "base": "12.61", "amount": "2.39" }
+] }
+```
+
+- one entry for each VAT category and rate of the lines, none twice and none other;
+  otherwise `einvoice.amount_mismatch` (a pair twice: `einvoice.bad_data`);
+- `base`, if given, must agree with the computed base;
+- `amount`, at most two decimals, may lie at most 0.01 from base times rate for the
+  standard rate `S`; a category without VAT keeps 0. Otherwise `einvoice.amount_mismatch`;
+- the invoice then carries these amounts, in the XML as well, and `totals.tax`,
+  `totals.gross` and `totals.due` follow from them (15.00 in the example).
+
+The validation rules of EN 16931 (BR-CO-17, BR-S-09) and XRechnung accept such an amount.
+Numbers may be given as JSON numbers or as texts (`"2.39"`); texts avoid floating point.
+Without `totals.taxes` the VAT is computed as below.
+
 Arithmetic is decimal, in whole millionths, never in floating point. Each amount is
 rounded once, from the exact product, to two decimals, half away from zero:
 

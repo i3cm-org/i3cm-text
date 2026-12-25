@@ -67,8 +67,14 @@ Changes:
 - An object that cannot be read in phase `create` of a run is noted and reported, also with an
   operation as data rule (it passed unchanged and not final before).
 - The operations component uses WIT `i3cm:module@0.13.0`.
+- **E-invoices take the VAT booked from gross prices.** The data may give `totals.taxes`, one
+  entry per VAT category and rate; each amount may lie at most 0.01 from base times rate, and the
+  invoice carries it (15.00 at 19 % as 12.61 and 2.39). Without it nothing changes. Data that
+  already carried `totals.taxes` (ignored until now) are now checked: an entry needs `rate` and
+  `amount`, and the list must match the lines; an empty list still gives nothing. See
+  "E-invoices" in the README.
 
-## 0.5.0-alpha.1 (unreleased)
+## 0.5.0-alpha.1 (2026-12-25)
 
 A template is a series with numbered, frozen editions; failed attempts are counted by the kernel;
 batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (`minKernel`
