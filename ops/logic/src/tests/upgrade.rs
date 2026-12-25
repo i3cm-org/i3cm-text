@@ -1445,6 +1445,60 @@ fn documents_of_0_4_name_their_edition_or_get_their_rejection() {
     assert_eq!(last(&answers)["stock"], "converted");
 }
 
+/// The kernel freezes at the end of the operation: edition 1, made by the step `templates` of a
+/// call, reads unfrozen to the step `documents` of the same call. A waiting document whose
+/// template was active still names edition 1, and one of a template that was a draft is rejected.
+#[test]
+fn documents_brought_over_in_the_call_that_made_edition_one_name_it() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Same call", "active", None);
+    let (t_draft, _) = old_template(w, "Same call draft", "draft", None);
+    let hash = hash_of(w, &t);
+    let waiting = old_waiting(&s, &t, &hash, "open");
+    let draft_hash = hash_of(w, &t_draft);
+    let waiting_draft = old_waiting(&s, &t_draft, &draft_hash, "open");
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["templates"]["converted"], 2, "{first}");
+    assert_eq!(first["documents"]["linked"], 1, "{first}");
+    let e = editions(w, &t);
+    assert!(w.obj(&e[0]).unwrap().frozen);
+    let o = w.obj(&waiting).unwrap();
+    assert_eq!(o.ends("edition"), e);
+    assert!(
+        o.parts[RENDERING]
+            .get("rejectedWith")
+            .is_none_or(Value::is_null)
+    );
+    let o = w.obj(&waiting_draft).unwrap();
+    assert_eq!(o.parts[RENDERING]["rejectedWith"], "tpl.no_current");
+    assert!(o.ends("edition").is_empty());
+}
+
+/// `tpl:user` of 0.4 was assigned at the root with the profile's rooms (it named `tpl/active`);
+/// such an assignment still reads the series in `tpl`: before the upgrade `request` says the
+/// template is not brought over, after it the document is made.
+#[test]
+fn a_user_assigned_at_the_root_with_the_profiles_rooms_uses_the_series_of_tpl() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    w.account("U4");
+    w.assign("U4", "tpl:user", None);
+    w.assign("U4", "dms:clerk", None);
+    w.assign("U4", "tpl:issuer", Some(super::world::ROOT));
+    let (t, _) = old_template(w, "Root user", "active", None);
+    let e = err(w.call("U4", "request", json!({ "template": t, "object": s.doc })));
+    assert_eq!(e["error_id"], "tpl.not_converted", "{e}");
+    upgrade_through(w, json!({}));
+    ok(w.call("U4", "request", json!({ "template": t, "object": s.doc })));
+    // the series of the set-up, in `tpl` as well
+    ok(w.call(
+        "U4",
+        "request",
+        json!({ "template": s.t, "object": s.doc2 }),
+    ));
+}
+
 #[test]
 fn a_document_failed_in_0_4_fails_for_good_with_its_old_error() {
     let s = super::spec::world(&Catalog::load());
