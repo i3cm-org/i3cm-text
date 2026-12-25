@@ -851,7 +851,7 @@ the booked VAT in `totals.taxes`:
   lines; an empty list gives nothing;
 - `base`, if given, has at most two decimals and must agree with the computed base;
 - `amount`, at most two decimals: for the standard-rated category `S` it may lie at most
-  0.01 from base times rate and never has the opposite sign of the base (a returned line
+  0.01 from base times rate rounded to two decimals and never has the opposite sign of the base (a returned line
   makes a negative base); a category without VAT, and a base of 0, keep 0. Otherwise
   `einvoice.amount_mismatch`;
 - the invoice then carries these amounts, in the XML as well, and `totals.tax`,
