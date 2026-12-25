@@ -78,7 +78,7 @@ The order of the whole update, with the operator's steps, is in
 | `tpl:runner` | people who start batch runs, at the target rooms | start runs, read them, cancel their own |
 | `tpl:generatedReader` | the drone account of a module that looks for its finished documents, at the rooms where they lie | read `tpl:Generated` |
 | `tpl:author` | people who write templates, at `tpl` or a room below | everything of `user`; create series, write drafts and assets, publish, retire, make proofs. No `freeze`: the module publishes |
-| `tpl:admin` | module administrators, at `tpl` | the configuration, `upgradeStock`, the marks of `upgradeStock`; **the kernel's failure list** for documents and runs of this module |
+| `tpl:admin` | module administrators (persons), **at the root without a room**: each of its rights acts at the room it names, `tpl` for the configuration and the root for the failure list; assigned at `tpl`, all its rights act at `tpl` only and the failure list stays empty | the configuration, `upgradeStock`, the marks of `upgradeStock`; **the kernel's failure list** for documents and runs of this module |
 | `tpl:steward` | people responsible for the making of documents, **per room** (see [The steward](#the-steward)) | see failed documents and runs with their data, failure and tasks; `retry`, `discard`, `retryRun`, `cancelRun` |
 | `tpl:renderer` | drone accounts that render | see [Drone accounts](#drone-accounts) |
 | `tpl:producer` | the drone account for batch runs | see [Drone accounts](#drone-accounts) |
@@ -133,7 +133,7 @@ lets the steward read the series and editions in `tpl`.
 
 | Where | Who | What |
 |---|---|---|
-| The kernel's failure list (contexts `tpl:render`, `tpl:run`) | `tpl:admin` (it holds `delete` on the failure types at the root) | **Retry**: the document waits again and a drone takes it; a run goes on. **Discard**: the module deletes the empty document, or, where it may not, leaves a task "empty document after a discard: whoever may delete documents in its room deletes it"; a run is closed |
+| The kernel's failure list (contexts `tpl:render`, `tpl:run`) | `tpl:admin` (it holds `delete` on the failure types at the root), assigned to a person: the kernel shows its failure list to no drone and refuses a drone retry and discard (`rights.denied`) | **Retry**: the document waits again and a drone takes it; a run goes on. **Discard**: the module deletes the empty document, or, where it may not, leaves a task "empty document after a discard: whoever may delete documents in its room deletes it"; a run is closed |
 | The module's operations and the page "Handle failed documents" | `tpl:steward` in its rooms | `tpl:retry` for documents the kernel does not hold (rejected from the stock), with `edition` `same`, `current` or a published edition; `tpl:discard` for documents still waiting; `tpl:retryRun`, `tpl:cancelRun` for runs. A document with the kernel's failure is refused with `tpl.kernel_resolves` |
 
 A document rejected at the request (data too large, a reference end too long) is reported to the
