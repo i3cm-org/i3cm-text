@@ -100,7 +100,7 @@ fn gross_price() -> Value {
     let mut d = data();
     d["lines"] = json!([
         { "name": "Shirt", "quantity": 1, "unit": "H87", "unitPrice": "12.61", "vatRate": 19 },
-        { "name": "Buch", "quantity": 1, "unit": "H87", "unitPrice": "9.35", "vatRate": 7 }
+        { "name": "Book", "quantity": 1, "unit": "H87", "unitPrice": "9.35", "vatRate": 7 }
     ]);
     d["totals"] = json!({ "taxes": [
         { "category": "S", "rate": "19.00", "base": "12.61", "amount": "2.39" },
@@ -254,6 +254,142 @@ fn given_taxes_are_checked() {
     d["totals"] = json!({ "gross": "25.01" });
     let (out, _) = einvoice::prepare(&d, Profile::En16931).unwrap();
     assert_eq!(out["totals"]["taxes"][1]["amount"], json!(2.4));
+    // an empty list and null give nothing either
+    for empty in [json!([]), Value::Null] {
+        let mut d = gross_price();
+        d["totals"] = json!({ "taxes": empty, "gross": "25.01" });
+        assert!(einvoice::prepare(&d, Profile::En16931).is_ok());
+    }
+}
+
+/// The given amount against the band: below, at and above base times rate (2.40).
+#[test]
+fn given_taxes_band_bounds_and_forms() {
+    let amount = |a: Value| {
+        let mut d = gross_price();
+        d["totals"]["taxes"][0]["amount"] = a;
+        einvoice::prepare(&d, Profile::En16931)
+    };
+    for a in [json!("2.39"), json!(2.39), json!("2.40"), json!(2.41)] {
+        assert!(amount(a.clone()).is_ok(), "{a}");
+    }
+    for a in [json!("2.38"), json!("2.42"), json!("-2.39")] {
+        assert_eq!(err(amount(a.clone())), "einvoice.amount_mismatch", "{a}");
+    }
+    // the rate as a number, the category left out (S, as at the lines)
+    let mut d = gross_price();
+    d["totals"]["taxes"][0] = json!({ "rate": 19, "amount": 2.39 });
+    assert!(einvoice::prepare(&d, Profile::En16931).is_ok());
+    // a base with more than two decimals
+    let mut d = gross_price();
+    d["totals"]["taxes"][0]["base"] = json!("12.614");
+    assert_eq!(
+        err(einvoice::prepare(&d, Profile::En16931)),
+        "einvoice.bad_data"
+    );
+    // a given total that does not follow the given taxes
+    let mut d = gross_price();
+    d["totals"]["tax"] = json!("3.05");
+    assert_eq!(
+        err(einvoice::prepare(&d, Profile::En16931)),
+        "einvoice.amount_mismatch"
+    );
+    // BASIC carries the given amount as well
+    let (_, xml) = einvoice::prepare(&gross_price(), Profile::Basic).unwrap();
+    assert!(xml.contains("<ram:CalculatedAmount>2.39</ram:CalculatedAmount>"));
+    assert!(xml.contains("<ram:GrandTotalAmount>25.00</ram:GrandTotalAmount>"));
+    // the computed totals, given back, stand
+    let (out, _) = einvoice::prepare(&data(), Profile::En16931).unwrap();
+    let mut d = data();
+    d["totals"] = out["totals"].clone();
+    assert!(einvoice::prepare(&d, Profile::En16931).is_ok());
+}
+
+/// A returned line makes a negative base; a zero base has no VAT; the sign follows the base.
+#[test]
+fn given_taxes_follow_the_sign_of_the_base() {
+    let mut d = data();
+    d["lines"] = json!([
+        { "name": "Returned shirt", "quantity": -1, "unit": "H87", "unitPrice": "12.61", "vatRate": 19 },
+        { "name": "Book", "quantity": 1, "unit": "H87", "unitPrice": "100", "vatRate": 7 }
+    ]);
+    let with = |a: &str| {
+        let mut d = d.clone();
+        d["totals"] = json!({ "taxes": [
+            { "category": "S", "rate": 19, "base": "-12.61", "amount": a },
+            { "category": "S", "rate": 7, "amount": "7.00" }
+        ] });
+        einvoice::prepare(&d, Profile::En16931)
+    };
+    for a in ["-2.39", "-2.40", "-2.41"] {
+        assert!(with(a).is_ok(), "{a}");
+    }
+    for a in ["-2.38", "2.39", "0"] {
+        assert_eq!(err(with(a)), "einvoice.amount_mismatch", "{a}");
+    }
+    let (out, _) = with("-2.39").unwrap();
+    assert_eq!(out["totals"]["tax"], json!(4.61));
+    // lines that cancel out: base 0, so the amount is 0
+    let mut z = data();
+    z["lines"] = json!([
+        { "name": "Shirt", "quantity": 1, "unit": "H87", "unitPrice": "10", "vatRate": 19 },
+        { "name": "Returned shirt", "quantity": -1, "unit": "H87", "unitPrice": "10", "vatRate": 19 },
+        { "name": "Book", "quantity": 1, "unit": "H87", "unitPrice": "100", "vatRate": 7 }
+    ]);
+    for (a, ok) in [("0.00", true), ("0.01", false), ("-0.01", false)] {
+        let mut d = z.clone();
+        d["totals"] = json!({ "taxes": [
+            { "rate": 19, "amount": a },
+            { "rate": 7, "amount": "7.00" }
+        ] });
+        assert_eq!(einvoice::prepare(&d, Profile::En16931).is_ok(), ok, "{a}");
+    }
+    // a small positive base whose VAT rounds to 0 does not take a negative amount
+    let mut d = z.clone();
+    d["lines"][0]["unitPrice"] = json!("10.02");
+    d["totals"] = json!({ "taxes": [
+        { "rate": 19, "amount": "-0.01" },
+        { "rate": 7, "amount": "7.00" }
+    ] });
+    assert_eq!(
+        err(einvoice::prepare(&d, Profile::En16931)),
+        "einvoice.amount_mismatch"
+    );
+}
+
+/// Categories without VAT: the given amount is 0, nothing else.
+#[test]
+fn given_taxes_of_categories_without_vat() {
+    for (category, reason) in [
+        ("E", true),
+        ("AE", true),
+        ("G", true),
+        ("O", true),
+        ("Z", false),
+    ] {
+        let mut d = data();
+        for l in d["lines"].as_array_mut().unwrap() {
+            l["vatCategory"] = json!(category);
+            l["vatRate"] = json!(0);
+        }
+        if reason {
+            d["invoice"]["exemptionReasons"] = json!({ category: "Reason" });
+        }
+        if category == "AE" {
+            d["buyer"]["vatId"] = json!("ATU12345678");
+        }
+        d["totals"] = json!({ "taxes": [{ "category": category, "rate": 0, "base": 1255.9, "amount": "0.00" }] });
+        assert!(
+            einvoice::prepare(&d, Profile::En16931).is_ok(),
+            "{category}"
+        );
+        d["totals"]["taxes"][0]["amount"] = json!("0.01");
+        assert_eq!(
+            err(einvoice::prepare(&d, Profile::En16931)),
+            "einvoice.amount_mismatch",
+            "{category}"
+        );
+    }
 }
 
 #[test]
