@@ -1197,6 +1197,38 @@ fn a_refusal_at_the_parent_of_the_request_rooms_is_passed_on() {
 }
 
 #[test]
+fn the_cursor_of_the_runs_is_the_kernels() {
+    // `room-children` pages by an opaque cursor: the module passes on what the kernel handed
+    // out and never builds one from an id
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let runs: Vec<String> = (0..12).map(|_| old_run(w, "N")).collect();
+    w.short_pages(5);
+    let answers = upgrade_all(w, json!({ "limit": 5 }));
+    let mut cursors = 0;
+    for a in &answers {
+        if a["next"]["step"] == "runs"
+            && let Some(c) = a["next"]["after"].as_str()
+        {
+            assert!(w.obj(c).is_none() && !runs.iter().any(|r| r == c), "{c}");
+            cursors += 1;
+        }
+    }
+    assert!(cursors > 0, "the runs went over several pages");
+    assert_eq!(total(&answers, "runs.moved"), 12);
+    // a cursor made from an id is not one of `room-children`
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let run = old_run(w, "N");
+    let e = err(call(
+        w,
+        json!({ "next": { "v": 4, "step": "runs", "after": run } }),
+    ));
+    assert_eq!(e["error_id"], "query.bad_after");
+    assert!(w.obj(&run).is_some());
+}
+
+#[test]
 fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
     let s = setup(&Catalog::load());
     let w = &s.w;

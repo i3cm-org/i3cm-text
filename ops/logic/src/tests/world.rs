@@ -35,6 +35,8 @@
 //!   `room.unknown`; the park room keeps its own answer.
 //! * On `delete` the `before` hooks run after the read check and before the rights of the
 //!   delete.
+//! * `room-children` hands out an opaque cursor (`next`) and refuses one it did not hand out
+//!   (`query.bad_after`), as the kernel does; `query` pages by object id.
 //! * A placement rule needs `place` in the target room for every type of the object and read on
 //!   the object, as the module's carrier; it takes its own placement back without `remove`.
 //!   [`World::rules_run`] runs the rules over the whole stock, as the kernel's sync does after
@@ -290,6 +292,19 @@ fn kerr(id: &str, description: &str) -> String {
 
 fn denied(what: &str) -> String {
     kerr("rights.denied", what)
+}
+
+/// The opaque cursor of `room-children` after the object `id`.
+fn room_cursor(id: &str) -> String {
+    format!("rc~{}", id.chars().rev().collect::<String>())
+}
+
+/// The object a cursor of `room-children` names, `None` for anything this host did not hand out.
+fn room_cursor_id(cursor: &str) -> Option<String> {
+    cursor
+        .strip_prefix("rc~")
+        .filter(|r| !r.is_empty())
+        .map(|r| r.chars().rev().collect())
 }
 
 fn not_found(id: &str) -> String {
@@ -1233,13 +1248,20 @@ impl World {
         if !self.room_readable(&st, who, room) {
             return Err(not_found(room));
         }
+        // the cursor is opaque, as the kernel's: what it hands out, never an id
+        let after = if cursor.is_empty() {
+            String::new()
+        } else {
+            room_cursor_id(cursor)
+                .ok_or_else(|| kerr("query.bad_after", "not a cursor of room-children"))?
+        };
         let limit = st
             .short_pages
             .map_or(limit as usize, |n| n.min(limit as usize));
         let all: Vec<&Obj> = st
             .objects
             .values()
-            .filter(|o| o.id.as_str() > cursor)
+            .filter(|o| o.id > after)
             .filter(|o| World::placements(&st, o).iter().any(|r| r == room))
             .filter(|o| self.readable(&st, who, o))
             .collect();
@@ -1249,7 +1271,10 @@ impl World {
             .map(|o| json!({ "id": o.id, "types": o.types }))
             .collect();
         let next = if all.len() > limit {
-            objects.last().map(|o| o["id"].clone())
+            objects
+                .last()
+                .and_then(|o| o["id"].as_str())
+                .map(room_cursor)
         } else {
             None
         };

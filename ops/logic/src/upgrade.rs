@@ -1111,9 +1111,12 @@ fn section(
                 }
                 run.report.failures_cleared += marks.len() as u64;
                 used += marks.len();
-                match page.get("next").and_then(Value::as_str) {
-                    Some(n) if marks.is_empty() => cursor.after = Some(n.to_string()),
-                    Some(_) => {}
+                match page
+                    .get("next")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(n) => cursor.after = Some(n.to_string()),
                     None => cursor = cursor.advance(Step::Config),
                 }
             }
@@ -1230,13 +1233,15 @@ fn section(
                     used += 1;
                     handled += 1;
                 }
+                // the whole page is handled: go on at the kernel's `next` (a page may be short or
+                // empty and still go on); within a page the call stops after an id, the key the
+                // query pages by
                 match page
                     .get("next")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    Some(n) if ids.is_empty() => cursor.after = Some(n.to_string()),
-                    Some(_) => {}
+                    Some(n) => cursor.after = Some(n.to_string()),
                     None => cursor = cursor.advance(Step::RequestRooms),
                 }
             }
@@ -1327,9 +1332,12 @@ fn section(
                     system.order(&Value::Array(ops))?;
                 }
                 used += marks.len();
-                match page.get("next").and_then(Value::as_str) {
-                    Some(n) if marks.is_empty() => cursor.after = Some(n.to_string()),
-                    Some(_) => {}
+                match page
+                    .get("next")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(n) => cursor.after = Some(n.to_string()),
                     None => cursor = cursor.advance(Step::Templates),
                 }
             }

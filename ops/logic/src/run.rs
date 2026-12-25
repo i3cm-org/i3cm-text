@@ -330,16 +330,15 @@ fn select(
                     q["after"] = json!(after);
                 }
                 let page = caller.query(type_, &q)?;
-                let ids = ids_of(&page);
-                if let Some(last) = ids.last() {
-                    after = last.clone();
-                }
-                out.extend(ids);
+                out.extend(ids_of(&page));
                 if already + out.len() > MAX_RUN_OBJECTS {
                     return Err(too_large());
                 }
-                if page.get("next").is_none_or(Value::is_null) {
-                    return Ok((out, None));
+                // the kernel's `next` and nothing else: a page may be short, even empty, and
+                // still go on (objects the caller cannot read are left out)
+                match page.get("next").and_then(Value::as_str) {
+                    Some(n) if !n.is_empty() => after = n.to_string(),
+                    _ => return Ok((out, None)),
                 }
             }
         }
