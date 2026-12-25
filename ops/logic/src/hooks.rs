@@ -12,6 +12,8 @@
 //!   (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); a task or a mark at the run
 //!   is free (`tpl.run_by_module_only`).
 //! * `guardRunDelete`, on deleting a run: only the carrier (`tpl.run_by_module_only`).
+//! * `guardEditionDelete`, on deleting an edition: a frozen one (published or proof) only the
+//!   carrier (`tpl.edition_frozen`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
 //!
@@ -261,6 +263,33 @@ pub fn guard_run_delete(
         return Ok(json!({}));
     }
     Err(run_by_module_only(id))
+}
+
+/// Before deleting an edition: a published edition or a proof (frozen) is the record of the
+/// documents made from it and is deleted by nobody but the carrier (`tpl.edition_frozen`). The
+/// kernel lets a frozen object be deleted as a whole since 0.13.0-alpha.2; before, it refused.
+pub fn guard_edition_delete(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    let id = required(
+        params,
+        "id",
+        "the hook is called by the kernel with the object's id",
+    )?;
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    match system.get(id) {
+        Ok(view) if frozen(&view) => Err(error(
+            "tpl.edition_frozen",
+            "a published edition or a proof is never deleted",
+            json!({ "edition": id,
+                "hint": "retire the series to stop its use; a draft is deleted with discardDraft" }),
+        )),
+        _ => Ok(json!({})),
+    }
 }
 
 /// Whether the account may end the run: its requester, or whoever may create `tpl:Resolve` there.

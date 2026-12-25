@@ -180,7 +180,10 @@ test("hooks: no phase commit, no freeze guard, the checks at the end of the tran
   assert.ok(hooks.length > 0);
   assert.ok(hooks.every((h) => !h.line.includes('phase: "commit"')), "no hook of phase commit");
   const ops = new Set(hooks.map((h) => h.op));
-  for (const gone of ["guardFreeze", "guardEditionDelete"]) assert.ok(!ops.has(gone), `no ${gone}`);
+  assert.ok(!ops.has("guardFreeze"), "no guardFreeze");
+  // the kernel lets a frozen object be deleted as a whole (0.13.0-alpha.2): the module guards
+  // published editions and proofs itself
+  assert.ok(hooks.some((h) => h.op === "guardEditionDelete" && h.line.includes('type: "tpl:Edition"') && h.line.includes('on: "delete"') && h.line.includes('phase: "before"')), "guardEditionDelete before deleting an edition");
   for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"]]) {
     assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('phase: "transaction"')), `${op} on ${type} at the end of the transaction`);
   }

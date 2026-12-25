@@ -230,6 +230,7 @@ export const operations: OperationDef[] = [
   { name: "guardRunWrite", hookOnly: true, impersonates: ["system"] },
   { name: "guardRenderingFields", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunDelete", hookOnly: true, impersonates: ["system"] },
+  { name: "guardEditionDelete", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunCancel", hookOnly: true, impersonates: ["system"] },
   { name: "onFailure", hookOnly: true, impersonates: ["system"] },
   { name: "onResolve", hookOnly: true, impersonates: ["system"] },
@@ -248,6 +249,8 @@ export const operations: OperationDef[] = [
  * - `checkEdition` and `checkTemplate` (end of the transaction) hold editions and series to their
  *   rules: technique, asset names, only the carrier freezes, `current`, one draft, numbers,
  *   `purpose` per room;
+ * - `guardEditionDelete` keeps published editions and proofs (frozen) from being deleted past
+ *   the carrier (`tpl.edition_frozen`): the kernel lets a frozen object be deleted as a whole;
  * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
  *   the module's carrier: only it creates a run and writes its parts (`tpl:Run`,
  *   `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); whoever asked may attach
@@ -287,6 +290,7 @@ export const hooks: HookDef[] = [
   { type: "tpl:Run", on: "unlink", end: "edition", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "unlink", end: "requestedBy", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "delete", phase: "before", op: "guardRunDelete" },
+  { type: "tpl:Edition", on: "delete", phase: "before", op: "guardEditionDelete" },
   { type: "tpl:RunCancel", on: "create", phase: "before", op: "guardRunCancel" },
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Run", on: "attach", phase: "after", op: "onFailure" },

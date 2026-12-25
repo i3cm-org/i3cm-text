@@ -26,7 +26,8 @@
 //! * `may` on a room answers `create@…` without a right on the room object; a type with
 //!   `@requires` only together with what it requires, as the kernel asks it.
 //! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
-//!   removing stay free.
+//!   removing stay free. As in the kernel since 0.13.0-alpha.2 a frozen object may be deleted as
+//!   a whole, with its parts; a part of a frozen whole may not be deleted on its own.
 //! * Read first, as the kernel since 0.13.0-alpha.2: every operation on an existing object needs
 //!   read on it (an object the same order created counts as readable) before its rights, its
 //!   state errors and its `before` hooks; otherwise `object.not_found`, as for an unknown id. A
@@ -2174,8 +2175,14 @@ impl World {
                     } else if !self.all_types(&st, who, o, "delete") {
                         return Err(denied("delete"));
                     }
-                    if o.frozen {
-                        return Err(kerr("object.frozen", "the object is frozen"));
+                    // as the kernel since 0.13.0-alpha.2: a frozen object as a whole may be
+                    // deleted, with its parts; a part of a frozen whole on its own may not
+                    if o.whole
+                        .as_ref()
+                        .and_then(|w| st.objects.get(w))
+                        .is_some_and(|w| w.frozen)
+                    {
+                        return Err(kerr("object.frozen", "the whole is frozen"));
                     }
                     if self.protect.get()
                         && st
@@ -3224,6 +3231,7 @@ impl World {
             "guardRunWrite" => crate::guard_run_write(&caller, &system(), params),
             "guardRenderingFields" => crate::guard_rendering_fields(&caller, &system(), params),
             "guardRunDelete" => crate::guard_run_delete(&caller, &system(), params),
+            "guardEditionDelete" => crate::guard_edition_delete(&caller, &system(), params),
             "guardRunCancel" => crate::guard_run_cancel(&caller, &system(), params),
             "checkRendering" => crate::check_rendering(&system(), params),
             "checkEdition" => crate::check_edition(&system(), params),

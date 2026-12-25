@@ -139,6 +139,7 @@ impl Guest for Tpl {
             "guardRunWrite" => tpl_logic::guard_run_write(&caller, &system, p),
             "guardRenderingFields" => tpl_logic::guard_rendering_fields(&caller, &system, p),
             "guardRunDelete" => tpl_logic::guard_run_delete(&caller, &system, p),
+            "guardEditionDelete" => tpl_logic::guard_edition_delete(&caller, &system, p),
             "guardRunCancel" => tpl_logic::guard_run_cancel(&caller, &system, p),
             "checkRendering" => tpl_logic::check_rendering(&system, p),
             "checkEdition" => tpl_logic::check_edition(&system, p),

@@ -885,36 +885,22 @@ fn the_report_says_the_job_type_can_go_without_jobs_or_marks() {
 }
 
 #[test]
-fn a_frozen_job_holds_the_job_type() {
+fn a_frozen_job_goes_like_any_other() {
+    // the kernel lets a frozen object be deleted as a whole since 0.13.0-alpha.2: a frozen job
+    // no longer holds the type tpl:Job
     let s = setup(&Catalog::load());
     let w = &s.w;
     let j = job(&s, "failed", "N");
     w.freeze(&j);
     let answers = upgrade_through(w, json!({}));
-    assert_eq!(
-        marks(w),
-        vec![(j.clone(), "jobs".into(), Some("object.frozen".into()))]
-    );
-    let mark = w.in_room(&w.room("tpl"), UPGRADE_FAILURE)[0].clone();
-    let subject = w.obj(&mark).unwrap().parts[TASK]["subject"].clone();
-    assert!(
-        subject.as_str().unwrap().contains("holds the type tpl:Job"),
-        "{subject}"
-    );
+    assert!(marks(w).is_empty());
+    assert!(w.obj(&j).is_none());
     let r = last(&answers);
     assert_eq!(
-        (
-            &r["jobs"]["left"],
-            &r["jobs"]["frozen"],
-            &r["jobs"]["marked"]
-        ),
-        (&json!(1), &json!(1), &json!(1))
+        (&r["jobs"]["left"], &r["jobs"]["frozen"]),
+        (&json!(0), &json!(0))
     );
-    assert_eq!(r["jobType"], "held");
-    // trying the marked objects again changes nothing while the job is frozen
-    let answers = upgrade_through(w, json!({ "retryFailed": true }));
-    assert_eq!(last(&answers)["jobType"], "held");
-    assert!(w.obj(&j).is_some());
+    assert_eq!(r["jobType"], "free");
 }
 
 #[test]
@@ -1233,8 +1219,8 @@ fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     let (room, assignment) = empty_request_room(&s, "M");
-    // an assignment the carrier cannot end
-    w.freeze(&assignment);
+    // an assignment the carrier cannot end: someone else holds a delete lock on it
+    w.fail_write(&assignment, Some("lock.held"));
     let answers = upgrade_through(w, json!({}));
     let e = &answers[0];
     assert_eq!(e["error_id"], "tpl.upgrade_object_failed");

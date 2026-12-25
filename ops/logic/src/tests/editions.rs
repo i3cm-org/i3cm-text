@@ -234,7 +234,7 @@ fn checks(cat: &Catalog) {
     ));
     assert_eq!(eid(&e), "object.frozen");
     let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.e }])));
-    assert_eq!(eid(&e), "object.frozen");
+    assert_eq!(eid(&e), "tpl.edition_frozen");
     // only the module's carrier freezes a draft
     let d = id(&draft(w, &s.t), "edition");
     w.account("E");
@@ -414,6 +414,25 @@ fn parts(cat: &Catalog) {
         Some(9),
     );
     assert!(w.obj(&other).unwrap().frozen);
+}
+
+#[test]
+fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
+    // the kernel lets a frozen object be deleted as a whole: the module's hook keeps it
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let a = asset_of(w, &s.e, "seal.png");
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.e }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert_eq!(e["status"], 409);
+    assert!(w.obj(&s.e).is_some());
+    // an asset of the published edition stays as well: a part of a frozen whole
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": a }])));
+    assert_eq!(eid(&e), "object.frozen");
+    // a draft goes as before
+    let d = id(&draft(w, &s.t), "edition");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": d }])));
+    assert!(w.obj(&d).is_none());
 }
 
 #[test]
