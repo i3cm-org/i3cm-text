@@ -23,7 +23,7 @@ other attachment.
 A seller who prices gross takes the VAT out of the gross sum of each rate, and that amount can
 lie one cent from base times rate (15.00 at 19 %: 12.61 and 2.39, where base times rate gives
 2.40). The data may give the VAT per category and rate in `totals.taxes`; the engine takes it
-when it lies at most 0.01 from base times rate with the sign of the base (0 without VAT or
+when it lies at most 0.01 from base times rate (rounded to two decimals) with the sign of the base (0 without VAT or
 base), and refuses it otherwise. Every other amount is still computed. The given VAT goes to the
 template and to the XML alike, so point 1's guarantee that picture and XML agree holds. The
 validation rules of EN 16931 and XRechnung accept such amounts.
