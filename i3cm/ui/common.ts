@@ -155,7 +155,7 @@ export function refusedText(t: T, errorId: string): string {
 /** One refusal of `retry` or `discard`. */
 export interface Refusal { document?: string; errorId?: string }
 /** What `retry` and `discard` answered, added up over calls. */
-/** `emptied`: discarded in the kernel's failure list; the empty document stays with a task. */
+/** `emptied`: discarded in the kernel's failure list; the document stays without its rendering. */
 export interface Outcome { retried: string[]; discarded: string[]; released: string[]; emptied: string[]; refused: Refusal[] }
 
 export function emptyOutcome(): Outcome {
@@ -194,7 +194,7 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
  * Retry or discard documents whose failure the kernel holds (`tpl:RenderingFailure`), one call
  * per document, through the kernel's failure list. It needs `delete` on the failure type at the
  * root room; a refusal of the kernel stands in `refused` with its error id. A discarded document
- * stays empty with a task (`emptied`): whoever may delete documents in its room deletes it.
+ * stays without its rendering (`emptied`); an empty one has a task for whoever may delete it.
  */
 export async function resolveFailures(api: Api, op: "retry" | "discard", ids: string[]): Promise<Outcome> {
   const out = emptyOutcome();
@@ -207,6 +207,17 @@ export async function resolveFailures(api: Api, op: "retry" | "discard", ids: st
     }
   }
   return out;
+}
+
+/**
+ * The question before a discard of `count` documents, `kernel` of them through the kernel's
+ * failure list: those are not deleted (they stay without their rendering), the others are.
+ */
+export function discardQuestion(t: T, kernel: number, count: number): string {
+  const parts: string[] = [];
+  if (kernel) parts.push(t("tpl-ui-discard-kernel-question", { count: kernel }));
+  if (count - kernel > 0) parts.push(t("tpl-ui-discard-question", { count: count - kernel }));
+  return parts.join(" ");
 }
 
 /** Split a list into pieces of at most `size`. */
