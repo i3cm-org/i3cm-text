@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::rooms::{asset_of, edition, err, ok, series};
 use super::spec::{AUTHOR, DRONE, GUARD, ask, eid, input, publish_next, store, world};
-use super::world::{ROOT, World};
+use super::world::{ROOT, SYSTEM, World};
 use crate::{ASSET, EDITION, Host, RENDERING, RETIRED, TEMPLATE};
 
 /// The id an answer names under `key`.
@@ -429,10 +429,90 @@ fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
     // an asset of the published edition stays as well: a part of a frozen whole
     let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": a }])));
     assert_eq!(eid(&e), "object.frozen");
+    // nor taken off its object: a frozen object takes no write
+    let e = err(w.order_as(
+        AUTHOR,
+        json!([{ "op": "detach", "id": s.e, "type": EDITION }]),
+    ));
+    assert!(
+        ["object.frozen", "type.last"].contains(&eid(&e)),
+        "refused by the kernel: {e}"
+    );
+    // nor inside an explicit transaction
+    let h = w.handle(AUTHOR);
+    let e = err(w.operation_as(AUTHOR, || {
+        let tx = ok(h.begin_transaction(&json!({})))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.order(&json!({ "ops": [{ "op": "delete", "id": s.e }], "transaction": tx }))
+    }));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert!(w.obj(&s.e).is_some());
+    // a proof neither; the carrier deletes it
+    let p = edition(
+        w,
+        &s.t,
+        &w.room("tpl"),
+        json!({ "engine": "typst", "output": "pdf", "proof": true }),
+        None,
+    );
+    w.freeze(&p);
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": p }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    ok(w.order_as(SYSTEM, json!([{ "op": "delete", "id": p }])));
+    assert!(w.obj(&p).is_none());
     // a draft goes as before
     let d = id(&draft(w, &s.t), "edition");
     ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": d }])));
     assert!(w.obj(&d).is_none());
+}
+
+#[test]
+fn a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier() {
+    // a frozen edition no longer holds the series it needs (kernel 0.13.0-alpha.2): the module's
+    // hook keeps the series
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["edition"], json!(s.e));
+    assert!(w.obj(&s.t).is_some());
+    // inside an explicit transaction as well
+    let h = w.handle(AUTHOR);
+    let e = err(w.operation_as(AUTHOR, || {
+        let tx = ok(h.begin_transaction(&json!({})))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.order(&json!({ "ops": [{ "op": "delete", "id": s.t }], "transaction": tx }))
+    }));
+    assert_eq!(eid(&e), "tpl.series_published");
+    // a series without editions goes; one with a draft only is held by its draft (the draft
+    // needs its series)
+    let empty = new_series(w, "Empty");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": empty }])));
+    assert!(w.obj(&empty).is_none());
+    let drafted = new_series(w, "Drafted");
+    let d = id(
+        &ok(w.call(
+            AUTHOR,
+            "draft",
+            json!({ "template": drafted, "engine": "typst", "output": "pdf" }),
+        )),
+        "edition",
+    );
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": drafted }])));
+    assert_eq!(e["params"]["cause"], "cardinality.violated", "{e}");
+    assert!(w.obj(&d).is_some());
+    // nor whoever holds every right: the hook decides, not the rights
+    let (t2, e2) = series(w, &w.room("tpl"), "Second");
+    w.account("E");
+    w.assign("E", "test:everything", None);
+    let e = err(w.order_as("E", json!([{ "op": "delete", "id": t2 }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    assert!(w.obj(&t2).is_some() && w.obj(&e2).is_some());
 }
 
 #[test]

@@ -237,7 +237,7 @@ The full table with statuses is in [MODULE.md, Errors](../../MODULE.md#errors). 
 | Area | Ids |
 |---|---|
 | Parameters, existence | `tpl.bad_params`, `tpl.not_found`, `tpl.no_module_room`, `tpl.not_requester` |
-| Series and editions | `tpl.not_converted`, `tpl.series_retired`, `tpl.no_current`, `tpl.edition_not_current`, `tpl.no_draft`, `tpl.draft_exists`, `tpl.publish_only`, `tpl.purpose_taken`, `tpl.check_failed`, `tpl.broken_template`, `tpl.asset_name`, `tpl.bad_asset`, `tpl.too_many_assets`; findings of `check`: `tpl.no_file`, `tpl.bad_sample`, `tpl.placeholders_unchecked` |
+| Series and editions | `tpl.not_converted`, `tpl.series_retired`, `tpl.no_current`, `tpl.edition_not_current`, `tpl.no_draft`, `tpl.draft_exists`, `tpl.publish_only`, `tpl.edition_frozen`, `tpl.series_published`, `tpl.purpose_taken`, `tpl.check_failed`, `tpl.broken_template`, `tpl.asset_name`, `tpl.bad_asset`, `tpl.too_many_assets`; findings of `check`: `tpl.no_file`, `tpl.bad_sample`, `tpl.placeholders_unchecked` |
 | Requests and data | `tpl.wrong_type`, `tpl.no_target_rights`, `tpl.target_ambiguous`, `tpl.too_many_objects`, `tpl.data_too_large`, `tpl.no_data`, `tpl.bad_data_rule`, `tpl.operation_not_allowed` |
 | Documents | `tpl.rejected`, `tpl.rendering_closed`, `tpl.rendering_open`, `tpl.kernel_resolves`, `tpl.not_retryable`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.marker_type`, `tpl.template_changed`, `tpl.broken_rendering`, `tpl.not_a_renderer` |
 | Runs | `tpl.bad_run`, `tpl.run_too_large`, `tpl.run_by_module_only`, `tpl.not_readable`, `tpl.mark_denied`, `tpl.missing_data` |

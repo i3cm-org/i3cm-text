@@ -107,6 +107,8 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 | `guardRendering` | before | create `tpl:Rendering` | refuses attaching to a document the order's identity may not write, or with content or `tpl:Generated` |
 | `guardRunWrite` | before | create, attach, detach, update, text of an object with `tpl:Run`, links `template`, `edition`, `requestedBy` of `tpl:Run` | refuses, past the carrier, every write to the parts of a run (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`; taking off `tpl:RunPending` is left to `checkRun`) (`tpl.run_by_module_only`); writes to other parts pass |
 | `guardRunDelete` | before | delete `tpl:Run` | only the carrier |
+| `guardEditionDelete` | before | delete `tpl:Edition` | a published edition or a proof only by the carrier (`tpl.edition_frozen`) |
+| `guardTemplateDelete` | before | delete `tpl:Template` | a series with a published edition or a proof only by the carrier (`tpl.series_published`) |
 | `guardRunCancel` | before | create `tpl:RunCancel` | only on a run with work left, by its requester or a steward |
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |
 | `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |

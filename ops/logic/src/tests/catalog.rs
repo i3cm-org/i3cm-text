@@ -81,6 +81,8 @@ pub struct Catalog {
     pub text_types: Vec<(String, String)>,
     /// References whose holder is a part of its target (`@partOf`).
     pub part_refs: Vec<String>,
+    /// References the holder needs at least one link of (`Ref<…>!`, holder `min` 1 or more).
+    pub required_refs: Vec<String>,
 }
 
 const FOREIGN: &str = include_str!("fixtures/foreign-profiles.json");
@@ -245,6 +247,13 @@ impl Catalog {
                 .into_iter()
                 .flatten()
                 .filter(|r| r["partOf"].as_bool() == Some(true))
+                .map(|r| s(r, "name"))
+                .collect(),
+            required_refs: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["holder"]["min"].as_u64().is_some_and(|m| m >= 1))
                 .map(|r| s(r, "name"))
                 .collect(),
             targets: v["references"]

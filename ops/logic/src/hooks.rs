@@ -13,7 +13,10 @@
 //!   is free (`tpl.run_by_module_only`).
 //! * `guardRunDelete`, on deleting a run: only the carrier (`tpl.run_by_module_only`).
 //! * `guardEditionDelete`, on deleting an edition: a frozen one (published or proof) only the
-//!   carrier (`tpl.edition_frozen`).
+//!   carrier (`tpl.edition_frozen`); an edition the carrier cannot read is refused with the
+//!   kernel's error.
+//! * `guardTemplateDelete`, on deleting a series: one with a frozen edition only the carrier
+//!   (`tpl.series_published`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
 //!
@@ -43,6 +46,7 @@
 //!   nothing for an ordinary write.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -281,15 +285,48 @@ pub fn guard_edition_delete(
     if caller.me() == system.me() {
         return Ok(json!({}));
     }
-    match system.get(id) {
-        Ok(view) if frozen(&view) => Err(error(
+    // only an edition the carrier reads as a draft goes; a read that fails refuses
+    let view = system.get(id)?;
+    if frozen(&view) {
+        return Err(error(
             "tpl.edition_frozen",
             "a published edition or a proof is never deleted",
             json!({ "edition": id,
                 "hint": "retire the series to stop its use; a draft is deleted with discardDraft" }),
-        )),
-        _ => Ok(json!({})),
+        ));
     }
+    Ok(json!({}))
+}
+
+/// Before deleting a series: while it has a published edition or a proof (frozen), nobody but the
+/// carrier deletes it (`tpl.series_published`). Since kernel 0.13.0-alpha.2 a frozen edition no
+/// longer holds the series it needs, so the delete would leave published editions without their
+/// series.
+pub fn guard_template_delete(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    let id = required(
+        params,
+        "id",
+        "the hook is called by the kernel with the object's id",
+    )?;
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let view = system.get(id)?;
+    for e in series::editions(system, &view)? {
+        if frozen(&system.get(&e)?) {
+            return Err(error(
+                "tpl.series_published",
+                "a series with a published edition or a proof is never deleted",
+                json!({ "template": id, "edition": e,
+                    "hint": "retire the series to stop its use" }),
+            ));
+        }
+    }
+    Ok(json!({}))
 }
 
 /// Whether the account may end the run: its requester, or whoever may create `tpl:Resolve` there.
@@ -411,7 +448,7 @@ fn one(view: &Value, end: &str) -> Option<String> {
 /// would make the end of a transaction quadratic in its documents.
 struct Shared<'a> {
     system: &'a dyn Host,
-    views: BTreeMap<String, Result<Value, String>>,
+    views: BTreeMap<String, Result<Rc<Value>, String>>,
 }
 
 impl<'a> Shared<'a> {
@@ -422,11 +459,12 @@ impl<'a> Shared<'a> {
         }
     }
 
-    fn get(&mut self, id: &str) -> Result<Value, String> {
+    /// The view, shared: a further read of the same id hands out the same one without a copy.
+    fn get(&mut self, id: &str) -> Result<Rc<Value>, String> {
         let system = self.system;
         self.views
             .entry(id.to_string())
-            .or_insert_with(|| system.get(id))
+            .or_insert_with(|| system.get(id).map(Rc::new))
             .clone()
     }
 }

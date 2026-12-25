@@ -151,9 +151,10 @@ as the carrier, each step in one order
 
 **Hooks** hold writes made past the operations to the same rules: `before` hooks refuse what must
 never happen (`guardMarker`, `guardRendering`, `guardRunWrite`, `guardRunDelete`,
-`guardRunCancel`); `transaction` hooks check the end state of every order (`checkRendering`,
-`checkEdition`, `checkTemplate`, `checkRun`); `after` hooks follow the kernel's failure types
-(`onFailure`, `onResolve`).
+`guardRunCancel`, `guardRenderingFields`, `guardEditionDelete`, `guardTemplateDelete`);
+`transaction` hooks check the end state of every order (`checkRendering`, `checkEdition`,
+`checkTemplate`, `checkRun`); `after` hooks follow the kernel's failure types (`onFailure`,
+`onResolve`).
 
 **Who writes.** The caller creates the document it asks for (`create` on `dms:Document` from
 `dms`, on `tpl:Rendering` from `tpl:issuer`); an author writes series and drafts. The carrier

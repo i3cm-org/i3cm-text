@@ -1579,6 +1579,11 @@ impl World {
                     let to = res(&locals, &op["to"]);
                     if type_ != ASSIGNMENT {
                         self.read_first(who, &from, &created)?;
+                        // the target as well, except the caller's own account (the fake knows
+                        // no groups) and the account an assignment is for
+                        if to != who {
+                            self.read_first(who, &to, &created)?;
+                        }
                         self.before_hooks(who, "link", &from, Some(end), None, op)?;
                     }
                     let mut st = self.st.borrow_mut();
@@ -2194,6 +2199,26 @@ impl World {
                             "reference.protected",
                             "another object links to the object",
                         ));
+                    }
+                    // as the kernel: an object that needs a link (`Ref<…>!`) may not lose its last one
+                    // through the delete of the target, unless it is frozen (since 0.13.0-alpha.2 a
+                    // frozen holder no longer keeps the minimum: its frozen version keeps the link)
+                    {
+                        let cat = self.cat.borrow();
+                        let short = st.objects.values().find(|p| {
+                            p.id != id
+                                && p.whole.as_deref() != Some(id.as_str())
+                                && !p.frozen
+                                && p.refs.iter().any(|(k, v)| {
+                                    cat.required_refs.contains(k) && v.len() == 1 && v[0] == id
+                                })
+                        });
+                        if let Some(p) = short {
+                            return Err(json!({ "error_id": "integrity.violated",
+                                "description": "the order leaves an object without a link it needs",
+                                "params": { "cause": "cardinality.violated", "id": p.id } })
+                            .to_string());
+                        }
                     }
                     self.write_fail(&id)?;
                     self.tx_delete_lock(&id)?;
@@ -3232,6 +3257,7 @@ impl World {
             "guardRenderingFields" => crate::guard_rendering_fields(&caller, &system(), params),
             "guardRunDelete" => crate::guard_run_delete(&caller, &system(), params),
             "guardEditionDelete" => crate::guard_edition_delete(&caller, &system(), params),
+            "guardTemplateDelete" => crate::guard_template_delete(&caller, &system(), params),
             "guardRunCancel" => crate::guard_run_cancel(&caller, &system(), params),
             "checkRendering" => crate::check_rendering(&system(), params),
             "checkEdition" => crate::check_edition(&system(), params),

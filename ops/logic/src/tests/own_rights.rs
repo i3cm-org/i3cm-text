@@ -391,6 +391,8 @@ fn the_end_of_a_transaction_reads_series_and_edition_once() {
     // document made the end of a transaction quadratic in its documents
     let few = reads_at_the_end(3);
     let many = reads_at_the_end(40);
+    // one read each, however many documents
+    assert_eq!(many, (1, 1));
     assert_eq!(
         few, many,
         "reads of series and edition do not grow with the documents"

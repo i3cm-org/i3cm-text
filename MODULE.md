@@ -160,7 +160,12 @@ An edition has no status field. Its state follows from what it is:
 A document points to the edition it is made from, so a new edition never changes a waiting
 document. A published edition or a proof is deleted by nobody but the carrier (hook
 `guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
-itself (`object.frozen`). A draft is deleted with `discardDraft` or directly.
+itself (`object.frozen`). A draft is deleted with `discardDraft` or directly. A series with a
+published edition or a proof is likewise deleted by nobody but the carrier (hook
+`guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
+longer holds the series it needs, so the delete would leave it without one. A series with only a
+draft is held by its draft (the kernel's `cardinality.violated`); one without editions goes. Retire
+a series to stop its use.
 
 ### `tpl:Asset`
 
@@ -493,7 +498,8 @@ account it answers `tpl.not_found`.
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
 | `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
-| `guardEditionDelete` | delete `tpl:Edition` | a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`) |
+| `guardEditionDelete` | delete `tpl:Edition` | a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error |
+| `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
@@ -905,8 +911,11 @@ Kernel errors that are not about one object (`order.retry`, `module.…`, `right
 `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and never lead to a mark;
 repeat the call once the cause is gone. An object the carrier cannot read answers
 `object.not_found` (the kernel reads first) and counts as a matter of that object. An end of a
-series' transaction that runs into a lock (`order.retry`) leaves the transaction open: the call
-waits (`waiting`) and the next one ends it again. If objects fail three times with the same error id (other
+series' transaction that answers `order.retry`, `tenant.busy` or `server.busy` leaves the
+transaction open: the call waits (`waiting`) and the next one ends it again, the third time in a row
+the series is marked and the transaction rolled back; a dry run ends the same way. A lock or a
+reserved value met at the end (`lock.held`, `value.reserved`) aborts the transaction: the series is
+marked at once. A transaction that expired between two calls is begun again. If objects fail three times with the same error id (other
 than `lock.held` and the module's own `tpl.…` findings) in one run, the run stops with
 `tpl.upgrade_systemic` (409).
 
@@ -1704,6 +1713,7 @@ unchanged by every operation and are not in this table.
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting a published edition or a proof past the carrier |
+| `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
