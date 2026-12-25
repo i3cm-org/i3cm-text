@@ -33,8 +33,8 @@ use crate::legacy;
 use crate::manage::kernel_resolves;
 use crate::parts::{end_text, failure, final_report, own_task, release_task};
 use crate::request::{
-    Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops,
-    local_prefix, mark, prepare_data, unreadable,
+    LOCAL, Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops, mark,
+    prepare_data, unreadable,
 };
 use crate::series::{usable, worker_of};
 use crate::view::{attr, attr_i64, carries, has_text, part, refs, version};
@@ -496,7 +496,7 @@ pub fn start_run(
     }
     let selection = selection_of(params)?;
     let (ids, next) = select(caller, &template, &selection, "", 0)?;
-    let local = format!("{}-run", local_prefix("startRun", &caller.me(), params));
+    let local = format!("{LOCAL}-run");
     let mut values = json!({ "requestedAt": now, "total": ids.len(), "targetRoom": room,
         "documentDate": date });
     if let Some(n) = &next {
@@ -855,11 +855,6 @@ pub fn step_run(
     let date = attr(&view, RUN, "documentDate")
         .map(String::from)
         .unwrap_or_else(|| now[..10.min(now.len())].to_string());
-    let prefix = local_prefix(
-        "stepRun",
-        &caller.me(),
-        &json!({ "id": id, "at": run_created }),
-    );
     let mut ops = vec![];
     let mut pos = run_created;
     while pos < selected.len() && pos < run_created + CREATE_PORTION {
@@ -898,7 +893,7 @@ pub fn step_run(
                 );
             }
         };
-        let local = format!("{prefix}-d{pos}");
+        let local = format!("{LOCAL}-d{pos}");
         let mut doc = document_ops(
             &local, &room, &template, &ids, &prepared, &requester, now, &date,
         );

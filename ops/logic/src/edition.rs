@@ -27,8 +27,8 @@ use serde_json::{Map, Value, json};
 use crate::data;
 use crate::legacy::TECHNIQUE;
 use crate::request::{
-    Prepared, TemplateInfo, chosen_room, create_art, document_ops, local_prefix, no_target,
-    prepare_data, unreadable,
+    LOCAL, Prepared, TemplateInfo, chosen_room, create_art, document_ops, no_target, prepare_data,
+    unreadable,
 };
 use crate::series::{self, attr_number, converted, is_proof, series_of, worker_of};
 use crate::view::{
@@ -208,7 +208,7 @@ pub fn draft(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
         return Ok(json!({ "edition": d, "created": false }));
     }
     let room = room_of(&view)?;
-    let local = format!("{}-e", local_prefix("draft", &caller.me(), params));
+    let local = format!("{LOCAL}-e");
     let mut ops = vec![hold(id)];
     match series::current(&view) {
         Some(cur) => ops.extend(copy_ops(
@@ -472,9 +472,8 @@ pub fn proof(
         Ok(json!({}))
     };
     let prepared: Prepared = prepare_data(&info, read, opt_str(params, "title")?)?;
-    let prefix = local_prefix("proof", &caller.me(), params);
-    let local_e = format!("{prefix}-e");
-    let local_d = format!("{prefix}-doc");
+    let local_e = format!("{LOCAL}-e");
+    let local_d = format!("{LOCAL}-doc");
     let room = room_of(&view)?;
     let mut extra = Map::new();
     extra.insert("proof".into(), json!(true));
@@ -534,9 +533,8 @@ pub fn clone_as_new(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
     if let Some(p) = opt_str(params, "purpose")? {
         values["purpose"] = json!(p);
     }
-    let prefix = local_prefix("cloneAsNew", &caller.me(), params);
-    let local_t = format!("{prefix}-t");
-    let local_e = format!("{prefix}-e");
+    let local_t = format!("{LOCAL}-t");
+    let local_e = format!("{LOCAL}-e");
     let mut ops = vec![
         json!({ "op": "create", "ref": local_t, "room": room, "types": { TEMPLATE: values } }),
     ];

@@ -205,8 +205,9 @@ pub struct World {
     cat: RefCell<Catalog>,
     st: RefCell<State>,
     depth: Cell<u32>,
-    /// The local references of the open module order: as in the kernel they hold across all
-    /// orders of one operation (a second create with the same one is `order.duplicate_ref`).
+    /// The local references of the running frame (one run of an operation, a call or a hook):
+    /// they hold across its orders (a second create with the same one is
+    /// `order.duplicate_ref`); each frame starts with none.
     order_refs: RefCell<std::collections::BTreeSet<String>>,
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
@@ -3159,13 +3160,17 @@ impl World {
             .cloned()
             .unwrap_or_else(|| panic!("no operation {op} in the catalog"));
         self.depth.set(self.depth.get() + 1);
+        // as the kernel since 0.13.0-alpha.2: local names belong to the frame that makes them (one
+        // run of an operation, a call or a hook); each frame starts with none, and the caller's
+        // come back when it ends
+        let outer_refs = self.order_refs.replace(Default::default());
         if self.depth.get() == 1 {
-            // a new module order: its local references start empty, no commit hook is due
-            self.order_refs.borrow_mut().clear();
+            // a new module order: no commit hook is due
             self.commits.borrow_mut().clear();
         }
         if self.depth.get() > 16 {
             self.depth.set(self.depth.get() - 1);
+            self.order_refs.replace(outer_refs);
             return Err(kerr("module.depth", "hooks nested too deep"));
         }
         let caller = Handle {
@@ -3241,6 +3246,7 @@ impl World {
         if self.depth.get() == 1 {
             self.commits.borrow_mut().clear();
         }
+        self.order_refs.replace(outer_refs);
         self.depth.set(self.depth.get() - 1);
         if self.depth.get() == 0
             && let Some(e) = self.poison.borrow_mut().take()

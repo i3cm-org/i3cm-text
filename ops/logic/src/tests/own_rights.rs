@@ -787,16 +787,36 @@ fn a_document_of_the_carrier_with_content_takes_no_rendering() {
 }
 
 #[test]
-fn two_equal_requests_in_one_operation_fail_as_a_whole() {
+fn two_equal_requests_in_one_operation_make_two_documents() {
+    // the kernel keeps local names per call: two equal calls no longer meet
     let s = world(&Catalog::load());
     let w = &s.w;
     marker(w, "FC");
     w.account("P");
-    let before = ids(w);
-    let e = err(w.operation_as("P", || {
-        w.call("FC", "request", marked(&s))?;
-        w.call("FC", "request", marked(&s))
+    let (a, b) = ok(w.operation_as("P", || {
+        let a = w.call("FC", "request", marked(&s))?;
+        let b = w.call("FC", "request", marked(&s))?;
+        Ok(json!([a, b]))
+    }))
+    .as_array()
+    .map(|v| (document(&v[0]), document(&v[1])))
+    .unwrap();
+    assert_ne!(a, b);
+    assert!(carries(w, &a, RENDERING) && carries(w, &b, RENDERING));
+}
+
+#[test]
+fn a_name_made_in_an_order_twice_in_one_call_is_refused() {
+    // within one frame the names still hold across its orders
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let create = json!([{ "op": "create", "ref": "x", "room": s.docs,
+        "types": { DOCUMENT: { "title": "One" } } }]);
+    w.account("E");
+    w.assign("E", "test:everything", None);
+    let e = err(w.operation_as("E", || {
+        w.handle("E").order(&create)?;
+        w.handle("E").order(&create)
     }));
     assert_eq!(e["error_id"], "order.duplicate_ref");
-    assert_eq!(ids(w), before);
 }
