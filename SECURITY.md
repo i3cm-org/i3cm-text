@@ -428,6 +428,7 @@ give any profile `delete` on `tpl:Rendering`**, and never `write` on `tpl:Render
 | The module never overwrites a content | `ops/logic/src/drone.rs`, `ops/logic/src/manage.rs` | `what_store_refuses_and_a_new_edition_never_breaks_a_waiting_document`, `a_file_from_elsewhere_ends_the_rendering` |
 | A waiting document cannot be frozen (`@noFreeze`, enforced by the kernel) | `i3cm/module.ts` | `waiting_documents_cannot_be_frozen` |
 | `tpl:Attempt` and `tpl:Resolve` are refused in every order that names the type, for anyone | `ops/logic/src/hooks.rs` (`guardMarker`) | `marker_types` |
+| The pickup tickets `upgradeStock` keeps for template files of 0.4 (`tpl:UpgradeTicket`) are written by the carrier only and read by no profile of the module; an account with `read` on every type in `tpl` (a tenant administrator) or `history` there can still see a ticket, valid for at most 24 hours | `i3cm/module.ts` (profile `keeper`), `ops/logic/src/upgrade.rs` | `what_the_profiles_read` |
 | Only module administrators bring the stock over; the operation writes as the carrier only after that check | `ops/logic/src/upgrade.rs` | `u11_only_module_administrators_call_it` |
 | The carrier holds every right it grants, and each of its rows is needed | `i3cm/module.ts` (profile `keeper`) | `every_keeper_row_is_needed` |
 

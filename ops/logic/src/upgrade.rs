@@ -1757,7 +1757,14 @@ fn begin_series(
         stored.as_ref().map(|t| t.ticket.as_str()),
     )?;
     if has_content(&view) && stored.is_none() {
-        take_tickets(system, rooms_, id, &view)?;
+        match take_tickets(system, rooms_, run, id, &view) {
+            // the carrier holds as many tickets as the kernel allows: wait for some to be used
+            // up or to lapse, as for a held lock
+            Err(e) if crate::error_id(&e).as_deref() == Some("ticket.too_many") => {
+                run.waiting = Some(json!({ "id": id, "errorId": "ticket.too_many" }));
+            }
+            r => r?,
+        }
         cursor.tx = Some(TxState {
             template: id.to_string(),
             restarts,
@@ -1805,11 +1812,9 @@ fn begin_series(
         "transaction": tx }),
     );
     let edition = match answer {
-        Ok(a) => {
-            // the transaction holds the ticket now: a later begin takes a fresh one
-            drop_tickets(system, Some(id))?;
-            crate::created(&a, &local)?
-        }
+        // the transaction holds the ticket now; its record stays until the end commits, as a
+        // rollback or an abort gives the ticket back
+        Ok(a) => crate::created(&a, &local)?,
         // the ticket is not (any more) valid: the kernel aborted the transaction; a fresh one
         // in this call, used by the next, at most TICKET_TRIES times
         Err(e) if crate::error_id(&e).as_deref() == Some("ticket.invalid") && stored.is_some() => {
@@ -1926,8 +1931,30 @@ fn stored_ticket(system: &dyn Host, template: &str) -> Result<Option<StoredTicke
     Ok(ticket_object(system, template)?.map(|(_, t)| t))
 }
 
-/// Takes a ticket for the file of template `template` (with `tries` refused before) and keeps it
-/// in the open order for a later call.
+/// The operation that keeps a new ticket for the file of template `template` (with `tries`
+/// refused before) for a later call.
+fn ticket_op(
+    system: &dyn Host,
+    rooms_: &ModuleRooms,
+    template: &str,
+    view: &Value,
+    tries: u64,
+) -> Result<Value, String> {
+    let ticket = system.content_ticket(template)?;
+    let values = json!({ "template": template, "ticket": ticket, "version": version(view),
+        "tries": tries });
+    Ok(match ticket_object(system, template)? {
+        Some((id, _)) => json!({ "op": "update", "id": id, "types": { UPGRADE_TICKET: values } }),
+        // one local name per template: a call takes several
+        None => {
+            json!({ "op": "create", "ref": format!("tpl-ticket-{template}"), "room": rooms_.tpl,
+            "types": { UPGRADE_TICKET: values } })
+        }
+    })
+}
+
+/// Takes a ticket for the file of template `template` and keeps it in the open order for a later
+/// call.
 fn keep_ticket(
     system: &dyn Host,
     rooms_: &ModuleRooms,
@@ -1935,53 +1962,65 @@ fn keep_ticket(
     view: &Value,
     tries: u64,
 ) -> Result<(), String> {
-    let ticket = system.content_ticket(template)?;
-    let values = json!({ "template": template, "ticket": ticket, "version": version(view),
-        "tries": tries });
-    let op = match ticket_object(system, template)? {
-        Some((id, _)) => json!({ "op": "update", "id": id, "types": { UPGRADE_TICKET: values } }),
-        // one local name per template: a call takes several
-        None => {
-            json!({ "op": "create", "ref": format!("tpl-ticket-{template}"), "room": rooms_.tpl,
-            "types": { UPGRADE_TICKET: values } })
-        }
-    };
+    let op = ticket_op(system, rooms_, template, view, tries)?;
     system.order(&json!([op])).map(|_| ())
 }
 
 /// Takes the tickets of template `first` and of the templates of 0.4 with a file after it, up to
-/// [`TICKETS_AHEAD`], that have none for their version yet: one call takes them, the following
-/// ones use them.
+/// [`TICKETS_AHEAD`], that have none for their version yet, and keeps them in one order: one
+/// call takes them, the following ones use them. Only the ticket of `first` may fail the call;
+/// ahead, a template that is marked is passed over, and a failed read or ticket or the call's
+/// deadline ends the search with what was taken.
 fn take_tickets(
     system: &dyn Host,
     rooms_: &ModuleRooms,
+    run: &Run,
     first: &str,
     view: &Value,
 ) -> Result<(), String> {
-    keep_ticket(system, rooms_, first, view, 0)?;
-    let page = system.query(
-        TEMPLATE,
-        &json!({ "where": "", "limit": TICKETS_AHEAD, "after": first }),
-    )?;
-    for item in items(&page) {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let v = system.get(id)?;
+    let mut ops = vec![ticket_op(system, rooms_, first, view, 0)?];
+    let ahead = || -> Result<Vec<String>, String> {
+        let page = system.query(
+            TEMPLATE,
+            &json!({ "where": "", "limit": TICKETS_AHEAD, "after": first }),
+        )?;
+        let ids: Vec<String> = items(&page)
+            .iter()
+            .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
+            .collect();
+        let marked = marked_among(system, &ids)?;
+        Ok(ids
+            .into_iter()
+            .filter(|i| {
+                !(marked.contains(i) && !run.cleared.contains(i)) && !run.marked.contains(i)
+            })
+            .collect())
+    };
+    for id in ahead().unwrap_or_default() {
+        if system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS {
+            break;
+        }
+        let Ok(v) = system.get(&id) else { break };
         if converted(&v) || !has_content(&v) {
             continue;
         }
-        if stored_ticket(system, id)?.is_some_and(|t| t.version == version(&v)) {
-            continue;
+        match stored_ticket(system, &id) {
+            Ok(Some(t)) if t.version == version(&v) => continue,
+            Ok(_) => {}
+            Err(_) => break,
         }
-        keep_ticket(system, rooms_, id, &v, 0)?;
+        match ticket_op(system, rooms_, &id, &v, 0) {
+            Ok(op) => ops.push(op),
+            Err(_) => break,
+        }
     }
-    Ok(())
+    system.order(&json!(ops)).map(|_| ())
 }
 
-/// Deletes the kept ticket of template `template` (all of them without one): the transaction
-/// holds the one it attached, a later begin takes a fresh one (a ticket an order of a transaction
-/// attached is never used a second time).
+/// Deletes the kept ticket of template `template` (all of them without one): once the end of its
+/// transaction committed (the commit used the ticket up), and when the step ends. Until then the
+/// module uses the kept ticket again after a rollback, an abort or a dry run (the kernel gives a
+/// held ticket back then); one refused after all is taken anew (`tries`).
 fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String> {
     let q = match template {
         Some(t) => json!({ "equals": { "template": t } }),
@@ -2121,6 +2160,7 @@ fn go_on(
             // the end went through, only its answer was lost
             run.state_write = Some((String::new(), String::new()));
             run.report.templates_converted += 1;
+            drop_tickets(system, Some(&id))?;
             return Ok(Progress::Done);
         }
         if st == "aborted" && rejected {
@@ -2305,6 +2345,8 @@ fn go_on(
             cursor.tx = None;
             run.state_write = Some((String::new(), String::new()));
             run.report.templates_converted += 1;
+            // the commit used the ticket up: its record goes
+            drop_tickets(system, Some(&id))?;
             // the documents it rejected fail now; what does not fit in the time, the schedule
             // reports
             crate::parts::fail_rejected(system, &t.rejected);

@@ -316,8 +316,10 @@ the schedule `failRejected` deletes the others once they name nothing.
 A pickup ticket for the file of a template of 0.4 that `upgradeStock` took in one call for the
 transaction of a later one: `template`, `ticket`, `version` (the template's version it was taken
 for) and `tries` (tickets refused before). One object per template in the room `tpl`, deleted once
-a transaction attached its ticket and when the step `templates` ends. Only the carrier reads and
-writes them: a ticket gives the file to whoever holds it.
+the end of the template's transaction committed and when the step `templates` ends; a dry run
+writes them as well. Only the carrier writes them, and a ticket gives the file to whoever holds it.
+No profile of the module reads them; an account with `read` on every type in `tpl` (a tenant
+administrator) or with `history` there can still see the ticket, valid for at most 24 hours.
 
 ### Types kept for the stock
 
@@ -823,18 +825,21 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
    that an earlier call took: a ticket module code takes is written in the call's own order, and a
    request of a transaction finds it only once that call is committed. A call that meets a
    template without a ticket takes the tickets of it and of up to 50 templates after it
-   (`tpl:UpgradeTicket`) and stops; the following calls use them. A ticket the kernel refuses
-   (`ticket.invalid`: it lapsed after 24 hours, or another transaction holds it) is taken again
-   for the next call, the third refusal marks the template; a transaction begun again after it was
-   lost takes a fresh ticket, never the one an earlier transaction attached. The next requests
-   bring the waiting documents of the
-   series over, 100 per request (they name edition 1 or get `rejectedWith`). Then the transaction
-   ends: all of it or nothing. A transaction may stay open across calls; the module keeps its id at
-   the server in `tpl:UpgradeState` (one object in the room `tpl`), so a lost `next` does not leave
-   it behind: a new run rolls it back and begins the series again. At most one transaction of
-   `upgradeStock` is open per tenant. A template whose assets share a name, or whose `purpose`
-   another series in use in the room has, gets a mark (`tpl.asset_name`, `tpl.purpose_taken`)
-   instead; fix it and run with `retryFailed`. The step checks this itself before the transaction.
+   (`tpl:UpgradeTicket`, also in a dry run) and stops; the following calls use them. Only the
+   ticket of the template met may fail the call: ahead, marked templates are passed over, and a
+   failed ticket or the call's deadline ends the search with what was taken. A carrier that holds
+   as many tickets as the kernel allows (`ticket.too_many`) waits (`waiting`). The module keeps a
+   ticket until the end of the template's transaction commits and sends it again after a rollback,
+   an abort or a dry run (the kernel gives a held ticket back then). A ticket the kernel refuses
+   (`ticket.invalid`: it lapsed after 24 hours, or another transaction holds it) is taken again for
+   the next call, the third refusal marks the template. The next requests bring the waiting
+   documents of the series over, 100 per request (they name edition 1 or get `rejectedWith`). Then
+   the transaction ends: all of it or nothing. A transaction may stay open across calls; the module
+   keeps its id at the server in `tpl:UpgradeState` (one object in the room `tpl`), so a lost `next`
+   does not leave it behind: a new run rolls it back and begins the series again. At most one
+   transaction of `upgradeStock` is open per tenant. A template whose assets share a name, or whose
+   `purpose` another series in use in the room has, gets a mark (`tpl.asset_name`,
+   `tpl.purpose_taken`) instead; fix it and run with `retryFailed`. The step checks this itself before the transaction.
    A request or an end the kernel refuses marks the series **in the same call**, and the step goes
    on with the next one. A held lock (`lock.held`, `order.retry`, …) stops the call with
    `waiting: {"id", "errorId"}`; after three calls in a row without progress the series is marked.

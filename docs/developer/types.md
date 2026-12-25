@@ -49,7 +49,7 @@ Documents point to their run: `tpl:Rendering.run` while they wait, `tpl:Generate
 |---|---|
 | `tpl:Config` | The module's configuration in a tenant (room `tpl`): `dataOperations` |
 | `tpl:UpgradeFailure` | Mark of an object `upgradeStock` passed over: `objectId`, `step`, `cause`; carries a task for `tpl:admin` |
-| `tpl:UpgradeTicket` | A pickup ticket for the file of a template of 0.4, taken by `upgradeStock` in one call for the transaction of a later one (`template`, `ticket`, `version`, `tries`); read and written by the carrier only |
+| `tpl:UpgradeTicket` | A pickup ticket for the file of a template of 0.4, taken by `upgradeStock` in one call for the transaction of a later one (`template`, `ticket`, `version`, `tries`); written by the carrier only, read by no profile of the module (an account with `read` on every type in `tpl` or `history` there can see the ticket, valid for at most 24 hours) |
 | `tpl:UpgradeState` | The state of `upgradeStock` at the server: the open transaction of the series it brings over (`tx`, `template`, `startedAt`); one object in `tpl`, and one with `dry: true` for dry runs |
 | `tpl:Job`, `tpl:Settings` | Types of 0.2, kept so that `upgradeStock` can take them apart; no code creates them |
 

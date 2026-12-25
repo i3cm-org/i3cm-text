@@ -2245,8 +2245,9 @@ fn a_lapsed_ticket_is_taken_again_and_after_three_the_template_is_marked() {
 }
 
 #[test]
-fn a_transaction_begun_again_takes_a_fresh_ticket() {
-    // the transaction attached the ticket: a later begin never sends it a second time
+fn a_transaction_begun_again_uses_the_kept_ticket() {
+    // the kernel gives a held ticket back when the transaction is lost: the module keeps its
+    // record until the end commits and sends it again
     let s = setup(&Catalog::load());
     let w = &s.w;
     let (t, _) = series_waiting(&s, "Again", 150);
@@ -2257,7 +2258,83 @@ fn a_transaction_begun_again_takes_a_fresh_ticket() {
     upgrade_all(w, json!({ "next": first["next"] }));
     assert!(marks(w).is_empty(), "{:?}", marks(w));
     assert_eq!(editions(w, &t).len(), 1);
-    assert_eq!(tickets_taken(w), 2);
+    assert_eq!(tickets_taken(w), 1, "the ticket given back is used again");
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_ticket_ahead_that_fails_ends_the_search_and_a_full_account_waits() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let ts: Vec<String> = (0..3)
+        .map(|i| old_template(w, &format!("Ahead {i}"), "active", None).0)
+        .collect();
+    // the ticket of the second fails: the call keeps the first one, the third is not taken
+    w.fail_ticket(&ts[1], Some("ticket.too_many"));
+    take_tickets(w);
+    assert_eq!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).len(), 1);
+    assert!(marks(w).is_empty());
+    // at the second itself the call waits, it marks nothing
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..20 {
+        if r["waiting"]["errorId"] == "ticket.too_many" || r.get("more").is_none() {
+            break;
+        }
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    assert_eq!(
+        r["waiting"],
+        json!({ "id": ts[1], "errorId": "ticket.too_many" }),
+        "{r}"
+    );
+    assert_eq!(editions(w, &ts[0]).len(), 1);
+    assert!(marks(w).is_empty());
+    w.fail_ticket(&ts[1], None);
+    upgrade_all(w, json!({ "next": r["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    for t in &ts {
+        assert_eq!(editions(w, t).len(), 1);
+    }
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_marked_template_ahead_gets_no_ticket_and_none_is_left() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (a, _) = old_template(w, "First", "active", None);
+    let (b, _) = old_template(w, "Marked", "active", None);
+    w.object(
+        &[(
+            UPGRADE_FAILURE,
+            json!({ "objectId": b, "step": "templates", "cause": "x" }),
+        )],
+        &[&w.room("tpl")],
+    );
+    take_tickets(w);
+    let kept = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        w.obj(&kept[0]).unwrap().parts[crate::UPGRADE_TICKET]["template"],
+        json!(a)
+    );
+    upgrade_all(w, json!({}));
+    assert_eq!(editions(w, &a).len(), 1);
+    assert!(editions(w, &b).is_empty());
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_dry_run_through_the_step_leaves_no_ticket_kept() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    series_waiting(&s, "Dry file", 2);
+    old_template(w, "Dry file 2", "active", None);
+    let answers = upgrade_all(w, json!({ "dryRun": true }));
+    assert_eq!(last(&answers)["count"], 0, "{answers:?}");
+    assert!(tickets_taken(w) >= 2);
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty());
 }
 
 #[test]

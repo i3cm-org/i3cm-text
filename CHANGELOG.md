@@ -106,8 +106,11 @@ Changes:
   taken in the call that sent it in the series' transaction, where the kernel does not find it yet
   (`ticket.invalid` for every such template, in real and dry runs). A call now takes the tickets
   of up to 50 templates ahead (new type `tpl:UpgradeTicket`, read and written by the carrier only)
-  and the following calls use them; a refused ticket is taken again, the third refusal marks the
-  template, and a transaction begun again takes a fresh ticket.
+  and the following calls use them. A ticket is kept until the end of its transaction commits and
+  is sent again after a rollback, an abort or a dry run; a refused ticket is taken again, the third
+  refusal marks the template; `ticket.too_many` makes the call wait. No profile of the module
+  reads the tickets; an account with `read` on every type in `tpl` or with `history` there can see
+  them, valid for at most 24 hours.
 - **The page "Maintain templates" stops after 20 pages of a template's children** with its own
   message instead of saying the folder is missing.
 - **A frozen job of 0.2 no longer holds the type `tpl:Job`**: the kernel deletes frozen objects,

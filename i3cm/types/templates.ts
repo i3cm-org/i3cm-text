@@ -323,9 +323,12 @@ export class UpgradeState {
  * request of the series' transaction in a later call: a ticket module code takes is written in the
  * open order and is found by a request of an explicit transaction only once that order is
  * committed. `version` is the template's version it was taken for, `tries` counts the tickets
- * refused before. One object per template in the room `tpl`, deleted once a transaction attached
- * the ticket and when the step ends; only the module's carrier reads and writes them (a ticket
- * gives the file to whoever holds it).
+ * refused before. One object per template in the room `tpl` (also written by a dry run), deleted
+ * once the end of the template's transaction committed and when the step ends; until then a
+ * rollback, an abort or a dry run leaves the ticket valid and it is sent again. Only the module's
+ * carrier writes them, and a ticket gives the file to whoever holds it: no profile of the module
+ * reads them, but an account with `read` on every type in `tpl` or with `history` there sees the
+ * ticket (valid for at most 24 hours).
  */
 @ns("tpl") @noFreeze
 export class UpgradeTicket {

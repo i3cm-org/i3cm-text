@@ -83,6 +83,9 @@ struct Tx {
     changes: BTreeMap<String, Change>,
     /// Objects its requests froze: frozen at its end, before the hooks of the end.
     to_freeze: BTreeSet<String>,
+    /// Tickets its requests attached: held until its end; a commit uses them up, a rollback or
+    /// an abort gives them back.
+    held: BTreeSet<String>,
     expect: BTreeMap<String, i64>,
     txn: Option<u64>,
     seq: Option<u64>,
@@ -207,6 +210,15 @@ impl World {
     /// transaction is aborted, as the kernel's transactions page says for the end.
     pub fn end_meets_held_lock(&self) {
         self.txw.borrow_mut().end_held = true;
+    }
+
+    /// Whether a transaction that has not ended holds ticket `t` (an order of it attached it).
+    pub(super) fn ticket_held(&self, t: &str) -> bool {
+        self.txw
+            .borrow()
+            .list
+            .iter()
+            .any(|x| (x.state == "open" || x.state == "ending") && x.held.contains(t))
     }
 
     /// The next `n` ends find the transaction past its deadline: `tx.expired`, and the
@@ -782,6 +794,10 @@ impl World {
                 }
                 tx.changes = changes;
                 tx.to_freeze.extend(after.to_freeze.iter().cloned());
+                tx.held.extend(
+                    ops.iter()
+                        .filter_map(|o| o["ticket"].as_str().map(String::from)),
+                );
                 if let Some(ev) = expect.as_object() {
                     for (k, v) in ev {
                         if let Some(v) = v.as_i64() {
@@ -923,6 +939,12 @@ impl World {
                 }
             }
         }
+        // the commit uses the tickets it held up
+        let held = self.txw.borrow().list[i].held.clone();
+        self.st
+            .borrow_mut()
+            .tickets
+            .retain(|k, _| !held.contains(k));
         // what its requests froze is frozen with its end
         let marked = self.txw.borrow().list[i].to_freeze.clone();
         self.st.borrow_mut().to_freeze.extend(marked);

@@ -220,6 +220,8 @@ pub struct World {
     may_fails: RefCell<BTreeMap<String, String>>,
     /// Objects every write to which fails with the given error id (a lock someone holds).
     write_fails: RefCell<BTreeMap<String, String>>,
+    /// `content-ticket` for these objects fails with the error id.
+    ticket_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
     create_fails: RefCell<BTreeMap<String, String>>,
     /// Texts a message of `fail` must not contain (`failure.bad_message`).
@@ -356,6 +358,7 @@ impl World {
             get_fails: RefCell::new(BTreeMap::new()),
             may_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
+            ticket_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
             bad_messages: RefCell::new(vec![]),
             clock: Cell::new(0),
@@ -626,6 +629,15 @@ impl World {
     /// The host calls so far, in sequence, as `"<identity> <function> <argument>"`; an order
     /// lists the kinds of its operations and ends in ` expectVersions` if it carried them. Not
     /// rolled back with a transaction.
+    /// `content-ticket` for object `id` fails with `error_id` (`None`: no more).
+    pub fn fail_ticket(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.ticket_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
     /// Hides object `id` past every hook and right (as a builder).
     pub fn hide(&self, id: &str) {
         self.st.borrow_mut().objects.get_mut(id).unwrap().hidden = true;
@@ -1856,6 +1868,14 @@ impl World {
                     }
                     self.write_fail(&id)?;
                     let ticket = op["ticket"].as_str().unwrap_or("").to_string();
+                    // a ticket a transaction holds is used by nothing else until its end, a
+                    // later order of the same transaction included
+                    if self.ticket_held(&ticket) {
+                        return Err(kerr(
+                            "ticket.invalid",
+                            "the ticket is unknown, used, released, expired or from another tenant",
+                        ));
+                    }
                     let content = if let Some(c) = st.tickets.remove(&ticket) {
                         // the content of another object: the same file
                         let mut c = c;
@@ -3557,6 +3577,9 @@ impl Host for Handle<'_> {
     }
     fn content_ticket(&self, id: &str) -> Result<String, String> {
         self.w.note(&self.who, "content_ticket", id);
+        if let Some(e) = self.w.ticket_fails.borrow().get(id) {
+            return Err(kerr(e, "the ticket fails (test)"));
+        }
         let mut st = self.w.st.borrow_mut();
         let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
         if !self.w.readable(&st, &self.who, o) {

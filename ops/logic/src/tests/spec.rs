@@ -915,6 +915,25 @@ fn t24(cat: &Catalog) {
 
 /// T28, T29: what the profiles read.
 fn t28(cat: &Catalog) {
+    // no profile of the module but the carrier's reads the tickets upgradeStock keeps: a ticket
+    // gives the file to whoever holds it
+    for p in cat
+        .profiles
+        .iter()
+        .filter(|p| p.name.starts_with("tpl:") && p.name != KEEPER)
+    {
+        for r in &p.rights {
+            assert!(
+                !(r.art.iter().any(|a| a == "read" || a == "history")
+                    && r.types
+                        .iter()
+                        .any(|t| t == crate::UPGRADE_TICKET || t == "*")),
+                "{} reads {}",
+                p.name,
+                crate::UPGRADE_TICKET
+            );
+        }
+    }
     let s = world(cat);
     let w = &s.w;
     let d = failed(&s, "N", &s.doc);
