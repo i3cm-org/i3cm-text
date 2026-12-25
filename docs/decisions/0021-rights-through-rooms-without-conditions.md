@@ -77,5 +77,6 @@ right of `tpl:requester` to delete jobs are gone. See
 ## Since 0.5
 
 The room `tpl/active` and its placement rule are gone
-([0033](0033-a-template-is-a-series-with-frozen-editions.md)). `tpl:user` names no room and acts
-where the tenant assigns it, at `tpl` or a room below it.
+([0033](0033-a-template-is-a-series-with-frozen-editions.md)). `tpl:user` acts where the tenant
+assigns it, at `tpl` or a room below it; its right names `tpl`, so an assignment at the root
+without a room (as those of 0.4 were) acts at `tpl` and below.

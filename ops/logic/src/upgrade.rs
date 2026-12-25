@@ -1380,9 +1380,11 @@ fn handle_rendering(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), St
     }
     let hash = legacy::rendering_hash(&view).unwrap_or("");
     let edition = edition_by_hash(system, &series, hash);
+    // published: numbered (a draft never carries a number). Not read from `frozen`: the kernel
+    // freezes at the end of the operation, so edition 1 made earlier in this call reads unfrozen
     let published = edition
         .as_ref()
-        .filter(|(_, v)| frozen(v))
+        .filter(|(_, v)| frozen(v) || crate::series::attr_number(v).is_some())
         .map(|(e, _)| e.clone());
     let mut values = legacy::clear_rendering_values();
     let mut ops = vec![];

@@ -26,8 +26,8 @@ The kernel freezes objects: a frozen object and its parts never change again.
    first holds the series. `tpl:author` has no `freeze` right; the transaction hook `checkEdition`
    refuses a freeze by anyone else (`tpl.publish_only`).
 4. The status attribute and the room `tpl/active` go. A series that is no longer offered carries
-   the part type `tpl:Retired`. `tpl:user` names no room and acts where the tenant assigns it, at
-   `tpl` or a room below it.
+   the part type `tpl:Retired`. `tpl:user` acts where the tenant assigns it, at `tpl` or a room
+   below it; its right names `tpl`, so an assignment at the root without a room acts at `tpl`.
 5. An author tries a draft with `proof`: a frozen copy of the draft marked as a proof, never
    numbered, and a document made from it.
 6. The transaction hooks `checkEdition` and `checkTemplate` hold writes made directly through the

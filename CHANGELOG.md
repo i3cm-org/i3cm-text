@@ -12,8 +12,10 @@ batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (
 - **Kernel 0.13.0-alpha.1** or later.
 - **`upgradeStock` must run before anyone can ask for a document.** Until a template of 0.4 is
   brought over, `request` and `startRun` answer `tpl.not_converted`; waiting documents stay.
-- **`tpl:user` is no longer bound to the room `tpl/active`.** The room is gone; the profile names no
-  room and acts where it is assigned, at `tpl` or a room below it. Assign it again there.
+- **`tpl:user` is no longer bound to the room `tpl/active`.** The room is gone; the profile's right
+  names the room `tpl`. Assigned at the root without a room (as in 0.4) it acts at `tpl` and below;
+  assigned at `tpl` or a room below it, it acts there. An assignment made at `tpl/active` itself
+  acts nowhere: assign it again at `tpl` or below.
 - **The drones change with the module.** `tpl:fail` is gone: a drone reports failed attempts to the
   kernel (`POST /v1/objects/{id}/fail`). The filters are now `@tpl:toRender`, `@tpl:toRenderOffice`,
   `@tpl:toRenderLatex` (the old names stay as aliases in this version only). A renderer configured

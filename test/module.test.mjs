@@ -200,5 +200,5 @@ test("only the keeper deletes tpl:Rendering or freezes tpl:Edition; runner and p
   const by = (n) => all.find((p) => p.name === n);
   assert.equal(by("runner").assign, "person");
   assert.equal(by("producer").assign, "account");
-  assert.deepEqual(by("user").rows, ['{ sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"] }']);
+  assert.deepEqual(by("user").rows, ['{ sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" }']);
 });

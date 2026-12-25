@@ -360,7 +360,7 @@ the runs of every account there.
 
 | Profile | For | Rights |
 |---|---|---|
-| `tpl:user` | People who use templates | Read `tpl:Template`, `tpl:Edition`, `tpl:Asset` and `tpl:Retired`. **No room:** the tenant assigns it at `tpl` or at a room below it, and it acts there. A user sees drafts and retired series of that room too; `request` and `startRun` take only the edition in force |
+| `tpl:user` | People who use templates | Read `tpl:Template`, `tpl:Edition`, `tpl:Asset` and `tpl:Retired` in the room `tpl`. Assigned at `tpl` or at a room below it, it acts there; assigned at the root without a room (as assignments of 0.4 were), it acts at `tpl` and below. A user sees drafts and retired series of that room too; `request` and `startRun` take only the edition in force |
 | `tpl:issuer` | People and accounts who ask for documents (`assign: "person"`) | Create `tpl:Rendering`. No room: assigned at the rooms where documents are made. It reads neither `tpl:Rendering` nor `tpl:Generated` |
 | `tpl:generatedReader` | The drone of a module that looks for its finished documents (`assign: "account"`) | Read `tpl:Generated`. No room: assigned at the rooms where that module's documents lie |
 | `tpl:runner` | People who start batch runs (`assign: "person"`) | Create `tpl:Run` (only the right `startRun` asks for; the carrier creates the run), read `tpl:Run`, `tpl:RunPending`, `tpl:RunReport`, `tpl:RunMissing`, create `tpl:RunCancel`. No room: assigned at the target rooms |

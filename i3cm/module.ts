@@ -20,9 +20,11 @@ export const rooms: string[] = ["tpl", "tpl/requests"];
 
 export const profiles: ProfileDef[] = [
   /** Uses the series of the room it is assigned at (`tpl` or a room below it): reads series,
-   *  editions, assets and the mark of a retired series. Only the edition in force is used. */
+   *  editions, assets and the mark of a retired series. Only the edition in force is used. The
+   *  right names `tpl`, so an assignment at the root without a room (as assignments of 0.4 were)
+   *  acts at `tpl` and below; an assignment at a room acts at that room. */
   { name: "user", rights: [
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"] } ] },
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" } ] },
 
   /**
    * Asks for documents: attaches `tpl:Rendering` to a document it creates. Its right names no room:
