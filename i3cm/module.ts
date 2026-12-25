@@ -268,6 +268,8 @@ export const hooks: HookDef[] = [
   { type: "tpl:Rendering", on: "unlink", end: "run", phase: "before", op: "guardRenderingFields" },
   { type: "tpl:Rendering", on: "link", end: "requestedBy", phase: "before", op: "guardRenderingFields" },
   { type: "tpl:Rendering", on: "unlink", end: "requestedBy", phase: "before", op: "guardRenderingFields" },
+  { type: "tpl:Generated", on: "link", end: "run", phase: "before", op: "guardRenderingFields" },
+  { type: "tpl:Generated", on: "unlink", end: "run", phase: "before", op: "guardRenderingFields" },
   { type: "tpl:Run", on: "create", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "attach", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "detach", phase: "before", op: "guardRunWrite" },

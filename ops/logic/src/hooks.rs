@@ -826,7 +826,8 @@ pub fn check_run(system: &dyn Host, params: &Value) -> Result<Value, String> {
             return Err(run_by_module_only(c.id));
         }
         // past the carrier a run is worked on (its task, a cancel, the kernel's failure), never
-        // moved, placed, hidden, given content, or linked to: as in the version before
+        // given content or parts. Moving, placing or hiding a run is no change this hook sees:
+        // the kernel's rights alone decide it
         if c.kinds.iter().any(|k| {
             !matches!(
                 *k,

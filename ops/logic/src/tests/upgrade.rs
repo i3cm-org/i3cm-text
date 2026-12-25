@@ -2086,6 +2086,39 @@ fn an_end_still_running_is_waited_for_without_a_restart_or_a_mark() {
 }
 
 #[test]
+fn a_run_from_the_beginning_waits_for_an_end_still_running() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Restart", 2);
+    let first = call_until_first_request(w, json!({}));
+    let tx = w.open_txs("tpl:system");
+    w.end_runs_late("ending");
+    assert!(call(w, json!({ "next": first["next"] })).is_err());
+    // the caller starts again without next, three times and more
+    for _ in 0..crate::upgrade::TX_STALLS + 1 {
+        let r = upgrade_all_until_wait(w);
+        assert_eq!(r["waiting"]["errorId"], "tx.ending", "{r}");
+    }
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    w.settle_tx(&tx[0], true);
+    upgrade_all(w, json!({}));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(editions(w, &t).len(), 1);
+}
+
+/// Calls `upgradeStock` from the start, following `next`, until an answer names `waiting`.
+fn upgrade_all_until_wait(w: &World) -> Value {
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..50 {
+        if r.get("waiting").is_some() || r.get("more").is_none() {
+            return r;
+        }
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    r
+}
+
+#[test]
 fn a_lost_next_rolls_back_the_transaction_the_state_names() {
     let s = setup(&Catalog::load());
     let w = &s.w;

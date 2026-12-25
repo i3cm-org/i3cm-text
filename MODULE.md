@@ -489,7 +489,7 @@ account it answers `tpl.not_found`.
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
 | `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
-| `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
+| `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
 **`transaction` hooks** run at the end of every order (once per page of 100 changed objects),
@@ -522,7 +522,8 @@ past the module's operations to the same rules:
 - **`checkRun`** lets only the carrier create a run; past the carrier a run changes only by
   attach, detach, update, text, link and unlink (its content and its parts stay the module's),
   and `tpl:RunPending` comes off only together with the kernel's failure type, as the failure list
-  does when it discards a run (`tpl.run_by_module_only`). Every other write to the parts of a run past the carrier
+  does when it discards a run (`tpl.run_by_module_only`). Moving or hiding a run the module does
+  not check: the kernel's rights apply. Every other write to the parts of a run past the carrier
   `guardRunWrite` refuses before it is made.
 
 **`after` hooks**, as the carrier:

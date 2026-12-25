@@ -424,6 +424,22 @@ fn runs_and_their_parts_are_written_only_by_the_module() {
         assert_eq!(eid(&e), "tpl.rendering_by_module_only", "{ops}");
     }
     assert!(w.obj(&doc).unwrap().ends("run").is_empty());
+    // nor a made document
+    let made = w.object(
+        &[
+            (DOCUMENT, json!({ "title": "Made by hand" })),
+            (
+                GENERATED,
+                json!({ "templateHash": "sha256:x", "engine": "typst" }),
+            ),
+        ],
+        &[&s.docs],
+    );
+    let e = err(w.order_as(
+        "E",
+        json!([{ "op": "link", "reference": crate::LINK_GENERATED_RUN, "from": made, "to": run }]),
+    ));
+    assert_eq!(eid(&e), "tpl.rendering_by_module_only");
     // the other parts of a run are free: a person works on the task the module wrote at the run
     ok(w.order_as(
         SYSTEM,

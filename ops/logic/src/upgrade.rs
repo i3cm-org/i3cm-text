@@ -1730,7 +1730,21 @@ fn begin_series(
     let is_large = large(system, id)?;
     // one transaction of upgradeStock per tenant: one the state names (a lost next, a second
     // caller) goes first
-    // (a dry run and one that writes count alike)
+    // (a dry run and one that writes count alike); one whose end still runs is waited for
+    let named = run
+        .state
+        .as_ref()
+        .and_then(|(_, t)| t.clone())
+        .into_iter()
+        .chain(run.rival.clone());
+    for other in named {
+        let ending = crate::tx::state(system, &other)?
+            .is_some_and(|s| s.get("state").and_then(Value::as_str) == Some("ending"));
+        if ending {
+            run.waiting = Some(json!({ "id": id, "errorId": "tx.ending" }));
+            return Ok(Progress::Stop);
+        }
+    }
     if let Some((_, Some(other))) = &run.state {
         crate::tx::roll_back(system, other)?;
     }
@@ -1799,6 +1813,15 @@ fn begin_series(
     go_on(system, rooms_, run, cursor, start, t)
 }
 
+/// The finding of a series whose transaction did not come to its end [`TX_RESTARTS`] times.
+fn tx_lost(id: &str) -> String {
+    error(
+        "tpl.upgrade_tx_lost",
+        "the transaction of the template did not come to its end three times",
+        json!({ "template": id, "hint": "call upgradeStock again without long pauses; nothing of the template was written" }),
+    )
+}
+
 /// A call of the step `templates` that fails after it opened a transaction leaves nothing open:
 /// the transaction is rolled back before the error goes on (the next call begins the series
 /// again).
@@ -1808,16 +1831,13 @@ fn abandon_on_error(
     cursor: &mut Cursor,
     r: Result<Progress, String>,
 ) -> Result<Progress, String> {
-    if r.is_err() {
-        let open = cursor.tx.take();
-        let ids = run
-            .open_tx
-            .take()
-            .into_iter()
-            .chain(open.map(|t| t.id))
-            .filter(|i| !i.is_empty());
-        for id in ids {
-            let _ = crate::tx::roll_back(system, &id);
+    // only a transaction this call began: one an earlier call named goes on with the same next
+    if r.is_err()
+        && let Some(id) = run.open_tx.take().filter(|i| !i.is_empty())
+    {
+        let _ = crate::tx::roll_back(system, &id);
+        if cursor.tx.as_ref().is_some_and(|t| t.id == id) {
+            cursor.tx = None;
         }
     }
     r
@@ -1928,11 +1948,7 @@ fn go_on(
         let restarts = t.restarts + 1;
         if restarts >= TX_RESTARTS {
             run.state_write = Some((String::new(), String::new()));
-            let e = error(
-                "tpl.upgrade_tx_lost",
-                "the transaction of the template did not come to its end three times",
-                json!({ "template": id, "hint": "call upgradeStock again without long pauses; nothing of the template was written" }),
-            );
+            let e = tx_lost(&id);
             mark_series(system, rooms_, run, cursor, start, &id, &e)?;
             return Ok(Progress::Done);
         }
@@ -1976,6 +1992,20 @@ fn go_on(
             if page.len() < TX_PAGE as usize {
                 break;
             }
+        }
+        if grown > 0 {
+            // the count does not fit whole pages: what went in is unknown, so the series begins
+            // again rather than pass a page over
+            crate::tx::roll_back(system, &t.id)?;
+            cursor.tx = None;
+            let restarts = t.restarts + 1;
+            if restarts >= TX_RESTARTS {
+                run.state_write = Some((String::new(), String::new()));
+                let e = tx_lost(&id);
+                mark_series(system, rooms_, run, cursor, start, &id, &e)?;
+                return Ok(Progress::Done);
+            }
+            return begin_series(system, rooms_, run, cursor, start, &id, restarts, 0);
         }
     }
     // the waiting documents, page by page

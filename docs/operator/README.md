@@ -86,6 +86,9 @@ document until `upgradeStock` has run** in the tenant. The order:
    `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each answer,
    **until an answer has no `more`**. Until then `request` and `startRun` answer
    `tpl.not_converted`; waiting documents stay. A `next` kept from 0.4 is refused: start without it.
+   A dry run first (`{"dryRun": true}`) names the series that would fail; do not run it beside a
+   real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
+   one of a real run, which then begins that series again.
 4. **Read the last answer** (table below).
 5. **Start the renderers with the configuration of 0.5** (filters `@tpl:toRender…`, failed attempts
    to the kernel's `fail`; see [workers-and-drones.md](workers-and-drones.md#drones)). The

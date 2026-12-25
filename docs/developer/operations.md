@@ -106,7 +106,7 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 | `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |
 | `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy` |
 | `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; past the carrier a run changes only by attach, detach, update, text, link and unlink (no content, no part), and `tpl:RunPending` comes off only with the kernel's failure type |
-| `guardRenderingFields` | before | update of `tpl:Rendering`, links `run` and `requestedBy` of `tpl:Rendering` | refuses, past the carrier, a change of `proof` or `rejectedWith` of a rendering addressed by its id, any link of a document to a run or off it, and a change of a requester once named (`tpl.rendering_by_module_only`); whoever creates a document writes them in that order |
+| `guardRenderingFields` | before | update of `tpl:Rendering`, links `run` and `requestedBy` of `tpl:Rendering`, link `run` of `tpl:Generated` | refuses, past the carrier, a change of `proof` or `rejectedWith` of a rendering addressed by its id, any link of a document to a run or off it, and a change of a requester once named (`tpl.rendering_by_module_only`); whoever creates a document writes them in that order |
 | `onFailure` | after | attach on `tpl:Rendering`, `tpl:Run` | attaches the task when the kernel attaches a failure type |
 | `onResolve` | after | detach on `tpl:Rendering`, `tpl:Run` | takes the task off; deletes the empty document after the kernel's discard; lets a run go on after the kernel's retry, closes it after its discard |
 
