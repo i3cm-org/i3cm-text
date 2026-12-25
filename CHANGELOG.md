@@ -97,6 +97,11 @@ Changes:
   error, and the third such end in a row marks it too. A dry run ends the same way. `lock.held` and
   `value.reserved` at the end abort the transaction and mark the series at once. An end that finds
   the transaction expired begins the series again.
+- **A published edition or a proof is not hidden past the carrier** (`guardEditionDelete` also on
+  `hide`, `tpl.edition_frozen`): the kernel leaves a hidden object out of every list module code
+  reads, so `guardTemplateDelete` did not see a hidden published edition and its series could be
+  deleted. An edition hidden before stays hidden past the guard; show it again before deleting
+  its series.
 - **`upgradeStock` brings templates of 0.4 with a file over again**: the ticket for the file was
   taken in the call that sent it in the series' transaction, where the kernel does not find it yet
   (`ticket.invalid` for every such template, in real and dry runs). A call now takes the tickets

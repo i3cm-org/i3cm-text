@@ -469,6 +469,44 @@ fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
 }
 
 #[test]
+fn a_published_edition_is_not_hidden_so_its_series_is_kept() {
+    // a hidden edition is in no list the carrier reads (the ends of its series among them): the
+    // series guard would not see it, so a published edition or a proof is not hidden
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    w.account("H");
+    w.assign("H", "test:hider", None);
+    let e = err(w.order_as("H", json!([{ "op": "hide", "id": s.e }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert!(!w.obj(&s.e).unwrap().hidden);
+    // the series is then kept as before
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    // a draft may be hidden
+    let d = id(&draft(w, &s.t), "edition");
+    ok(w.order_as("H", json!([{ "op": "hide", "id": d }])));
+    assert!(w.obj(&d).unwrap().hidden);
+    // a hidden series is not there for the carrier: its delete is refused
+    ok(w.order_as("H", json!([{ "op": "hide", "id": s.t }])));
+    w.assign(AUTHOR, "test:hider", None);
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "object.not_found", "{e}");
+    assert!(w.obj(&s.t).is_some() && w.obj(&s.e).is_some());
+}
+
+#[test]
+fn a_hidden_edition_is_in_no_list_of_the_carrier() {
+    // what the hook above prevents: hidden past it, the series guard does not see the edition
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    w.hide(&s.e);
+    let v = ok(w.handle(SYSTEM).get(&s.t));
+    assert!(v["references"]["editions"].is_null(), "{v}");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert!(w.obj(&s.t).is_none() && w.obj(&s.e).is_some());
+}
+
+#[test]
 fn a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier() {
     // a frozen edition no longer holds the series it needs (kernel 0.13.0-alpha.2): the module's
     // hook keeps the series

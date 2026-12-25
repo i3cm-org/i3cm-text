@@ -127,6 +127,9 @@ pub struct Obj {
     pub rooms: Vec<String>,
     pub whole: Option<String>,
     pub frozen: bool,
+    /// Hidden (`hide`): there only for a caller who may hide it, and never in lists (module code
+    /// cannot ask for `?hidden=true`).
+    pub hidden: bool,
     /// The identity whose order created it; empty for objects of the builders.
     pub created_by: String,
 }
@@ -623,6 +626,11 @@ impl World {
     /// The host calls so far, in sequence, as `"<identity> <function> <argument>"`; an order
     /// lists the kinds of its operations and ends in ` expectVersions` if it carried them. Not
     /// rolled back with a transaction.
+    /// Hides object `id` past every hook and right (as a builder).
+    pub fn hide(&self, id: &str) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().hidden = true;
+    }
+
     /// Every ticket `content-ticket` made lapses (expired), as after its 24 hours.
     pub fn expire_tickets(&self) {
         self.st.borrow_mut().tickets.clear();
@@ -954,7 +962,15 @@ impl World {
         if o.id == who && o.types.iter().any(|t| t == ACCOUNT) {
             return true;
         }
+        if o.hidden && !self.may_hide(st, who, o) {
+            return false;
+        }
         self.all_types(st, who, o, "read")
+    }
+
+    /// As the kernel: `hide` on one of the object's types in one of its rooms.
+    fn may_hide(&self, st: &State, who: &str, o: &Obj) -> bool {
+        st.guardians.contains(who) || o.types.iter().any(|t| self.type_art(st, who, o, "hide", t))
     }
 
     fn room_readable(&self, st: &State, who: &str, room: &str) -> bool {
@@ -979,9 +995,10 @@ impl World {
         if st.rooms.contains_key(id) {
             return self.room_readable(st, who, id);
         }
+        // lists leave hidden objects out, also for a caller who may hide them
         st.objects
             .get(id)
-            .is_some_and(|o| self.readable(st, who, o))
+            .is_some_and(|o| !o.hidden && self.readable(st, who, o))
     }
 
     /// As the kernel since 0.13.0-alpha.2: every operation on an existing object first needs
@@ -1230,7 +1247,7 @@ impl World {
             .values()
             .filter(|o| o.id.as_str() > after)
             .filter(|o| o.types.iter().any(|t| t == type_))
-            .filter(|o| self.type_art(&st, who, o, "read", type_))
+            .filter(|o| !o.hidden && self.type_art(&st, who, o, "read", type_))
             .filter(|o| self.matches_where(&st, who, o, type_, &expr))
             .collect();
         let page: Vec<Value> = all
@@ -2079,6 +2096,38 @@ impl World {
                             .rooms
                             .retain(|r| *r != room);
                     }
+                }
+                "hide" => {
+                    let id = res(&locals, &op["id"]);
+                    self.read_first(who, &id, &created)?;
+                    let types = {
+                        let st = self.st.borrow();
+                        st.objects
+                            .get(&id)
+                            .ok_or_else(|| not_found(&id))?
+                            .types
+                            .clone()
+                    };
+                    let hooks: Vec<_> = self
+                        .cat
+                        .borrow()
+                        .hooks
+                        .iter()
+                        .filter(|h| h.on == "hide" && h.phase == "before")
+                        .filter(|h| h.type_.as_ref().is_some_and(|t| types.contains(t)))
+                        .cloned()
+                        .collect();
+                    for h in hooks {
+                        let params = json!({ "phase": "before", "on": "hide",
+                            "type": h.type_, "id": id, "op": op });
+                        self.run_op(who, &h.op, &params, true)?;
+                    }
+                    let mut st = self.st.borrow_mut();
+                    let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
+                    if !self.may_hide(&st, who, o) {
+                        return Err(denied("hide"));
+                    }
+                    st.objects.get_mut(&id).unwrap().hidden = true;
                 }
                 "freeze" => {
                     let id = res(&locals, &op["id"]);

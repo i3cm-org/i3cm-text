@@ -166,7 +166,11 @@ published edition or a proof is likewise deleted by nobody but the carrier (hook
 longer holds the series it needs, so the delete would leave it without one. A series with only a
 draft is held by its draft (the kernel refuses with `integrity.violated`, `cardinality.violated` in
 its violations); one without editions goes. Retire
-a series to stop its use.
+a series to stop its use. A published edition or a proof is not hidden either (the same hook on
+`hide`): the kernel leaves a hidden object out of every list module code reads, the ends of its
+series among them, so the series could be deleted past it. A series hidden itself is not there for
+the carrier: its delete is refused with `object.not_found`. An edition hidden before this version
+stays hidden past the guard; show it again before deleting its series.
 
 ### `tpl:Asset`
 
@@ -507,7 +511,7 @@ account it answers `tpl.not_found`.
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
 | `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
-| `guardEditionDelete` | delete `tpl:Edition` | a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error |
+| `guardEditionDelete` | delete and hide `tpl:Edition` | deleting or hiding a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error |
 | `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
@@ -1734,7 +1738,7 @@ unchanged by every operation and are not in this table.
 | `tpl.no_draft` | 409 | `publish`, `discardDraft`, `proof`: the series has no draft |
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
-| `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting a published edition or a proof past the carrier |
+| `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
 | `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |

@@ -250,8 +250,9 @@ export const operations: OperationDef[] = [
  * - `checkEdition` and `checkTemplate` (end of the transaction) hold editions and series to their
  *   rules: technique, asset names, only the carrier freezes, `current`, one draft, numbers,
  *   `purpose` per room;
- * - `guardEditionDelete` keeps published editions and proofs (frozen) from being deleted past
- *   the carrier (`tpl.edition_frozen`): the kernel lets a frozen object be deleted as a whole;
+ * - `guardEditionDelete` keeps published editions and proofs (frozen) from being deleted or
+ *   hidden past the carrier (`tpl.edition_frozen`): the kernel lets a frozen object be deleted as
+ *   a whole, and a hidden edition is in no list the module reads;
  *   `guardTemplateDelete` keeps a series with such an edition (`tpl.series_published`): a frozen
  *   edition no longer holds the series it needs;
  * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
@@ -294,6 +295,9 @@ export const hooks: HookDef[] = [
   { type: "tpl:Run", on: "unlink", end: "requestedBy", phase: "before", op: "guardRunWrite" },
   { type: "tpl:Run", on: "delete", phase: "before", op: "guardRunDelete" },
   { type: "tpl:Edition", on: "delete", phase: "before", op: "guardEditionDelete" },
+  // a hidden edition is left out of every list the module reads, so guardTemplateDelete would
+  // not see it: a published edition or a proof is not hidden either
+  { type: "tpl:Edition", on: "hide", phase: "before", op: "guardEditionDelete" },
   { type: "tpl:Template", on: "delete", phase: "before", op: "guardTemplateDelete" },
   { type: "tpl:RunCancel", on: "create", phase: "before", op: "guardRunCancel" },
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },

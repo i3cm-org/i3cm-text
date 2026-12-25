@@ -12,9 +12,9 @@
 //!   (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); a task or a mark at the run
 //!   is free (`tpl.run_by_module_only`).
 //! * `guardRunDelete`, on deleting a run: only the carrier (`tpl.run_by_module_only`).
-//! * `guardEditionDelete`, on deleting an edition: a frozen one (published or proof) only the
-//!   carrier (`tpl.edition_frozen`); an edition the carrier cannot read is refused with the
-//!   kernel's error.
+//! * `guardEditionDelete`, on deleting or hiding an edition: a frozen one (published or proof)
+//!   only the carrier (`tpl.edition_frozen`); an edition the carrier cannot read is refused with
+//!   the kernel's error.
 //! * `guardTemplateDelete`, on deleting a series: one with a frozen edition only the carrier
 //!   (`tpl.series_published`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
@@ -269,9 +269,11 @@ pub fn guard_run_delete(
     Err(run_by_module_only(id))
 }
 
-/// Before deleting an edition: a published edition or a proof (frozen) is the record of the
-/// documents made from it and is deleted by nobody but the carrier (`tpl.edition_frozen`). The
-/// kernel lets a frozen object be deleted as a whole since 0.13.0-alpha.2; before, it refused.
+/// Before deleting or hiding an edition: a published edition or a proof (frozen) is the record of
+/// the documents made from it and is deleted or hidden by nobody but the carrier
+/// (`tpl.edition_frozen`). The kernel lets a frozen object be deleted as a whole since
+/// 0.13.0-alpha.2; before, it refused. A hidden edition is left out of the lists the module reads
+/// (the ends of its series among them), so `guardTemplateDelete` would not see it.
 pub fn guard_edition_delete(
     caller: &dyn Host,
     system: &dyn Host,
@@ -290,7 +292,7 @@ pub fn guard_edition_delete(
     if frozen(&view) {
         return Err(error(
             "tpl.edition_frozen",
-            "a published edition or a proof is never deleted",
+            "a published edition or a proof is neither deleted nor hidden",
             json!({ "edition": id,
                 "hint": "retire the series to stop its use; a draft is deleted with discardDraft" }),
         ));
