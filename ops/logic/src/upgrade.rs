@@ -71,7 +71,7 @@ use crate::legacy::{
     self, END_RUN_DOCUMENTS, Failure, LINK_ASSET_TEMPLATE, LINK_RUN_DOCUMENTS, error_text_op,
     failed_for_good, job_rendering_values,
 };
-use crate::parts::task_values;
+use crate::parts::{delete_ops, task_values};
 use crate::request::{data_operations, fallback_title};
 use crate::rooms::{ModuleRooms, module_rooms, request_room};
 use crate::series::converted;
@@ -1095,10 +1095,12 @@ fn section(
                     let Some(id) = m.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    if let Some(o) = object_id_of(m, system)? {
+                    // the mark carries a task with a role: it goes first, with its marker
+                    let view = system.get(id)?;
+                    if let Some(o) = object_id_of(&view, system)? {
                         run.cleared.insert(o);
                     }
-                    ops.push(json!({ "op": "delete", "id": id }));
+                    ops.extend(delete_ops(&view, id));
                     cursor.after = Some(id.to_string());
                 }
                 if !ops.is_empty() {
@@ -2930,7 +2932,8 @@ fn handle_job(
     };
     let readable = |id: &String| system.get(id).is_ok();
     let the_run = refs(&view, "run").into_iter().find(|r| readable(r));
-    let delete = json!({ "op": "delete", "id": id });
+    // a task of 0.4 on the job goes first, with its marker
+    let delete = delete_ops(&view, id);
     let guard = |ops: Vec<Value>| json!({ "ops": ops, "expectVersions": { id: version(&view) } });
     match attr(&view, JOB, "state").unwrap_or("") {
         "done" => {
@@ -2948,7 +2951,7 @@ fn handle_job(
                     ops.push(json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": doc }));
                 }
             }
-            ops.push(delete);
+            ops.extend(delete);
             system.order(&guard(ops))?;
             run.report.jobs_finished += 1;
         }
@@ -2962,7 +2965,7 @@ fn handle_job(
                 .flatten()
                 .filter(|d| serde_json::from_str::<Value>(d).is_ok_and(|v| v.is_object()));
             let (Some(template), Some(data)) = (template, data) else {
-                system.order(&guard(vec![delete]))?;
+                system.order(&guard(delete))?;
                 run.report.jobs_dropped_incomplete += 1;
                 return Ok(true);
             };
@@ -3024,7 +3027,7 @@ fn handle_job(
                     json!({ "op": "link", "reference": LINK_CONCERNS, "from": local, "to": s }),
                 );
             }
-            ops.push(delete);
+            ops.extend(delete);
             system.order(&guard(ops))?;
             run.data_bytes += data.len();
             run.report.jobs_converted += 1;
@@ -3036,11 +3039,11 @@ fn handle_job(
             }
         }
         "failed" => {
-            system.order(&guard(vec![delete]))?;
+            system.order(&guard(delete))?;
             run.report.jobs_dropped_failed += 1;
         }
         _ => {
-            system.order(&guard(vec![delete]))?;
+            system.order(&guard(delete))?;
             run.report.jobs_dropped_incomplete += 1;
         }
     }

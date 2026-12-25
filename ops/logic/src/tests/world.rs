@@ -244,6 +244,9 @@ pub struct World {
     fresh_tickets: RefCell<BTreeSet<String>>,
     /// Taking a processing type off takes its open failure along.
     detach_takes_failure: Cell<bool>,
+    /// The tasks module keeps its marker `tasks:Open` on every open task and every task with a
+    /// role (since tasks 0.8; off: an earlier version, without it).
+    open_marker: Cell<bool>,
     /// Hook operations the test switched off.
     hooks_off: RefCell<BTreeSet<String>>,
     /// An order from outside, or the kernel's own work, is running: the operations it runs as
@@ -369,6 +372,7 @@ impl World {
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
+            open_marker: Cell::new(true),
             hooks_off: RefCell::new(BTreeSet::new()),
             outer: Cell::new(false),
             txw: RefCell::new(tx::Txs::default()),
@@ -718,6 +722,42 @@ impl World {
     }
 
     /// From now on deleting an object another object links to is refused (`true`), or not.
+    /// Whether the tasks module keeps its marker `tasks:Open` (tasks 0.8, the default) or not
+    /// (tasks 0.7).
+    pub fn tasks_open_marker(&self, on: bool) {
+        self.open_marker.set(on);
+    }
+
+    /// As the tasks module from 0.8 (`onTaskStep`, as its own account, in the order that changes
+    /// the task): the marker `tasks:Open` on a task that is open or has a role, none on others.
+    fn sync_open_marker(&self, id: &str) {
+        const OPEN: &str = "tasks:Open";
+        if !self.open_marker.get() {
+            return;
+        }
+        let mut st = self.st.borrow_mut();
+        let Some(o) = st.objects.get_mut(id) else {
+            return;
+        };
+        let want = o.parts.get(crate::TASK).is_some_and(|t| {
+            t.get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.is_empty())
+                || matches!(
+                    t.get("status").and_then(Value::as_str),
+                    Some("open" | "in_progress" | "waiting")
+                )
+        });
+        let has = o.types.iter().any(|t| t == OPEN);
+        if want && !has {
+            o.types.push(OPEN.to_string());
+            o.parts.insert(OPEN.to_string(), Map::new());
+        } else if !want && has {
+            o.types.retain(|t| t != OPEN);
+            o.parts.remove(OPEN);
+        }
+    }
+
     pub fn protect_references(&self, on: bool) {
         self.protect.set(on);
     }
@@ -1496,6 +1536,7 @@ impl World {
         for op in &ops {
             for (id, v) in task_writes.drain(..) {
                 self.task_rule(who, &id, &v)?;
+                self.sync_open_marker(&id);
                 task_checked.insert(id);
             }
             let kind = op["op"].as_str().unwrap_or("");
@@ -2042,6 +2083,14 @@ impl World {
                         "detach" => {
                             o.types.retain(|x| *x != t);
                             o.parts.remove(&t);
+                            if t == crate::TASK {
+                                // the tasks module takes its marker and its record off with it
+                                o.types
+                                    .retain(|x| !crate::parts::TASK_MARKS.contains(&x.as_str()));
+                                for m in crate::parts::TASK_MARKS {
+                                    o.parts.remove(m);
+                                }
+                            }
                             for x in owned {
                                 o.texts.remove(&x);
                             }
@@ -2351,6 +2400,7 @@ impl World {
         }
         for (id, v) in task_writes.drain(..) {
             self.task_rule(who, &id, &v)?;
+            self.sync_open_marker(&id);
             task_checked.insert(id);
         }
         self.series_rule(who, &task_checked)?;

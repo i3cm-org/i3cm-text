@@ -1376,7 +1376,9 @@ waiting document back, made from the edition asked for:
 **`discard {document | documents}`** → `{discarded, released, refused}`, for `tpl:steward` and for
 the account that asked for the document (if it reads it). It ends documents still waiting:
 
-- If the carrier may delete the document (every type on it), it deletes it.
+- If the carrier may delete the document (every type on it), it deletes it. A task on it is
+  taken off first, in the same order, and the marker the tasks module keeps on an open task
+  (`tasks:Open`, `tasks:Escalation`) goes with it: those types do not count.
 - Otherwise the carrier takes the module's parts off and the caller deletes the document with its
   own rights, in a second order of the same operation. If the caller may not delete a type on it
   either: `tpl.foreign_type` in `refused`, with the types.

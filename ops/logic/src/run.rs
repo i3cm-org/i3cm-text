@@ -31,7 +31,7 @@ use crate::data::{self, Rule};
 use crate::hooks::{may_end_run, not_requester, run_missing};
 use crate::legacy;
 use crate::manage::kernel_resolves;
-use crate::parts::{end_text, failure, final_report, own_task, release_task};
+use crate::parts::{delete_ops, end_text, failure, final_report, own_task, release_task};
 use crate::request::{
     LOCAL, Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops, mark,
     prepare_data, unreadable,
@@ -586,7 +586,7 @@ fn continue_run(
         // the selection cannot be completed: the run goes, and the answer says why (an
         // operation that answers with an error writes nothing, so it is a success)
         Err(e) if SELECTION_ENDS.contains(&crate::error_id(&e).as_deref().unwrap_or("")) => {
-            return deleted_run(system, run, &guard, &e);
+            return deleted_run(system, &view, run, &guard, &e);
         }
         // anything else (the kernel busy, a lock): the run stays, `after` holds
         Err(e) => return Err(e),
@@ -594,7 +594,7 @@ fn continue_run(
     selected.extend(ids);
     let mut seen = BTreeSet::new();
     if selected.iter().any(|i| !seen.insert(i.clone())) {
-        return deleted_run(system, run, &guard, &bad_run(run));
+        return deleted_run(system, &view, run, &guard, &bad_run(run));
     }
     let now = attr(&view, RUN, "requestedAt").unwrap_or("").to_string();
     let ops = match &next {
@@ -616,8 +616,14 @@ const SELECTION_ENDS: [&str; 3] = ["tpl.not_readable", "tpl.wrong_type", "tpl.ru
 
 /// Deletes a run whose selection cannot be completed and answers with the reason:
 /// `{run, deleted: true, error: {errorId, description, params}}`.
-fn deleted_run(system: &dyn Host, run: &str, guard: &Value, e: &str) -> Result<Value, String> {
-    system.order(&json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }))?;
+fn deleted_run(
+    system: &dyn Host,
+    view: &Value,
+    run: &str,
+    guard: &Value,
+    e: &str,
+) -> Result<Value, String> {
+    system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
     Ok(
         json!({ "run": run, "deleted": true, "more": false, "error": {
@@ -983,9 +989,8 @@ pub fn cancel_run(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         return Ok(json!({ "run": run, "cancelled": false }));
     }
     if !carries(&view, RUN_PENDING) {
-        // the selection never ended: the run goes
-        system
-            .order(&json!({ "ops": [{ "op": "delete", "id": run }], "expectVersions": guard }))?;
+        // the selection never ended: the run goes (a task first, with its marker)
+        system.order(&json!({ "ops": delete_ops(&view, run), "expectVersions": guard }))?;
         return Ok(json!({ "run": run, "cancelled": true, "deleted": true }));
     }
     // whoever cancels attaches the mark in its own order (`guardRunCancel` checks it)

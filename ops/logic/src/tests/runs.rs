@@ -1022,6 +1022,30 @@ fn a_selection_that_never_ended_is_deleted_by_cancel_run() {
 }
 
 #[test]
+fn a_run_with_a_task_is_deleted_with_its_task_taken_off_first() {
+    // with the marker of tasks 0.8, on which the carrier holds no right, and without it (0.7)
+    for marker in [true, false] {
+        let s = world();
+        let w = &s.w;
+        w.tasks_open_marker(marker);
+        w.guardian("G");
+        let list = objects(&s, "n", 12);
+        w.tick_ms(1000);
+        let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+        w.tick_ms(0);
+        ok(w.order_as(
+            "G",
+            json!([{ "op": "attach", "id": run, "type": TASK,
+                "values": { "subject": "Run", "status": "open", "role": "tpl:steward" } }]),
+        ));
+        assert_eq!(w.obj(&run).unwrap().carries("tasks:Open"), marker);
+        let r = ok(w.call("N", "cancelRun", json!({ "run": run })));
+        assert_eq!(r["deleted"], true, "marker {marker}");
+        assert!(w.obj(&run).is_none());
+    }
+}
+
+#[test]
 fn fail_run_writes_nothing() {
     let s = world();
     let w = &s.w;

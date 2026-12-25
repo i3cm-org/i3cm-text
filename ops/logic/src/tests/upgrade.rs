@@ -348,6 +348,8 @@ pub(super) fn marks_case(cat: &Catalog) {
     let task = w.obj(&mark).unwrap().parts[TASK].clone();
     assert_eq!(task["role"], "tpl:admin");
     assert_eq!(task["status"], "open");
+    // the tasks module keeps its marker on it, on which the carrier holds no right
+    assert!(w.obj(&mark).unwrap().carries("tasks:Open"));
     assert!(w.obj(&a).is_none() && w.obj(&c).is_none());
     // the administrator sees the mark and its task
     assert!(w.handle("A").get(&mark).is_ok());

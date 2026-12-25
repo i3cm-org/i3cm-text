@@ -184,6 +184,50 @@ pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
     detach_task(view, id)
 }
 
+/// The types the tasks module keeps beside `tasks:Task` and takes off with it: the marker of a
+/// task that is open or has a role, and the record of an escalation. Only that module's account
+/// creates them; the carrier has no right on them.
+pub(crate) const TASK_MARKS: [&str; 2] = ["tasks:Open", "tasks:Escalation"];
+
+/// What goes before deleting an object that carries `tasks:Task`, in the same order: the task is
+/// taken off, and its marker with it (the kernel asks `delete` on every type of an object it
+/// deletes, the marker included). Empty without a task, or where `release_task` leaves it.
+pub(crate) fn task_off(view: &Value, id: &str) -> Vec<Value> {
+    if carries(view, TASK) {
+        release_task(view, id)
+    } else {
+        vec![]
+    }
+}
+
+/// The delete of an object, its task taken off first (`task_off`).
+pub(crate) fn delete_ops(view: &Value, id: &str) -> Vec<Value> {
+    let mut ops = task_off(view, id);
+    ops.push(json!({ "op": "delete", "id": id }));
+    ops
+}
+
+/// Whether `host` may delete the object in an order that first takes its task off (`task_off`):
+/// `delete` on every type but the markers that go with the task.
+pub(crate) fn may_delete(host: &dyn Host, view: &Value, id: &str) -> Result<bool, String> {
+    if task_off(view, id).is_empty() {
+        return host.may(id, "delete");
+    }
+    for t in view
+        .get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)))
+        .filter(|t| !TASK_MARKS.contains(t))
+    {
+        if !host.may(id, &format!("delete@{t}"))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The task of a failure: attached, or the module's own task (left on, closed earlier, or with an
 /// older error) opened again with the new subject. A task of someone else stays as it is.
 /// `role` is written only when the task is attached: the tasks module lets only the carrier write

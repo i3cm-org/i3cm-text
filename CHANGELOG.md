@@ -2,6 +2,14 @@
 
 ## 0.5.0-alpha.3 (in progress)
 
+- **Deleting objects that carry a task (tasks 0.8):** the tasks module keeps a marker
+  (`tasks:Open`, later also `tasks:Escalation`) on every open task and every task with a role, and
+  the kernel asks `delete` on every type of an object it deletes. Wherever the module deletes an
+  object that may carry `tasks:Task` (a document in `discard`, a run in `cancelRun` or when its
+  selection cannot be completed, a failure mark of the upgrade in `retryFailed`, a job of 0.4
+  during the upgrade), it now takes the task off first in the same order, and the marker goes
+  with it. `discard` no longer refuses a waiting document with the module's task as
+  `tpl.foreign_type`. Works with tasks 0.7 as well.
 - **New kind `letterhead`** for `tpl:Template` (`kind`), for a letterhead series. Additive:
   existing series keep their kind; a series of this kind is drafted and published like any other.
 - **`upgradeStock` is `humanOnly`**: only a person's account starts it, with a request of its own.

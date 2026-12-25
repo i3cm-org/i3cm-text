@@ -1118,6 +1118,31 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+/// A waiting document with the module's task: the carrier takes the task off before it deletes
+/// the document (the marker of tasks 0.8 goes with it; the carrier holds no right on it).
+fn discard_with_task(cat: &Catalog) {
+    for marker in [true, false] {
+        let s = world(cat);
+        let w = &s.w;
+        w.tasks_open_marker(marker);
+        let d = ask(&s, "N", &s.doc);
+        ok(w.order_as(
+            GUARD,
+            json!([{ "op": "attach", "id": d, "type": TASK,
+                "values": { "subject": "Waiting", "status": "open", "role": "tpl:steward" } }]),
+        ));
+        assert_eq!(w.obj(&d).unwrap().carries("tasks:Open"), marker);
+        let r = ok(w.call(STEWARD, "discard", json!({ "document": d })));
+        assert_eq!(r["discarded"], json!([d]), "marker {marker}: {r}");
+        assert!(w.obj(&d).is_none());
+    }
+}
+
+#[test]
+fn a_document_with_a_task_is_discarded_with_its_task() {
+    discard_with_task(&Catalog::load());
+}
+
 #[test]
 fn a_request_creates_the_document_from_the_edition_in_force() {
     t01(&Catalog::load());
