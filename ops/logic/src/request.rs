@@ -504,17 +504,10 @@ pub(crate) fn chosen_room(
     }
 }
 
-/// The start of the local names of one call: `tpl-` and 16 hex digits of a hash over the
-/// operation, the caller and the parameters. The kernel keeps local names for every order of an
-/// operation and starts every call of a module afresh, so a counter would always begin at 0: a
-/// module that calls `tpl:request` or `startRun` twice in one operation of its own needs the two
-/// calls to differ in their parameters (two equal calls fail with `order.duplicate_ref`).
-pub(crate) fn local_prefix(op: &str, me: &str, params: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(format!("{op}\n{me}\n{params}").as_bytes());
-    let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("tpl-{hex}")
-}
+/// The start of the local names of the module's orders. The kernel keeps local names per frame
+/// (one run of an operation, a call or a hook): each starts with none, and neither the caller nor
+/// the operations it calls see them, so fixed names never meet those of another call.
+pub(crate) const LOCAL: &str = "tpl";
 
 pub fn request(
     caller: &dyn Host,
@@ -545,7 +538,7 @@ pub fn request(
         None => data::read(caller, &template.rule, &ids),
     };
     let prepared = prepare_data(&template, read, opt_str(params, "title")?)?;
-    let local = format!("{}-doc", local_prefix("request", &caller.me(), params));
+    let local = format!("{LOCAL}-doc");
     let mut ops = document_ops(
         &local,
         &target,

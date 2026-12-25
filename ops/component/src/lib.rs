@@ -50,6 +50,21 @@ impl tpl_logic::Host for Kernel<'_> {
     fn content_ticket(&self, id: &str) -> Result<String, String> {
         self.0.content_ticket(id)
     }
+    fn begin_transaction(&self, request: &Value) -> Result<Value, String> {
+        parse(self.0.begin_transaction(&request.to_string())?)
+    }
+    fn end_transaction(&self, id: &str, request: &Value) -> Result<Value, String> {
+        parse(self.0.end_transaction(id, &request.to_string())?)
+    }
+    fn rollback_transaction(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.rollback_transaction(id)?)
+    }
+    fn transactions(&self, request: &Value) -> Result<Value, String> {
+        parse(self.0.transactions(&request.to_string())?)
+    }
+    fn fail(&self, id: &str, request: &Value) -> Result<Value, String> {
+        parse(self.0.fail(id, &request.to_string())?)
+    }
     fn clock_ms(&self) -> u64 {
         // WASI monotonic clock; the instance lives for one order at most
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -117,11 +132,15 @@ impl Guest for Tpl {
             "proof" => tpl_logic::proof(&caller, &system, p, &now()),
             "cloneAsNew" => tpl_logic::clone_as_new(&caller, &system, p),
             "upgradeStock" => tpl_logic::upgrade_stock(&caller, &system, p, &now()),
+            "failRejected" => tpl_logic::fail_rejected(&caller, &system, p, &now()),
             // hooks
             "guardMarker" => tpl_logic::guard_marker(p),
             "guardRendering" => tpl_logic::guard_rendering(&caller, &system, p),
-            "guardRenderingWrite" => tpl_logic::guard_rendering_write(&caller, &system, p),
+            "guardRunWrite" => tpl_logic::guard_run_write(&caller, &system, p),
+            "guardRenderingFields" => tpl_logic::guard_rendering_fields(&caller, &system, p),
             "guardRunDelete" => tpl_logic::guard_run_delete(&caller, &system, p),
+            "guardEditionDelete" => tpl_logic::guard_edition_delete(&caller, &system, p),
+            "guardTemplateDelete" => tpl_logic::guard_template_delete(&caller, &system, p),
             "guardRunCancel" => tpl_logic::guard_run_cancel(&caller, &system, p),
             "checkRendering" => tpl_logic::check_rendering(&system, p),
             "checkEdition" => tpl_logic::check_edition(&system, p),

@@ -146,6 +146,24 @@
       ]
     },
     {
+      "name": "test:hider",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read",
+            "hide"
+          ],
+          "types": [
+            "tpl:Edition",
+            "tpl:Template"
+          ],
+          "room": "root"
+        }
+      ]
+    },
+    {
       "name": "test:marker",
       "includes": [],
       "rights": [

@@ -179,7 +179,14 @@ fn a_mark_is_created_with_the_document_in_one_order() {
     assert!(o.carries(DOCUMENT) && o.carries(RENDERING) && o.carries(MARK));
     assert_eq!(o.parts[MARK]["channel"], "mail");
     assert_eq!(o.ends("recipient"), vec![s.doc2.clone()]);
-    // without the right to attach it: the kernel's error, no document
+    // without the right to attach it: the kernel's error, no document; `N` reads no room
+    // object, so the refusal at the target room is `room.unknown`
+    let before = ids(w);
+    let e = err(w.call("N", "request", marked(&s)));
+    assert_eq!(eid(&e), "room.unknown");
+    assert_eq!(ids(w), before);
+    // who reads the room gets the missing right
+    w.assign("N", "test:roomReader", None);
     let before = ids(w);
     let e = err(w.call("N", "request", marked(&s)));
     assert_eq!(eid(&e), "rights.denied");
@@ -323,8 +330,7 @@ fn a_limit_gives_a_rejected_document_in_one_order_of_the_caller() {
 /// account `who` past the module, created (`attach: None`) or attached to an existing document.
 fn own_order(s: &Setup, who: &str, attach: Option<&str>, f: impl Fn(&mut Value)) -> Value {
     let w = &s.w;
-    // the values of a document asked for by N (an account with write on renderings may not
-    // write one, not even through tpl:request)
+    // the values of a document asked for by N
     let model = ask(s, "N", &s.doc);
     let mut values = rendering(w, &model);
     f(&mut values);
@@ -350,6 +356,47 @@ fn without(ops: &mut Value, what: &str) {
     ops.as_array_mut()
         .unwrap()
         .retain(|o| o["reference"] != what && o["textType"] != what);
+}
+
+/// One order of `n` documents made past the module; answers how often the transaction's
+/// hooks read the series and the edition.
+fn reads_at_the_end(n: usize) -> (usize, usize) {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let one = own_order(&s, "N", None, |_| {});
+    let mut ops = vec![];
+    for i in 0..n {
+        let d = format!("d{i}");
+        for mut op in one.as_array().unwrap().clone() {
+            for k in ["ref", "from", "id"] {
+                if op[k] == "d" {
+                    op[k] = json!(d);
+                }
+            }
+            ops.push(op);
+        }
+    }
+    w.clear_calls();
+    ok(w.order_as("N", json!(ops)));
+    let count = |id: &str| {
+        let get = format!(" get {id}");
+        w.calls().iter().filter(|l| l.ends_with(&get)).count()
+    };
+    (count(&s.t), count(&s.e))
+}
+
+#[test]
+fn the_end_of_a_transaction_reads_series_and_edition_once() {
+    // their views carry the end `renderings`, which grows with the documents: reading them per
+    // document made the end of a transaction quadratic in its documents
+    let few = reads_at_the_end(3);
+    let many = reads_at_the_end(40);
+    // one read each, however many documents
+    assert_eq!(many, (1, 1));
+    assert_eq!(
+        few, many,
+        "reads of series and edition do not grow with the documents"
+    );
 }
 
 #[test]
@@ -394,11 +441,8 @@ fn a_document_made_past_the_module_is_held_to_the_same_rules() {
         (eid(&e), e["params"]["reason"].clone()),
         ("tpl.broken_rendering", json!("requestedBy"))
     );
-    // another account than the order's (a guardian, who reads every account, names N); the
-    // guard on writes to renderings would refuse the guardian first, so it is off here
-    w.hook_on("guardRenderingWrite", false);
+    // another account than the order's (a guardian, who reads every account, names N)
     let e = err(w.order_as(GUARD, own_order(&s, "N", None, |_| {})));
-    w.hook_on("guardRenderingWrite", true);
     assert_eq!(
         (eid(&e), e["params"]["reason"].clone()),
         ("tpl.broken_rendering", json!("requestedBy"))
@@ -509,11 +553,19 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
             &[&s.docs],
         )
     };
-    // an account with write on tpl:Rendering is refused: that right is only for reporting
-    // failed attempts to the kernel
+    // an account the tenant gave write on tpl:Rendering attaches it by hand to a document that
+    // exists; checkRendering checks it in full
     let d = empty("e1");
-    let e = err(w.order_as("RK", own_order(&s, "RK", Some(&d), |_| {})));
-    assert_eq!(eid(&e), "tpl.rendering_readonly");
+    ok(w.order_as("RK", own_order(&s, "RK", Some(&d), |_| {})));
+    assert!(carries(w, &d, RENDERING));
+    let d = empty("e1b");
+    let e = err(w.order_as(
+        "RK",
+        own_order(&s, "RK", Some(&d), |v| {
+            v["worker"] = json!("templates-latex")
+        }),
+    ));
+    assert_eq!(eid(&e), "tpl.broken_rendering");
     assert!(!carries(w, &d, RENDERING));
     let d = empty("e2");
     let e = err(w.order_as("N", own_order(&s, "N", Some(&d), |_| {})));
@@ -523,11 +575,12 @@ fn attaching_a_rendering_asks_for_an_empty_document_the_caller_writes() {
     w.account("X");
     w.assign("X", "tpl:user", Some(&w.room("tpl")));
     w.assign("X", "tpl:issuer", Some(ROOT));
+    // the kernel reads first: the object is not there for it, before the module's hook
     let e = err(w.order_as(
         "X",
         json!([{ "op": "attach", "id": d, "type": RENDERING, "values": {} }]),
     ));
-    assert_eq!(eid(&e), "tpl.not_found");
+    assert_eq!(eid(&e), "object.not_found");
     // reads, does not write, attaches: refused by the hook, though attaching asks only for create
     w.account("RO");
     w.assign("RO", "tpl:user", Some(&w.room("tpl")));
@@ -736,16 +789,36 @@ fn a_document_of_the_carrier_with_content_takes_no_rendering() {
 }
 
 #[test]
-fn two_equal_requests_in_one_operation_fail_as_a_whole() {
+fn two_equal_requests_in_one_operation_make_two_documents() {
+    // the kernel keeps local names per call: two equal calls no longer meet
     let s = world(&Catalog::load());
     let w = &s.w;
     marker(w, "FC");
     w.account("P");
-    let before = ids(w);
-    let e = err(w.operation_as("P", || {
-        w.call("FC", "request", marked(&s))?;
-        w.call("FC", "request", marked(&s))
+    let (a, b) = ok(w.operation_as("P", || {
+        let a = w.call("FC", "request", marked(&s))?;
+        let b = w.call("FC", "request", marked(&s))?;
+        Ok(json!([a, b]))
+    }))
+    .as_array()
+    .map(|v| (document(&v[0]), document(&v[1])))
+    .unwrap();
+    assert_ne!(a, b);
+    assert!(carries(w, &a, RENDERING) && carries(w, &b, RENDERING));
+}
+
+#[test]
+fn a_name_made_in_an_order_twice_in_one_call_is_refused() {
+    // within one frame the names still hold across its orders
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let create = json!([{ "op": "create", "ref": "x", "room": s.docs,
+        "types": { DOCUMENT: { "title": "One" } } }]);
+    w.account("E");
+    w.assign("E", "test:everything", None);
+    let e = err(w.operation_as("E", || {
+        w.handle("E").order(&create)?;
+        w.handle("E").order(&create)
     }));
     assert_eq!(e["error_id"], "order.duplicate_ref");
-    assert_eq!(ids(w), before);
 }

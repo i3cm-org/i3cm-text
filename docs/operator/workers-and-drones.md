@@ -11,11 +11,16 @@ pre-release.
 One configuration per worker, under a drone account with the profile `tpl:renderer` (created by
 the tenant administrator, see [../tenant-admin/README.md](../tenant-admin/README.md#drone-accounts)):
 
-| Worker | Filter to wake and lock | Former name (this version only) | Tool |
-|---|---|---|---|
-| `templates` | `@tpl:toRender` | `@tpl:openRenderings` | none |
-| `templates-office` | `@tpl:toRenderOffice` | `@tpl:openOfficeRenderings` | `soffice` → LibreOffice container |
-| `templates-latex` | `@tpl:toRenderLatex` | `@tpl:openLatexRenderings` | `pdflatex` → TeX Live container |
+| Worker | Filter to wake and lock | Tool |
+|---|---|---|
+| `templates` | `@tpl:toRender` | none |
+| `templates-office` | `@tpl:toRenderOffice` | `soffice` → LibreOffice container |
+| `templates-latex` | `@tpl:toRenderLatex` | `pdflatex` → TeX Live container |
+
+The former names `@tpl:openRenderings`, `@tpl:openOfficeRenderings` and `@tpl:openLatexRenderings`
+are gone: switch drone configurations that still name them before the update, or they find no
+work. The filters leave out documents the module rejected (`rejectedWith`); the module reports
+those itself, every minute (schedule `failRejected`).
 
 - Type of the filters and processing type: `tpl:Rendering`. The kernel's lock leaves out documents
   with an open failure or in their waiting time; the drone filters nothing for it.
@@ -27,7 +32,8 @@ the tenant administrator, see [../tenant-admin/README.md](../tenant-admin/README
   error of `renderInput` its id and description unchanged (the module keeps them under 900
   characters), for an error of the worker the worker's id and text. `tool` is the worker's name.
 - `final`: `params.final` of an error of `renderInput`. **Final ids** (for a drone that does not
-  read `params.final`, the list of failed ids): `tpl.rejected`, `tpl.broken_rendering`,
+  read `params.final`, the list of failed ids): `tpl.rejected` (only for a document locked before
+  the update, until `0.5.0-beta.1`), `tpl.broken_rendering`,
   `tpl.template_changed`, `tpl.no_current`, `tpl.data_too_large`, `tpl.no_data`. Not final:
   `tpl.not_converted` and every other refusal. Errors of the worker are classified by the drone as
   before.
@@ -54,19 +60,26 @@ the tenant administrator, see [../tenant-admin/README.md](../tenant-admin/README
 
 - `tx` is always empty; the drone's key is `op:<id>:<lock>:<portion>`. `stepRun` does not read
   `portion` and never answers `repeated`: every call does the next portion from the stored state.
-- An error of `stepRun` with `params.final: true` → `failRun` with `kind: "failed"`, then `fail`
-  with `final`; otherwise `kind: "retry"`, then `fail` without `final`. Errors that pass
+- **An error that ends the run for good is reported by `stepRun` itself:** it reports the failed
+  attempt to the kernel's `fail` with `final`, under the drone's lock, and answers
+  `{"more": false}`. The drone then calls neither `failRun` nor `fail`.
+- Only when that report fails does the error come to the drone: an error of `stepRun` with
+  `params.final: true` → `failRun` with `kind: "failed"`, then `fail` with `final` (under the same
+  lock not counted twice: `"counted": false`); otherwise `kind: "retry"`, then `fail` without
+  `final`. Errors that pass
   (`lock.held`, `version.changed`, `order.retry`, `tenant.busy`, `server.busy`,
   `idempotency.in_progress`, a lost answer) are repeated with the same key, without `failRun`.
-- **Final ids:** `tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`,
+- **Final ids** (for that fallback): `tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`,
   `tpl.no_target_rights`, `tpl.bad_run`.
 
 ### What a drone may do
 
 A drone never writes objects directly; it reports through `tpl:store`, `tpl:stepRun` and the
-kernel's `fail`. Its account holds `write` on its processing type (`tpl:Rendering`,
-`tpl:RunPending`) only because the kernel's `fail` asks for it; the hook `guardRenderingWrite`
-refuses every other write by such an account (`tpl.rendering_readonly`). Only the module's carrier
+kernel's `fail`. Its account holds no write right: it locks its work by its filter through the
+right to create a marker type (`tpl:Attempt` for a renderer, `tpl:RunAttempt` for the operations
+drone), and the kernel's `fail` accepts its report under that lock, one counted attempt per lock
+and object (a repeat answers `"counted": false`); report only what the drone holds locked. Only
+the module's carrier
 freezes editions; no drone freezes anything. A renderer reads only the part `tpl:Rendering` of a
 document and the edition with its assets; after `store` it reads nothing of the document any more,
 so a repeated `store` without the same key answers `tpl.not_found`. It runs a fresh worker instance

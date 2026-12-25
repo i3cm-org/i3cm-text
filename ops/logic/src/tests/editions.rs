@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::catalog::Catalog;
 use super::rooms::{asset_of, edition, err, ok, series};
 use super::spec::{AUTHOR, DRONE, GUARD, ask, eid, input, publish_next, store, world};
-use super::world::{ROOT, World};
+use super::world::{ROOT, SYSTEM, World};
 use crate::{ASSET, EDITION, Host, RENDERING, RETIRED, TEMPLATE};
 
 /// The id an answer names under `key`.
@@ -234,7 +234,7 @@ fn checks(cat: &Catalog) {
     ));
     assert_eq!(eid(&e), "object.frozen");
     let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.e }])));
-    assert_eq!(eid(&e), "object.frozen");
+    assert_eq!(eid(&e), "tpl.edition_frozen");
     // only the module's carrier freezes a draft
     let d = id(&draft(w, &s.t), "edition");
     w.account("E");
@@ -359,12 +359,8 @@ fn renderings(cat: &Catalog) {
         eid(&err(create("N", Some(&d), json!({}), "N"))),
         "tpl.edition_not_current"
     );
-    // requestedBy is not the writer
-    // (written by a guardian, who reads every account; the guard on writes to renderings is
-    // off, it would refuse the guardian first)
-    w.hook_on("guardRenderingWrite", false);
+    // requestedBy is not the writer (written by a guardian, who reads every account)
     let e = err(create(GUARD, Some(&e2), json!({}), "N"));
-    w.hook_on("guardRenderingWrite", true);
     assert_eq!(eid(&e), "tpl.broken_rendering");
     assert_eq!(e["params"]["reason"], "requestedBy");
     // proof, a legacy hash, rejectedWith
@@ -384,12 +380,12 @@ fn renderings(cat: &Catalog) {
         "N",
         json!([{ "op": "update", "id": waiting, "types": { "dms:Document": { "title": "new title" } } }]),
     ));
-    // the drone's write right on renderings is only for the kernel's failures
+    // the drone holds no write on renderings: the kernel refuses it
     let e = err(w.order_as(
         DRONE,
         json!([{ "op": "update", "id": waiting, "types": { RENDERING: { "worker": "templates-office" } } }]),
     ));
-    assert_eq!(eid(&e), "tpl.rendering_readonly");
+    assert_eq!(eid(&e), "rights.denied");
 }
 
 /// Assets and editions of a series: an asset is part of its edition.
@@ -418,6 +414,151 @@ fn parts(cat: &Catalog) {
         Some(9),
     );
     assert!(w.obj(&other).unwrap().frozen);
+}
+
+#[test]
+fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
+    // the kernel lets a frozen object be deleted as a whole: the module's hook keeps it
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let a = asset_of(w, &s.e, "seal.png");
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.e }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert_eq!(e["status"], 409);
+    assert!(w.obj(&s.e).is_some());
+    // an asset of the published edition stays as well: a part of a frozen whole
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": a }])));
+    assert_eq!(eid(&e), "object.frozen");
+    // nor taken off its object: a frozen object takes no write
+    let e = err(w.order_as(
+        AUTHOR,
+        json!([{ "op": "detach", "id": s.e, "type": EDITION }]),
+    ));
+    assert!(
+        ["object.frozen", "type.last"].contains(&eid(&e)),
+        "refused by the kernel: {e}"
+    );
+    // nor inside an explicit transaction
+    let h = w.handle(AUTHOR);
+    let e = err(w.operation_as(AUTHOR, || {
+        let tx = ok(h.begin_transaction(&json!({})))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.order(&json!({ "ops": [{ "op": "delete", "id": s.e }], "transaction": tx }))
+    }));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert!(w.obj(&s.e).is_some());
+    // a proof neither; the carrier deletes it
+    let p = edition(
+        w,
+        &s.t,
+        &w.room("tpl"),
+        json!({ "engine": "typst", "output": "pdf", "proof": true }),
+        None,
+    );
+    w.freeze(&p);
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": p }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    ok(w.order_as(SYSTEM, json!([{ "op": "delete", "id": p }])));
+    assert!(w.obj(&p).is_none());
+    // a draft goes as before
+    let d = id(&draft(w, &s.t), "edition");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": d }])));
+    assert!(w.obj(&d).is_none());
+}
+
+#[test]
+fn a_published_edition_is_not_hidden_so_its_series_is_kept() {
+    // a hidden edition is in no list the carrier reads (the ends of its series among them): the
+    // series guard would not see it, so a published edition or a proof is not hidden
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    w.account("H");
+    w.assign("H", "test:hider", None);
+    let e = err(w.order_as("H", json!([{ "op": "hide", "id": s.e }])));
+    assert_eq!(eid(&e), "tpl.edition_frozen");
+    assert!(!w.obj(&s.e).unwrap().hidden);
+    // the series is then kept as before
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    // a draft may be hidden
+    let d = id(&draft(w, &s.t), "edition");
+    ok(w.order_as("H", json!([{ "op": "hide", "id": d }])));
+    assert!(w.obj(&d).unwrap().hidden);
+    // a hidden series is not there for the carrier: its delete is refused
+    ok(w.order_as("H", json!([{ "op": "hide", "id": s.t }])));
+    w.assign(AUTHOR, "test:hider", None);
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "object.not_found", "{e}");
+    assert!(w.obj(&s.t).is_some() && w.obj(&s.e).is_some());
+}
+
+#[test]
+fn a_hidden_edition_is_in_no_list_of_the_carrier() {
+    // what the hook above prevents: hidden past it, the series guard does not see the edition
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    w.hide(&s.e);
+    let v = ok(w.handle(SYSTEM).get(&s.t));
+    assert!(v["references"]["editions"].is_null(), "{v}");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert!(w.obj(&s.t).is_none() && w.obj(&s.e).is_some());
+}
+
+#[test]
+fn a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier() {
+    // a frozen edition no longer holds the series it needs (kernel 0.13.0-alpha.2): the module's
+    // hook keeps the series
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": s.t }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["edition"], json!(s.e));
+    assert!(w.obj(&s.t).is_some());
+    // inside an explicit transaction as well
+    let h = w.handle(AUTHOR);
+    let e = err(w.operation_as(AUTHOR, || {
+        let tx = ok(h.begin_transaction(&json!({})))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        h.order(&json!({ "ops": [{ "op": "delete", "id": s.t }], "transaction": tx }))
+    }));
+    assert_eq!(eid(&e), "tpl.series_published");
+    // a series without editions goes; one with a draft only is held by its draft (the draft
+    // needs its series)
+    let empty = new_series(w, "Empty");
+    ok(w.order_as(AUTHOR, json!([{ "op": "delete", "id": empty }])));
+    assert!(w.obj(&empty).is_none());
+    let drafted = new_series(w, "Drafted");
+    let d = id(
+        &ok(w.call(
+            AUTHOR,
+            "draft",
+            json!({ "template": drafted, "engine": "typst", "output": "pdf" }),
+        )),
+        "edition",
+    );
+    let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": drafted }])));
+    assert_eq!(e["params"]["cause"], "cardinality.violated", "{e}");
+    assert!(w.obj(&d).is_some());
+    // nor whoever holds every right: the hook decides, not the rights
+    let (t2, e2) = series(w, &w.room("tpl"), "Second");
+    w.account("E");
+    w.assign("E", "test:everything", None);
+    let e = err(w.order_as("E", json!([{ "op": "delete", "id": t2 }])));
+    assert_eq!(eid(&e), "tpl.series_published");
+    assert!(w.obj(&t2).is_some() && w.obj(&e2).is_some());
+    // the hook lets the carrier pass: its profile holds no delete on a series, the kernel's rights
+    // refuse; given the right, the series goes and its published edition stays
+    let e = err(w.order_as(SYSTEM, json!([{ "op": "delete", "id": t2 }])));
+    assert_eq!(eid(&e), "rights.denied");
+    w.assign(SYSTEM, "test:everything", None);
+    ok(w.order_as(SYSTEM, json!([{ "op": "delete", "id": t2 }])));
+    assert!(w.obj(&t2).is_none());
+    assert!(w.obj(&e2).is_some());
 }
 
 #[test]
@@ -456,6 +597,7 @@ fn the_names_of_fields_of_earlier_versions_stay_in_one_place() {
         ("rooms.rs", include_str!("../rooms.rs")),
         ("run.rs", include_str!("../run.rs")),
         ("series.rs", include_str!("../series.rs")),
+        ("tx.rs", include_str!("../tx.rs")),
         ("view.rs", include_str!("../view.rs")),
     ];
     let exempt = ["legacy.rs", "upgrade.rs", "tests.rs"];

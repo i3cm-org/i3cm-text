@@ -1,9 +1,127 @@
 # Changelog of the module `tpl`
 
-## Unreleased
+## 0.5.0-alpha.2 (2026-12-25)
+
+For kernel 0.13.0-alpha.3 or later (`minKernel` `0.13.0-alpha.3`, `kernelFeatures` `failures` and
+`module-transactions`; WIT `i3cm:module@0.13.0`: explicit transactions and `fail` for module code,
+locks by filter through a marker type). Built and checked against the kernel tag `v0.13.0-alpha.3`.
+
+**Breaking:**
+
+- **Kernel 0.13.0-alpha.3 or later.** A kernel without the features `failures` and
+  `module-transactions` refuses the package (`module.kernel_feature_missing`); kernels from 0.12.2
+  to 0.13.0-alpha.1 refuse the pre-release `minKernel` (`module.bad_part`). The tag 0.13.0-alpha.2
+  was never released with images.
+- **Deleting a published edition or a proof is refused past the carrier** (new hook
+  `guardEditionDelete`, `tpl.edition_frozen`, 409): the kernel now lets a frozen object be deleted
+  as a whole, which until now kept editions. An edition the carrier cannot read is refused with the
+  kernel's error.
+- **Deleting a series with a published edition or a proof is refused past the carrier** (new hook
+  `guardTemplateDelete`, `tpl.series_published`, 409): a frozen edition no longer holds the series
+  it needs, so the delete would have left published editions without their series.
+- **The drone accounts hold no write right.** `tpl:renderer` loses `write` on `tpl:Rendering`,
+  `tpl:producer` loses `write` on `tpl:RunPending` and gains `create` on the new marker type
+  `tpl:RunAttempt`. A drone reports failed attempts to the kernel under its own lock by filter, one
+  counted attempt per lock and object (a repeat answers `"counted": false`).
+- **`stepRun` and `failRun` ask for `create` on `tpl:RunAttempt`** instead of `write` on
+  `tpl:RunPending`.
+- **`stepRun` reports an error that ends a run itself** (the kernel's `fail` with `final`, under the
+  drone's lock) and answers `{"more": false}`; the error with `params.final` comes only when that
+  report fails.
+- **The report of `upgradeStock` has one key for runs**: `runs: {moved, orphans, reported, closed,
+  ids}`; `openRuns` and `runs.closed: {count, ids}` are gone, and so is `series` (`series.more`).
+  The report is read in sections over several calls, without a limit of 1 000 objects; `stock`
+  comes from the full counts.
+- **`startRun` checks the links of a mark**: only references the mark's type declares
+  (`tpl.bad_params`), only to targets the caller reads (`tpl.mark_denied`).
+- **The filter aliases `@tpl:openRenderings`, `@tpl:openOfficeRenderings`,
+  `@tpl:openLatexRenderings` are gone**; `@tpl:toRender`, `@tpl:toRenderOffice` and
+  `@tpl:toRenderLatex` leave out documents the module rejected.
 
 Changes:
 
+- **`legacyHash` stays only on edition 1 as `upgradeStock` made it**: `publish` clears it, an
+  author who changes such a draft clears it in the same order (`checkEdition` refuses otherwise;
+  a link to the edition, and a published edition, are left alone), and only a published edition stands for documents of 0.4. `state` looks for it only in the
+  document's series.
+- **`discardDraft` on a series of 0.4** clears its field `status`: the series stays brought over.
+- **`proof`** refuses an object not of the series' `forType` (`tpl.wrong_type`) and answers the
+  findings of `check`.
+- **`upgradeStock` brings each template of 0.4 over in one transaction with its waiting
+  documents**: one end, all of it or nothing; a refusal marks the series in the same call and the
+  step goes on. New type `tpl:UpgradeState` keeps the id of the open transaction at the server;
+  `next` has the form `"v": 4` (earlier forms are refused). New parameter `dryRun`, new answer
+  keys `waiting`, `largeSeries`, `wouldFail`, new mark cause `tpl.upgrade_tx_lost`. Edition 1 lies
+  in every room of its template. The module's own findings no longer count towards
+  `tpl.upgrade_systemic`. Transactions of the carrier left behind are rolled back after a minute;
+  a call that fails after its begin rolls its transaction back itself. A request applied whose
+  answer was lost is found by the growth of the transaction's count of objects over all pages it
+  sent; an end still running (`ending`) is waited for (`waiting.errorId` `tx.ending`). A dry run
+  keeps its state in a second `tpl:UpgradeState` (`dry: true`).
+- **The hook `guardRenderingWrite` and the error `tpl.rendering_readonly` are gone.** An account the
+  tenant gives `write` on `tpl:Rendering` may attach the part by hand to a document that exists;
+  `checkRendering` checks it in full. **New hook `guardRenderingFields`** (error
+  `tpl.rendering_by_module_only`): past the carrier, no change of `proof` or `rejectedWith` of a
+  document that exists, no document linked to a run or taken off it, no change of a requester
+  once named. A `rejectedWith` not in the form of an error id goes to the kernel as `tpl.rejected`.
+- **New hook `guardRunWrite`** at `tpl:Run`: past the carrier, no write to the parts of a run.
+  Other parts of a run are free, so people can work on the task at a run. `checkRun` checks that a
+  run is created by the carrier, that past it a run changes only by attach, detach, update, text,
+  link and unlink, and that `tpl:RunPending` comes off past it only with the kernel's failure
+  type.
+- **New marker type `tpl:RunAttempt`**, never attached (`guardMarker`).
+- **New schedule `failRejected`** (every minute, as the carrier) and filter `@tpl:rejected`: the
+  module reports documents with `rejectedWith` to the kernel as failed, with a fixed text and
+  without `rejectedDetail`.
+- **A rejected document can be retried in the kernel's failure list**: `onResolve` makes it from
+  the edition in force where the reason can be mended.
+- `onResolve` reads nothing for an ordinary write.
+- An object that cannot be read in phase `create` of a run is noted and reported, also with an
+  operation as data rule (it passed unchanged and not final before).
+- The operations component uses WIT `i3cm:module@0.13.0`.
+- **Read first, as the kernel.** An operation on a template, edition, document or run the caller
+  cannot read answers the kernel's `object.not_found` before any hook of the module; a refusal at a
+  room the caller cannot read is `room.unknown` (both passed on unchanged). `upgradeStock` passes
+  `room.unknown` while deleting request rooms on like `rights.denied`.
+- **Equal calls in one operation work.** The local names of the module's orders are fixed; the
+  kernel keeps local names per call. Two equal calls of `request` or `startRun` in one operation of
+  another module make two documents or runs instead of failing with `order.duplicate_ref`.
+- **Listings page by the kernel's cursor only.** The file pane of a template pages the children of
+  its node with `I3cm-Next` until it is absent; a short or empty page is not the end. A run's
+  selection and `upgradeStock` go on at the kernel's `next`.
+- **The end of a transaction with many documents no longer grows quadratically**: `checkRendering`
+  reads each series and edition once per call instead of once per document.
+- **`upgradeStock` repeats the end of a series' transaction after `order.retry`, `tenant.busy` or
+  `server.busy`** instead of marking the series (the kernel leaves the transaction open after
+  `order.retry`); if the kernel aborted it meanwhile, the next call marks the series with that
+  error, and the third such end in a row marks it too. A dry run ends the same way. `lock.held` and
+  `value.reserved` at the end abort the transaction and mark the series at once. An end that finds
+  the transaction expired begins the series again.
+- **A published edition or a proof is not hidden past the carrier** (`guardEditionDelete` also on
+  `hide`, `tpl.edition_frozen`): the kernel leaves a hidden object out of every list module code
+  reads, so `guardTemplateDelete` did not see a hidden published edition and its series could be
+  deleted. An edition hidden before stays hidden past the guard; show it again before deleting
+  its series.
+- **`upgradeStock` brings templates of 0.4 with a file over again**: the ticket for the file was
+  taken in the call that sent it in the series' transaction, where the kernel does not find it yet
+  (`ticket.invalid` for every such template, in real and dry runs). A call now takes the tickets
+  of up to 50 templates ahead (new type `tpl:UpgradeTicket`, read and written by the carrier only)
+  and the following calls use them. A ticket is kept until the end of its transaction commits and
+  is sent again after a rollback, an abort or a dry run (a dry run keeps its tickets for the real
+  run); a refused ticket is taken again, the third refusal marks the template; `ticket.too_many`
+  makes the call wait, which never marks a template and ends when tickets are used up or lapse.
+  The ticket of a marked or passed-over template, one replaced after a version change, and those
+  of two administrators calling at the same time stay valid but unrecorded for up to 24 hours and
+  count against the kernel's limit of tickets per account. No profile of the module
+  reads the tickets; an account with `read` on every type in `tpl` or with `history` there can see
+  them, valid for at most 24 hours.
+- **The page "Maintain templates" stops after 20 pages of a template's children** with its own
+  message instead of saying the folder is missing.
+- **A frozen job of 0.2 no longer holds the type `tpl:Job`**: the kernel deletes frozen objects,
+  so `upgradeStock` removes it like any other; its mark no longer names the type, and
+  `jobs.frozen` is only a part of `jobs.left`.
+- **The pages "Maintain templates" and "Handle failed documents" have icons**
+  (`i3cm/ui/icons/`); the kernel's `typecat` refuses a `work` page without one.
 - **E-invoices take the VAT booked from gross prices.** The data may give `totals.taxes`, one
   entry per VAT category and rate; each amount may lie at most 0.01 from base times rate, and the
   invoice carries it (15.00 at 19 % as 12.61 and 2.39). Without it nothing changes. Data that

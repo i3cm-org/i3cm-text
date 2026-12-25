@@ -13,7 +13,8 @@
 //!   same room. The rule manages only its own (and moves an object to the rule's fallback room
 //!   rather than take its last placement). `place` and `remove` by hand answer as the kernel
 //!   does: `object.not_found` for an object the caller cannot read, `rights.denied` without the
-//!   right, `object.not_in_room` for a room the object is not in, `placement.owned` where only
+//!   right (`room.unknown` at a room the caller cannot read), `object.not_in_room` for a room the
+//!   object is not in, `placement.owned` where only
 //!   the rule's placement lies (where one by hand lies next to it, only that one ends), and
 //!   `object.last_room` for the last placement. `placement.denied` comes only from the rule.
 //! * Every host call is recorded (`World::calls`), so tests can check the order of reads and
@@ -25,9 +26,18 @@
 //! * `may` on a room answers `create@…` without a right on the room object; a type with
 //!   `@requires` only together with what it requires, as the kernel asks it.
 //! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
-//!   removing stay free.
-//! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
-//!   who cannot read the job therefore gets the hook's `tpl.not_found`.
+//!   removing stay free. As in the kernel since 0.13.0-alpha.2 a frozen object may be deleted as
+//!   a whole, with its parts; a part of a frozen whole may not be deleted on its own.
+//! * Read first, as the kernel since 0.13.0-alpha.2: every operation on an existing object needs
+//!   read on it (an object the same order created counts as readable) before its rights, its
+//!   state errors and its `before` hooks; otherwise `object.not_found`, as for an unknown id. A
+//!   room the caller cannot read is not there for it either. A refusal at a room the caller
+//!   cannot read (creating, placing or removing there, deleting a room below it) answers
+//!   `room.unknown`; the park room keeps its own answer.
+//! * On `delete` the `before` hooks run after the read check and before the rights of the
+//!   delete.
+//! * `room-children` hands out an opaque cursor (`next`) and refuses one it did not hand out
+//!   (`query.bad_after`), as the kernel does; `query` pages by object id.
 //! * A placement rule needs `place` in the target room for every type of the object and read on
 //!   the object, as the module's carrier; it takes its own placement back without `remove`.
 //!   [`World::rules_run`] runs the rules over the whole stock, as the kernel's sync does after
@@ -105,7 +115,7 @@ pub struct Room {
     pub parent: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Obj {
     pub id: String,
     pub types: Vec<String>,
@@ -117,6 +127,9 @@ pub struct Obj {
     pub rooms: Vec<String>,
     pub whole: Option<String>,
     pub frozen: bool,
+    /// Hidden (`hide`): there only for a caller who may hide it, and never in lists (module code
+    /// cannot ask for `?hidden=true`).
+    pub hidden: bool,
     /// The identity whose order created it; empty for objects of the builders.
     pub created_by: String,
 }
@@ -196,8 +209,9 @@ pub struct World {
     cat: RefCell<Catalog>,
     st: RefCell<State>,
     depth: Cell<u32>,
-    /// The local references of the open module order: as in the kernel they hold across all
-    /// orders of one operation (a second create with the same one is `order.duplicate_ref`).
+    /// The local references of the running frame (one run of an operation, a call or a hook):
+    /// they hold across its orders (a second create with the same one is
+    /// `order.duplicate_ref`); each frame starts with none.
     order_refs: RefCell<std::collections::BTreeSet<String>>,
     log: RefCell<Vec<String>>,
     /// Objects whose `get` fails with the given error id, for every identity.
@@ -206,8 +220,12 @@ pub struct World {
     may_fails: RefCell<BTreeMap<String, String>>,
     /// Objects every write to which fails with the given error id (a lock someone holds).
     write_fails: RefCell<BTreeMap<String, String>>,
+    /// `content-ticket` for these objects fails with the error id.
+    ticket_fails: RefCell<BTreeMap<String, String>>,
     /// Types whose creation fails with the given error id.
     create_fails: RefCell<BTreeMap<String, String>>,
+    /// Texts a message of `fail` must not contain (`failure.bad_message`).
+    bad_messages: RefCell<Vec<String>>,
     /// The clock of `clock_ms`, and how far each reading moves it on.
     clock: Cell<u64>,
     tick: Cell<u64>,
@@ -220,6 +238,10 @@ pub struct World {
     protect: Cell<bool>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
     changes: RefCell<BTreeMap<String, Change>>,
+    /// Tickets `content-ticket` made in the open order: as in the kernel, they are rows of the
+    /// open order's database transaction, and a request of an explicit transaction (its own
+    /// database transaction) does not find them before the open order is committed.
+    fresh_tickets: RefCell<BTreeSet<String>>,
     /// Taking a processing type off takes its open failure along.
     detach_takes_failure: Cell<bool>,
     /// Hook operations the test switched off.
@@ -227,6 +249,52 @@ pub struct World {
     /// An order from outside, or the kernel's own work, is running: the operations it runs as
     /// hooks do not end the transaction.
     outer: Cell<bool>,
+    /// The explicit transactions of module code and the locks by filter (see `tx`). They live
+    /// outside the state: an operation that fails leaves them as they are.
+    txw: RefCell<tx::Txs>,
+    /// The states the running operation and its orders started from: what restoring after a
+    /// failure goes back to. Work that must outlive a failure (the end of a transaction, a
+    /// failed attempt counted from module code) is written into each of them as well.
+    bases: RefCell<Vec<State>>,
+    /// The transaction whose request or end is running.
+    in_tx: RefCell<Option<String>>,
+}
+
+#[path = "world_tx.rs"]
+mod tx;
+
+/// The object id an address in an operation names, in the canonical form (lower case, with
+/// hyphens), as the kernel's UUID parser reads it: 32 hex digits, 36 with hyphens, the latter in
+/// braces, or after `urn:uuid:` (in any case).
+fn kernel_uuid(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let hyphenated = |h: &[u8]| {
+        h.len() == 36
+            && h.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let hex: Vec<u8> = match b.len() {
+        32 if b.iter().all(u8::is_ascii_hexdigit) => b.to_vec(),
+        36 if hyphenated(b) => b.iter().copied().filter(|c| *c != b'-').collect(),
+        38 if b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]) => {
+            b[1..37].iter().copied().filter(|c| *c != b'-').collect()
+        }
+        45 if b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]) => {
+            b[9..].iter().copied().filter(|c| *c != b'-').collect()
+        }
+        _ => return None,
+    };
+    let h = String::from_utf8(hex).ok()?.to_ascii_lowercase();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
 }
 
 fn kerr(id: &str, description: &str) -> String {
@@ -235,6 +303,19 @@ fn kerr(id: &str, description: &str) -> String {
 
 fn denied(what: &str) -> String {
     kerr("rights.denied", what)
+}
+
+/// The opaque cursor of `room-children` after the object `id`.
+fn room_cursor(id: &str) -> String {
+    format!("rc~{}", id.chars().rev().collect::<String>())
+}
+
+/// The object a cursor of `room-children` names, `None` for anything this host did not hand out.
+fn room_cursor_id(cursor: &str) -> Option<String> {
+    cursor
+        .strip_prefix("rc~")
+        .filter(|r| !r.is_empty())
+        .map(|r| r.chars().rev().collect())
 }
 
 fn not_found(id: &str) -> String {
@@ -277,16 +358,22 @@ impl World {
             get_fails: RefCell::new(BTreeMap::new()),
             may_fails: RefCell::new(BTreeMap::new()),
             write_fails: RefCell::new(BTreeMap::new()),
+            ticket_fails: RefCell::new(BTreeMap::new()),
             create_fails: RefCell::new(BTreeMap::new()),
+            bad_messages: RefCell::new(vec![]),
             clock: Cell::new(0),
             tick: Cell::new(0),
             poison: RefCell::new(None),
             commits: RefCell::new(vec![]),
             protect: Cell::new(false),
             changes: RefCell::new(BTreeMap::new()),
+            fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
             hooks_off: RefCell::new(BTreeSet::new()),
             outer: Cell::new(false),
+            txw: RefCell::new(tx::Txs::default()),
+            bases: RefCell::new(vec![]),
+            in_tx: RefCell::new(None),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -462,6 +549,17 @@ impl World {
             .insert(text_type.into(), text.into());
     }
 
+    /// Takes a text off an object, without hooks or rights.
+    pub fn remove_text(&self, id: &str, text_type: &str) {
+        self.st
+            .borrow_mut()
+            .objects
+            .get_mut(id)
+            .unwrap()
+            .texts
+            .remove(text_type);
+    }
+
     /// Deletes a room (and nothing in it).
     pub fn delete_room(&self, id: &str) {
         self.st.borrow_mut().rooms.remove(id);
@@ -531,6 +629,25 @@ impl World {
     /// The host calls so far, in sequence, as `"<identity> <function> <argument>"`; an order
     /// lists the kinds of its operations and ends in ` expectVersions` if it carried them. Not
     /// rolled back with a transaction.
+    /// `content-ticket` for object `id` fails with `error_id` (`None`: no more).
+    pub fn fail_ticket(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.ticket_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Hides object `id` past every hook and right (as a builder).
+    pub fn hide(&self, id: &str) {
+        self.st.borrow_mut().objects.get_mut(id).unwrap().hidden = true;
+    }
+
+    /// Every ticket `content-ticket` made lapses (expired), as after its 24 hours.
+    pub fn expire_tickets(&self) {
+        self.st.borrow_mut().tickets.clear();
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.log.borrow().clone()
     }
@@ -585,6 +702,12 @@ impl World {
         };
     }
 
+    /// From now on the kernel refuses a message of `fail` that contains `text`
+    /// (`failure.bad_message`), as it refuses one it takes for content of the object.
+    pub fn refuse_messages_with(&self, text: &str) {
+        self.bad_messages.borrow_mut().push(text.into());
+    }
+
     /// Creating an object of `type_` fails with `error_id`; `None` ends that.
     pub fn fail_create(&self, type_: &str, error_id: Option<&str>) {
         let mut f = self.create_fails.borrow_mut();
@@ -612,6 +735,7 @@ impl World {
     }
 
     /// Switches a hook operation off (`false`) or on again.
+    #[allow(dead_code)]
     pub fn hook_on(&self, op: &str, on: bool) {
         let mut h = self.hooks_off.borrow_mut();
         if on {
@@ -636,10 +760,10 @@ impl World {
     }
 
     fn write_fail(&self, id: &str) -> Result<(), String> {
-        match self.write_fails.borrow().get(id) {
-            Some(e) => Err(kerr(e, "prepared failure")),
-            None => Ok(()),
+        if let Some(e) = self.write_fails.borrow().get(id) {
+            return Err(kerr(e, "prepared failure"));
         }
+        self.tx_write_lock(id)
     }
 
     pub fn clear_calls(&self) {
@@ -850,7 +974,15 @@ impl World {
         if o.id == who && o.types.iter().any(|t| t == ACCOUNT) {
             return true;
         }
+        if o.hidden && !self.may_hide(st, who, o) {
+            return false;
+        }
         self.all_types(st, who, o, "read")
+    }
+
+    /// As the kernel: `hide` on one of the object's types in one of its rooms.
+    fn may_hide(&self, st: &State, who: &str, o: &Obj) -> bool {
+        st.guardians.contains(who) || o.types.iter().any(|t| self.type_art(st, who, o, "hide", t))
     }
 
     fn room_readable(&self, st: &State, who: &str, room: &str) -> bool {
@@ -875,14 +1007,52 @@ impl World {
         if st.rooms.contains_key(id) {
             return self.room_readable(st, who, id);
         }
+        // lists leave hidden objects out, also for a caller who may hide them
         st.objects
             .get(id)
-            .is_some_and(|o| self.readable(st, who, o))
+            .is_some_and(|o| !o.hidden && self.readable(st, who, o))
+    }
+
+    /// As the kernel since 0.13.0-alpha.2: every operation on an existing object first needs
+    /// read on it (an object the same order created counts as readable), before the rights, the
+    /// state errors and the `before` hooks; otherwise `object.not_found`, as for an unknown id.
+    fn read_first(&self, who: &str, id: &str, created: &BTreeSet<String>) -> Result<(), String> {
+        if created.contains(id) {
+            return Ok(());
+        }
+        let st = self.st.borrow();
+        if st.rooms.contains_key(id) {
+            return if self.room_readable(&st, who, id) {
+                Ok(())
+            } else {
+                Err(not_found(id))
+            };
+        }
+        match st.objects.get(id) {
+            Some(o) if self.readable(&st, who, o) => Ok(()),
+            _ => Err(not_found(id)),
+        }
+    }
+
+    /// A refusal at a room the caller cannot read answers `room.unknown` (kernel 0.13.0-alpha.2;
+    /// park rooms keep their own error): it says nothing about what lies there.
+    fn at_room(&self, st: &State, who: &str, room: &str, e: String) -> String {
+        if room == PARK || self.room_readable(st, who, room) {
+            e
+        } else {
+            kerr("room.unknown", &format!("no readable room {room}"))
+        }
     }
 
     // ----- reading -----
 
     fn view(&self, who: &str, id: &str) -> Result<Value, String> {
+        self.view_with(who, id, true)
+    }
+
+    /// The view of `id` for `who`; `cap` cuts each end to 100 ids as the kernel's view does
+    /// (`ends` pages over the whole end).
+    fn view_with(&self, who: &str, id: &str, cap: bool) -> Result<Value, String> {
         let st = self.st.borrow();
         if let Some(r) = st.rooms.get(id) {
             if !self.room_readable(&st, who, id) {
@@ -953,7 +1123,7 @@ impl World {
         // as the kernel, at most 100 ids per end; longer ends are named in referencesTruncated
         let mut truncated = vec![];
         for (end, v) in refs.iter_mut() {
-            if v.len() > 100 {
+            if cap && v.len() > 100 {
                 v.truncate(100);
                 truncated.push(end.clone());
             }
@@ -1089,7 +1259,7 @@ impl World {
             .values()
             .filter(|o| o.id.as_str() > after)
             .filter(|o| o.types.iter().any(|t| t == type_))
-            .filter(|o| self.type_art(&st, who, o, "read", type_))
+            .filter(|o| !o.hidden && self.type_art(&st, who, o, "read", type_))
             .filter(|o| self.matches_where(&st, who, o, type_, &expr))
             .collect();
         let page: Vec<Value> = all
@@ -1119,13 +1289,20 @@ impl World {
         if !self.room_readable(&st, who, room) {
             return Err(not_found(room));
         }
+        // the cursor is opaque, as the kernel's: what it hands out, never an id
+        let after = if cursor.is_empty() {
+            String::new()
+        } else {
+            room_cursor_id(cursor)
+                .ok_or_else(|| kerr("query.bad_after", "not a cursor of room-children"))?
+        };
         let limit = st
             .short_pages
             .map_or(limit as usize, |n| n.min(limit as usize));
         let all: Vec<&Obj> = st
             .objects
             .values()
-            .filter(|o| o.id.as_str() > cursor)
+            .filter(|o| o.id > after)
             .filter(|o| World::placements(&st, o).iter().any(|r| r == room))
             .filter(|o| self.readable(&st, who, o))
             .collect();
@@ -1135,7 +1312,10 @@ impl World {
             .map(|o| json!({ "id": o.id, "types": o.types }))
             .collect();
         let next = if all.len() > limit {
-            objects.last().map(|o| o["id"].clone())
+            objects
+                .last()
+                .and_then(|o| o["id"].as_str())
+                .map(room_cursor)
         } else {
             None
         };
@@ -1207,8 +1387,12 @@ impl World {
             // an order outside an operation is a module order of its own
             self.order_refs.borrow_mut().clear();
             self.changes.borrow_mut().clear();
+            self.fresh_tickets.borrow_mut().clear();
         }
-        let snap = self.st.borrow().clone();
+        if v.get("transaction").is_some_and(|t| !t.is_null()) {
+            return self.tx_order(who, v);
+        }
+        self.bases.borrow_mut().push(self.st.borrow().clone());
         let prev = self.outer.replace(self.outer.get() || outside);
         let mut r = self.apply(who, v);
         self.outer.set(prev);
@@ -1219,6 +1403,7 @@ impl World {
         {
             r = Err(e);
         }
+        let snap = self.bases.borrow_mut().pop().expect("the order's base");
         if let Err(e) = &r {
             *self.st.borrow_mut() = snap;
             if self.depth.get() > 0 && self.poison.borrow().is_none() {
@@ -1278,7 +1463,7 @@ impl World {
             locals
                 .get(&s)
                 .cloned()
-                .or_else(|| crate::hooks::parse_uuid(&s))
+                .or_else(|| kernel_uuid(&s))
                 .unwrap_or(s)
         };
         for op in &ops {
@@ -1307,7 +1492,7 @@ impl World {
                     }
                     let id = if let Some(attrs) = types.get(ROOM) {
                         if !self.grants(&st, who, "create", ROOM, &room) {
-                            return Err(denied("create base:Room"));
+                            return Err(self.at_room(&st, who, &room, denied("create base:Room")));
                         }
                         let name = attrs["name"].as_str().unwrap_or("").to_string();
                         if st.inject_room.as_deref() == Some(name.as_str())
@@ -1348,7 +1533,12 @@ impl World {
                             }
                             let art = if t == ASSIGNMENT { "grant" } else { "create" };
                             if !self.grants(&st, who, art, t, &room) {
-                                return Err(denied(&format!("{art} {t}")));
+                                return Err(self.at_room(
+                                    &st,
+                                    who,
+                                    &room,
+                                    denied(&format!("{art} {t}")),
+                                ));
                             }
                         }
                         if let Some(a) = types.get(ASSIGNMENT) {
@@ -1428,6 +1618,12 @@ impl World {
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
                     if type_ != ASSIGNMENT {
+                        self.read_first(who, &from, &created)?;
+                        // the target as well, except the caller's own account (the fake knows
+                        // no groups) and the account an assignment is for
+                        if to != who {
+                            self.read_first(who, &to, &created)?;
+                        }
                         self.before_hooks(who, "link", &from, Some(end), None, op)?;
                     }
                     let mut st = self.st.borrow_mut();
@@ -1473,6 +1669,7 @@ impl World {
                             return Err(kerr("object.frozen", "the object is frozen"));
                         }
                         self.write_fail(&from)?;
+                        self.tx_link_lock(&to)?;
                         if !self.target_readable(&st, who, &to) {
                             return Err(not_found(&to));
                         }
@@ -1500,6 +1697,7 @@ impl World {
                 "unlink" => {
                     let id = res(&locals, &op["id"]);
                     let end = op["end"].as_str().unwrap_or("").to_string();
+                    self.read_first(who, &id, &created)?;
                     self.before_hooks(who, "unlink", &id, Some(&end), None, op)?;
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1601,6 +1799,7 @@ impl World {
                 "text" => {
                     let id = res(&locals, &op["id"]);
                     let tt0 = op["textType"].as_str().unwrap_or("").to_string();
+                    self.read_first(who, &id, &created)?;
                     self.before_hooks(who, "text", &id, None, Some(&tt0), op)?;
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
@@ -1669,6 +1868,14 @@ impl World {
                     }
                     self.write_fail(&id)?;
                     let ticket = op["ticket"].as_str().unwrap_or("").to_string();
+                    // a ticket a transaction holds is used by nothing else until its end, a
+                    // later order of the same transaction included
+                    if self.ticket_held(&ticket) {
+                        return Err(kerr(
+                            "ticket.invalid",
+                            "the ticket is unknown, used, released, expired or from another tenant",
+                        ));
+                    }
                     let content = if let Some(c) = st.tickets.remove(&ticket) {
                         // the content of another object: the same file
                         let mut c = c;
@@ -1709,8 +1916,12 @@ impl World {
                             "only the kernel writes a failure type",
                         ));
                     }
+                    self.read_first(who, &id, &created)?;
                     if kind == "update" {
                         self.before_hooks(who, "update", &id, None, None, op)?;
+                    } else {
+                        let t = op["type"].as_str().unwrap_or("").to_string();
+                        self.type_hooks_before(who, kind, &id, &t, op)?;
                     }
                     if kind == "attach" {
                         // attaching runs the `create` hooks of the type named, with `op` in the
@@ -1866,7 +2077,12 @@ impl World {
                         .iter()
                         .all(|t| self.grants(&st, who, kind, t, &room))
                     {
-                        return Err(denied(&format!("{kind} in {room}")));
+                        return Err(self.at_room(
+                            &st,
+                            who,
+                            &room,
+                            denied(&format!("{kind} in {room}")),
+                        ));
                     }
                     self.write_fail(&id)?;
                     let key = (id.clone(), room.clone());
@@ -1880,7 +2096,12 @@ impl World {
                             st.hand_too.insert(key);
                         }
                     } else if !there {
-                        return Err(kerr("object.not_in_room", "the object is not in the room"));
+                        return Err(self.at_room(
+                            &st,
+                            who,
+                            &room,
+                            kerr("object.not_in_room", "the object is not in the room"),
+                        ));
                     } else if !by_hand {
                         return Err(kerr("placement.owned", "the placement belongs to a rule"));
                     } else if by_rule {
@@ -1896,8 +2117,41 @@ impl World {
                             .retain(|r| *r != room);
                     }
                 }
+                "hide" => {
+                    let id = res(&locals, &op["id"]);
+                    self.read_first(who, &id, &created)?;
+                    let types = {
+                        let st = self.st.borrow();
+                        st.objects
+                            .get(&id)
+                            .ok_or_else(|| not_found(&id))?
+                            .types
+                            .clone()
+                    };
+                    let hooks: Vec<_> = self
+                        .cat
+                        .borrow()
+                        .hooks
+                        .iter()
+                        .filter(|h| h.on == "hide" && h.phase == "before")
+                        .filter(|h| h.type_.as_ref().is_some_and(|t| types.contains(t)))
+                        .cloned()
+                        .collect();
+                    for h in hooks {
+                        let params = json!({ "phase": "before", "on": "hide",
+                            "type": h.type_, "id": id, "op": op });
+                        self.run_op(who, &h.op, &params, true)?;
+                    }
+                    let mut st = self.st.borrow_mut();
+                    let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
+                    if !self.may_hide(&st, who, o) {
+                        return Err(denied("hide"));
+                    }
+                    st.objects.get_mut(&id).unwrap().hidden = true;
+                }
                 "freeze" => {
                     let id = res(&locals, &op["id"]);
+                    self.read_first(who, &id, &created)?;
                     let types = {
                         let st = self.st.borrow();
                         st.objects
@@ -1946,10 +2200,19 @@ impl World {
                     if let Some(room) = room {
                         let mut st = self.st.borrow_mut();
                         let parent = room.parent.clone().unwrap_or_default();
-                        if !self.room_readable(&st, who, &id)
-                            || !self.grants(&st, who, "delete", ROOM, &parent)
-                        {
-                            return Err(denied("delete base:Room"));
+                        if !self.room_readable(&st, who, &id) {
+                            return Err(not_found(&id));
+                        }
+                        if !self.grants(&st, who, "delete", ROOM, &parent) {
+                            return Err(self.at_room(
+                                &st,
+                                who,
+                                &parent,
+                                denied("delete base:Room"),
+                            ));
+                        }
+                        if let Some(e) = self.write_fails.borrow().get(&id) {
+                            return Err(kerr(e, "prepared failure"));
                         }
                         let busy = st.rooms.values().any(|r| r.parent.as_deref() == Some(&id))
                             || st.objects.values().any(|o| o.rooms.contains(&id));
@@ -1959,6 +2222,7 @@ impl World {
                         st.rooms.remove(&id);
                         continue;
                     }
+                    self.read_first(who, &id, &created)?;
                     let types = {
                         let st = self.st.borrow();
                         st.objects
@@ -1996,8 +2260,14 @@ impl World {
                     } else if !self.all_types(&st, who, o, "delete") {
                         return Err(denied("delete"));
                     }
-                    if o.frozen {
-                        return Err(kerr("object.frozen", "the object is frozen"));
+                    // as the kernel since 0.13.0-alpha.2: a frozen object as a whole may be
+                    // deleted, with its parts; a part of a frozen whole on its own may not
+                    if o.whole
+                        .as_ref()
+                        .and_then(|w| st.objects.get(w))
+                        .is_some_and(|w| w.frozen)
+                    {
+                        return Err(kerr("object.frozen", "the whole is frozen"));
                     }
                     if self.protect.get()
                         && st
@@ -2010,7 +2280,28 @@ impl World {
                             "another object links to the object",
                         ));
                     }
+                    // as the kernel: an object that needs a link (`Ref<…>!`) may not lose its last one
+                    // through the delete of the target, unless it is frozen (since 0.13.0-alpha.2 a
+                    // frozen holder no longer keeps the minimum: its frozen version keeps the link)
+                    {
+                        let cat = self.cat.borrow();
+                        let short = st.objects.values().find(|p| {
+                            p.id != id
+                                && p.whole.as_deref() != Some(id.as_str())
+                                && !p.frozen
+                                && p.refs.iter().any(|(k, v)| {
+                                    cat.required_refs.contains(k) && v.len() == 1 && v[0] == id
+                                })
+                        });
+                        if let Some(p) = short {
+                            return Err(json!({ "error_id": "integrity.violated",
+                                "description": "the order leaves an object without a link it needs",
+                                "params": { "cause": "cardinality.violated", "id": p.id } })
+                            .to_string());
+                        }
+                    }
                     self.write_fail(&id)?;
+                    self.tx_delete_lock(&id)?;
                     self.record(&st, &id, "delete", who, None);
                     if let Some(c) = self.changes.borrow_mut().get_mut(&id) {
                         c.deleted = true;
@@ -2407,6 +2698,44 @@ impl World {
         Ok(())
     }
 
+    /// The `before` hooks on `attach` and `detach`: for every type of the object and the type
+    /// named, with `typeName`, in the identity `who`, read-only.
+    fn type_hooks_before(
+        &self,
+        who: &str,
+        on: &str,
+        id: &str,
+        type_name: &str,
+        op: &Value,
+    ) -> Result<(), String> {
+        let Some(mut types) = self.st.borrow().objects.get(id).map(|o| o.types.clone()) else {
+            return Ok(());
+        };
+        if !types.iter().any(|t| t == type_name) {
+            types.push(type_name.to_string());
+        }
+        let hooks: Vec<_> = {
+            let cat = self.cat.borrow();
+            let off = self.hooks_off.borrow();
+            cat.hooks
+                .iter()
+                .filter(|h| h.phase == "before" && h.on == on && !off.contains(&h.op))
+                .filter(|h| {
+                    h.type_.as_deref().is_some_and(|ht| {
+                        types.iter().any(|t| cat.chain(t).iter().any(|c| c == ht))
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        for h in hooks {
+            let params = json!({ "phase": "before", "on": on, "type": h.type_, "id": id,
+                "typeName": type_name, "op": op });
+            self.run_op(who, &h.op, &params, true)?;
+        }
+        Ok(())
+    }
+
     /// The `after` hooks on `attach` and `detach`: for every type of the object (and the type
     /// itself), with `typeName`, in the identity `who`; they may write.
     fn after_hooks(&self, who: &str, events: &[(String, String, String)]) -> Result<(), String> {
@@ -2576,7 +2905,26 @@ impl World {
         final_: bool,
     ) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
-        self.transaction(|| {
+        self.fresh_tickets.borrow_mut().clear();
+        self.transaction(|| self.count_failure(by, id, type_, message, final_))
+    }
+
+    /// The count of one failed attempt, as `POST /v1/objects/{id}/fail` and `fail` of module code
+    /// make it: `by` needs read on the object and `write` on the processing type, or a valid lock
+    /// of its own by a filter on that type (see [`World::lock`]); one lock covers one counted
+    /// attempt, a repeat under it answers `counted: false` (`failure.open` once the failure hangs,
+    /// after a final report or at the limit). A valid write lock of another
+    /// (another's filter lock, or an open transaction that wrote the object) refuses it
+    /// (`lock.held`).
+    pub(super) fn count_failure(
+        &self,
+        by: &str,
+        id: &str,
+        type_: &str,
+        message: &str,
+        final_: bool,
+    ) -> Result<Value, String> {
+        {
             let def = self
                 .cat
                 .borrow()
@@ -2593,9 +2941,18 @@ impl World {
                     "a message has 1 to 1000 characters",
                 ));
             }
+            if self
+                .bad_messages
+                .borrow()
+                .iter()
+                .any(|t| message.contains(t.as_str()))
+            {
+                return Err(kerr("failure.bad_message", "the message is refused"));
+            }
             let now = self.clock.get();
             let attempts;
             let failed;
+            let lock;
             {
                 let mut st = self.st.borrow_mut();
                 let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
@@ -2608,12 +2965,26 @@ impl World {
                         "the object does not carry the processing type",
                     ));
                 }
-                if !self.type_art(&st, by, o, "write", type_) {
+                lock = self.own_lock(by, id, type_);
+                if lock.is_none() && !self.type_art(&st, by, o, "write", type_) {
                     return Err(denied(&format!("write {type_}")));
                 }
+                self.foreign_lock(by, id)?;
+                // as the kernel: an open failure first, the repeat under one lock after it
                 if o.carries(&ftype) {
                     return Err(kerr("failure.open", "the object has an open failure"));
                 }
+                if let Some(l) = &lock
+                    && self.lock_counted(l, id)
+                {
+                    let attempts = st
+                        .attempts
+                        .get(&(id.to_string(), type_.to_string()))
+                        .map_or(0, |a| a.0);
+                    return Ok(json!({ "attempts": attempts, "retries": retries,
+                        "failed": false, "counted": false, "failureType": ftype }));
+                }
+
                 let e = st
                     .attempts
                     .entry((id.to_string(), type_.to_string()))
@@ -2646,11 +3017,14 @@ impl World {
                 r?;
                 self.run_transaction_hooks()?;
             }
+            if let Some(l) = &lock {
+                self.note_counted(l, id);
+            }
             Ok(
                 json!({ "attempts": attempts, "retries": retries, "failed": failed, "counted": true,
                 "failureType": ftype }),
             )
-        })
+        }
     }
 
     /// Resolving a failure in the kernel's failure list (`retry` or `discard`): `by` needs
@@ -2663,6 +3037,7 @@ impl World {
     /// and the end state is checked (`reference.type_lost`).
     pub fn resolve(&self, by: &str, id: &str, ftype: &str, action: &str) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
+        self.fresh_tickets.borrow_mut().clear();
         self.transaction(|| {
             let processing = self
                 .cat
@@ -2706,6 +3081,8 @@ impl World {
             let r = self.after_update_hooks(KERNEL, id, &update);
             self.outer.set(prev);
             r?;
+            let detach = json!({ "op": "detach", "id": id, "type": ftype });
+            self.type_hooks_before(KERNEL, "detach", id, ftype, &detach)?;
             {
                 let mut st = self.st.borrow_mut();
                 let o = st.objects.get_mut(id).unwrap();
@@ -2722,6 +3099,15 @@ impl World {
             r?;
             let mut detached = vec![(id.to_string(), ftype.to_string())];
             if action == "discard" {
+                {
+                    let st = self.st.borrow();
+                    let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
+                    if !o.carries(&processing) {
+                        return Err(kerr("type.not_attached", "type is not attached"));
+                    }
+                }
+                let detach = json!({ "op": "detach", "id": id, "type": processing });
+                self.type_hooks_before(KERNEL, "detach", id, &processing, &detach)?;
                 {
                     let mut st = self.st.borrow_mut();
                     let o = st.objects.get_mut(id).ok_or_else(|| not_found(id))?;
@@ -2798,8 +3184,14 @@ impl World {
 
     /// Runs `f` as one transaction: on an error the state from the start is restored.
     pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let snap = self.st.borrow().clone();
+        self.bases.borrow_mut().push(self.st.borrow().clone());
         let r = f();
+        // the base carries what had to outlive a failure meanwhile
+        let snap = self
+            .bases
+            .borrow_mut()
+            .pop()
+            .expect("the transaction's base");
         if r.is_err() {
             *self.st.borrow_mut() = snap;
         }
@@ -2882,13 +3274,17 @@ impl World {
             .cloned()
             .unwrap_or_else(|| panic!("no operation {op} in the catalog"));
         self.depth.set(self.depth.get() + 1);
+        // as the kernel since 0.13.0-alpha.2: local names belong to the frame that makes them (one
+        // run of an operation, a call or a hook); each frame starts with none, and the caller's
+        // come back when it ends
+        let outer_refs = self.order_refs.replace(Default::default());
         if self.depth.get() == 1 {
-            // a new module order: its local references start empty, no commit hook is due
-            self.order_refs.borrow_mut().clear();
+            // a new module order: no commit hook is due
             self.commits.borrow_mut().clear();
         }
         if self.depth.get() > 16 {
             self.depth.set(self.depth.get() - 1);
+            self.order_refs.replace(outer_refs);
             return Err(kerr("module.depth", "hooks nested too deep"));
         }
         let caller = Handle {
@@ -2931,11 +3327,19 @@ impl World {
             "revive" => crate::revive(&caller, &system(), params),
             "proof" => crate::proof(&caller, &system(), params, NOW),
             "cloneAsNew" => crate::clone_as_new(&caller, &system(), params),
-            "upgradeStock" => crate::upgrade_stock(&caller, &system(), params, NOW),
+            "upgradeStock" => {
+                crate::upgrade_stock(&caller, &system(), params, &tx::iso(self.clock.get()))
+            }
+            "failRejected" => {
+                crate::fail_rejected(&caller, &system(), params, &tx::iso(self.clock.get()))
+            }
             "guardMarker" => crate::guard_marker(params),
             "guardRendering" => crate::guard_rendering(&caller, &system(), params),
-            "guardRenderingWrite" => crate::guard_rendering_write(&caller, &system(), params),
+            "guardRunWrite" => crate::guard_run_write(&caller, &system(), params),
+            "guardRenderingFields" => crate::guard_rendering_fields(&caller, &system(), params),
             "guardRunDelete" => crate::guard_run_delete(&caller, &system(), params),
+            "guardEditionDelete" => crate::guard_edition_delete(&caller, &system(), params),
+            "guardTemplateDelete" => crate::guard_template_delete(&caller, &system(), params),
             "guardRunCancel" => crate::guard_run_cancel(&caller, &system(), params),
             "checkRendering" => crate::check_rendering(&system(), params),
             "checkEdition" => crate::check_edition(&system(), params),
@@ -2958,6 +3362,7 @@ impl World {
         if self.depth.get() == 1 {
             self.commits.borrow_mut().clear();
         }
+        self.order_refs.replace(outer_refs);
         self.depth.set(self.depth.get() - 1);
         if self.depth.get() == 0
             && let Some(e) = self.poison.borrow_mut().take()
@@ -3001,6 +3406,7 @@ impl World {
         }
         if self.depth.get() == 0 {
             self.changes.borrow_mut().clear();
+            self.fresh_tickets.borrow_mut().clear();
         }
         self.transaction(|| self.run_op(identity, op, &params, false))
     }
@@ -3014,6 +3420,7 @@ impl World {
         f: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.changes.borrow_mut().clear();
+        self.fresh_tickets.borrow_mut().clear();
         self.transaction(|| {
             self.depth.set(self.depth.get() + 1);
             self.order_refs.borrow_mut().clear();
@@ -3092,7 +3499,7 @@ impl Host for Handle<'_> {
                 ));
             }
         }
-        let v = self.w.view(&self.who, id)?;
+        let v = self.w.view_with(&self.who, id, false)?;
         let ids: Vec<Value> = v["references"][end]
             .as_array()
             .cloned()
@@ -3170,6 +3577,9 @@ impl Host for Handle<'_> {
     }
     fn content_ticket(&self, id: &str) -> Result<String, String> {
         self.w.note(&self.who, "content_ticket", id);
+        if let Some(e) = self.w.ticket_fails.borrow().get(id) {
+            return Err(kerr(e, "the ticket fails (test)"));
+        }
         let mut st = self.w.st.borrow_mut();
         let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
         if !self.w.readable(&st, &self.who, o) {
@@ -3182,6 +3592,9 @@ impl Host for Handle<'_> {
         let ticket = format!("ct-{id}-{}", st.tickets.len() + st.next as usize);
         st.next += 1;
         st.tickets.insert(ticket.clone(), content);
+        if self.w.depth.get() > 0 {
+            self.w.fresh_tickets.borrow_mut().insert(ticket.clone());
+        }
         Ok(ticket)
     }
     fn clock_ms(&self) -> u64 {
@@ -3194,4 +3607,49 @@ impl Host for Handle<'_> {
         self.w.note(&self.who, "room_children", room);
         self.w.room_children(&self.who, room, limit, cursor)
     }
+
+    fn begin_transaction(&self, request: &Value) -> Result<Value, String> {
+        self.w.note(&self.who, "begin_transaction", "");
+        if self.read_only {
+            return Err(read_only());
+        }
+        self.w.begin_tx(&self.who, request)
+    }
+    fn end_transaction(&self, id: &str, request: &Value) -> Result<Value, String> {
+        let dry = if request["dry_run"] == true {
+            " dry_run"
+        } else {
+            ""
+        };
+        self.w
+            .note(&self.who, "end_transaction", &format!("{id}{dry}"));
+        if self.read_only {
+            return Err(read_only());
+        }
+        self.w.end_tx(&self.who, id, request)
+    }
+    fn rollback_transaction(&self, id: &str) -> Result<Value, String> {
+        self.w.note(&self.who, "rollback_transaction", id);
+        if self.read_only {
+            return Err(read_only());
+        }
+        self.w.rollback_tx(&self.who, id)
+    }
+    fn transactions(&self, request: &Value) -> Result<Value, String> {
+        self.w.note(&self.who, "transactions", "");
+        self.w.list_tx(&self.who, request)
+    }
+    fn fail(&self, id: &str, request: &Value) -> Result<Value, String> {
+        self.w.note(&self.who, "fail", id);
+        if self.read_only {
+            return Err(read_only());
+        }
+        self.w.module_fail(&self.who, id, request)
+    }
+}
+
+fn read_only() -> String {
+    json!({ "error_id": "module.read_only", "description": "a hook of this phase reads only",
+        "params": { "reason": "hook" } })
+    .to_string()
 }

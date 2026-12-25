@@ -17,8 +17,9 @@ The repository holds four Cargo projects with their own lock files and a module 
 Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
 for packing and type checks Node 22 and a checkout of
 [i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
-(`v0.13.0-alpha.1`; the module's `minKernel` is `0.13.0`; the component's copy of the module
-interface is in `ops/wit/`), and the published packages of the modules it
+(`v0.13.0-alpha.3`; the module's `minKernel` is `0.13.0-alpha.3` and its `kernelFeatures` are
+`failures` and `module-transactions`; the component's copy of the module interface is in
+`ops/wit/`), and the published packages of the modules it
 requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
 `tasks` 0.7.0-alpha.11 (`tasks-0.7.0-alpha.11.tar.gz` from the releases of i3cm-tasks).
 
@@ -81,7 +82,8 @@ cd ops && TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 The tests of `tpl-logic` run without a kernel (`ops/logic/src/tests/`). A fake `Host` serves
 prepared objects and records the orders. `World` is a stateful model of the kernel's rooms,
 placements, assignments, rights by part, frozen objects, part types and their texts and links,
-locks, orders checked on their end state, hooks and transactions without savepoints; it reads the
+locks, orders checked on their end state, hooks and transactions without savepoints, explicit
+transactions of module code with their pending state and locks, locks by filter; it reads the
 module's catalog, as the kernel's `typecat` writes it, from the file `TPL_CATALOG` names and
 fails every test that builds it when the variable or the file is missing. Profiles of other
 modules come from `fixtures/foreign-profiles.json`. That fixture also carries, in the catalog's
@@ -117,11 +119,12 @@ Test groups (files in `ops/logic/src/tests/`):
 | `spec.rs` | documents end to end against `World`: request with the edition in force, drone, the kernel's failure count and the task, the failure list, `state`, `retry`, `discard`, `runState`, freezing, every row of `tpl:keeper` |
 | `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
 | `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
-| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering`, `guardRenderingWrite` and `checkRendering`, `discard` with the carrier or the caller |
+| `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, a rendering attached by hand by an account the tenant gave `write` on it, `discard` with the carrier or the caller |
 | `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
 | `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
 | `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
-| `catalog.rs`, `world.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel |
+| `transactions.rs` | the test host's explicit transactions of module code (pending state, errors that leave the open order alone, locks, dry runs, the count of objects, hooks at the end) and `fail` from module code |
+| `catalog.rs`, `world.rs`, `world_tx.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel (`world_tx.rs`: transactions and locks by filter) |
 
 The Node test `test/module.test.mjs` also checks the declaration of the profiles, the hooks and the
 pages.
@@ -168,7 +171,7 @@ declarations of `@i3cm/ui`; `ui.import`, `ui.tag_name`). How the pages are built
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
-workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.1`, on GitHub-hosted runners:
+workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.3`, on GitHub-hosted runners:
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`

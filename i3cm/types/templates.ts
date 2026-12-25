@@ -305,6 +305,40 @@ export class Generated {
  * - `cause`: the kernel's `error_id` of the failure, if known.
  * When it was marked is the object's own creation time.
  */
+/**
+ * The state of `upgradeStock` at the server: the open transaction in which it brings one series
+ * over (`tx`), the series and since when. One object in the room `tpl`, and one more with `dry`
+ * for a dry run; only the module's carrier writes them, and a module administrator reads them.
+ */
+@ns("tpl") @noFreeze
+export class UpgradeState {
+  dry?: boolean;
+  tx?: string;
+  template?: string;
+  startedAt?: string;
+}
+
+/**
+ * A pickup ticket for the file of a template of 0.4 that `upgradeStock` took in one call, for the
+ * request of the series' transaction in a later call: a ticket module code takes is written in the
+ * open order and is found by a request of an explicit transaction only once that order is
+ * committed. `version` is the template's version it was taken for, `tries` counts the tickets
+ * refused before. One object per template in the room `tpl` (also written by a dry run, and kept
+ * for the real run), deleted once the end of the template's transaction committed and when the
+ * step of a real run ends; until then a rollback, an abort or a dry run leaves the ticket valid
+ * and it is sent again. Only the module's
+ * carrier writes them, and a ticket gives the file to whoever holds it: no profile of the module
+ * reads them, but an account with `read` on every type in `tpl` or with `history` there sees the
+ * ticket (valid for at most 24 hours).
+ */
+@ns("tpl") @noFreeze
+export class UpgradeTicket {
+  @indexed template!: string;
+  ticket!: string;
+  version!: Int;
+  tries!: Int;
+}
+
 @ns("tpl") @noFreeze
 export class UpgradeFailure {
   @indexed objectId!: string;
@@ -319,6 +353,16 @@ export class UpgradeFailure {
  */
 @ns("tpl") @requires(Rendering)
 export class Attempt {
+  note?: string;
+}
+
+/**
+ * Marks that a drone may work on a run. A drone may create it (and so lock runs with
+ * `tpl:RunPending`); `stepRun` and `failRun` accept only callers that may create it. It is never
+ * attached: its only purpose is the right.
+ */
+@ns("tpl") @requires(Run)
+export class RunAttempt {
   note?: string;
 }
 

@@ -10,7 +10,7 @@ const file = (name, content = "x") => ({ name, size: content.length, text: async
 const enc = encodeURIComponent;
 
 /** A template with a file (or without), its node files and the answers of the writes. */
-function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst" }, files = ["invoice.typ", "sample.json"], order, put, assets = [] } = {}) {
+function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst" }, files = ["invoice.typ", "sample.json"], order, put, assets = [], children } = {}) {
   // assets: [{id, name}], read as request reads them (reference end assets, then tpl:Asset.name)
   return fakeApi((req) => {
     if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/node?node=${enc(NODE)}`) return { body: { node: { node: NODE }, files } };
@@ -20,7 +20,8 @@ function server({ content = { filename: "invoice.typ", mediaType: "text/x-typst"
     if (req.method === "POST" && req.path === "/v1/orders") return order ? order(req) : { body: { txn: 9 } };
     if (req.method === "POST" && req.path === "/v1/tickets/release") return { body: { released: true } };
     if (req.method === "PUT" && req.path.startsWith("/v1/aspects/tpl%3Atemplates/file?")) return put ? put(req) : { body: {} };
-    if (req.method === "GET" && req.path === `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}`) return { body: [{ node: "c1", file: true, name: "invoice.typ" }, { node: `f:${ID}:assets`, file: false, name: "Files" }] };
+    if (req.method === "GET" && req.path.startsWith(`/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}`))
+      return children ? children(req) : { body: [{ node: "c1", file: true, name: "invoice.typ" }, { node: `f:${ID}:assets`, file: false, name: "Files" }] };
     if (req.method === "POST" && req.path === "/v1/objects/batch") {
       if (req.body.references) return { body: { objects: req.body.ids.includes(ID) ? [{ id: ID, references: { assets: assets.map((a) => a.id) } }] : [], missing: [] } };
       return { body: { objects: assets.filter((a) => req.body.ids.includes(a.id)).map((a) => ({ id: a.id, parts: [{ type: "tpl:Asset", attributes: { name: a.name } }] })), missing: [] } };
@@ -107,6 +108,47 @@ test("an asset is dropped into the folder found in children", async () => {
   const e = await mount("tpl-template-files", { api, context: ctx() });
   await pick(e, "asset", file("logo.png"));
   assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=logo.png`]);
+});
+
+test("the folder is found on a later page of children: the cursor I3cm-Next is passed back as it is", async () => {
+  // a short or empty page is not the end; the cursor is opaque
+  const pages = {
+    "": { body: [{ node: "c1", file: true, name: "invoice.typ" }], headers: { "I3cm-Next": "k:opaque/1" } },
+    "k:opaque/1": { body: [], headers: { "I3cm-Next": "k:opaque/2" } },
+    "k:opaque/2": { body: [{ node: `f:${ID}:assets`, file: false, name: "Files" }] },
+  };
+  const children = (req) => pages[new URLSearchParams(req.path.split("?")[1]).get("after") ?? ""] ?? { status: 400, body: { error_id: "after.unknown", description: "no such cursor" } };
+  const api = server({ children });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  await pick(e, "asset", file("logo.png"));
+  const kids = api.calls.filter((c) => c.path.includes("/children?"));
+  assert.deepEqual(kids.map((c) => c.path), [
+    `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}`,
+    `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}&after=${enc("k:opaque/1")}`,
+    `/v1/aspects/tpl%3Atemplates/children?node=${enc(NODE)}&after=${enc("k:opaque/2")}`,
+  ]);
+  assert.deepEqual(writes(api).map((c) => c.path), [`/v1/aspects/tpl%3Atemplates/drop?node=${enc(`f:${ID}:assets`)}&name=logo.png`]);
+});
+
+test("without the folder on any page: no drop", async () => {
+  const api = server({ children: () => ({ body: [{ node: "c1", file: true, name: "invoice.typ" }] }) });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  await pick(e, "asset", file("logo.png"));
+  assert.equal(api.calls.filter((c) => c.path.includes("/children?")).length, 1);
+  assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /missing in the view/);
+});
+
+test("a listing that never ends is read up to its cap, then refused on its own error", async () => {
+  // every page names a further one: after the cap the component stops, without a drop
+  let n = 0;
+  const api = server({ children: () => ({ body: [{ node: `c${n}`, file: true, name: "x.typ" }], headers: { "I3cm-Next": `k:${++n}` } }) });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  await pick(e, "asset", file("logo.png"));
+  assert.equal(api.calls.filter((c) => c.path.includes("/children?")).length, 20);
+  assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /not found within 20 pages/);
+  assert.doesNotMatch(textOf(e), /missing in the view/);
 });
 
 test("asset names follow the rule of request: exact, case matters, never template", async () => {

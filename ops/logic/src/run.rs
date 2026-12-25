@@ -11,8 +11,11 @@
 //!   drone's rights and notes what cannot be made (`tpl:RunMissing`); phase `create` makes up to
 //!   50 documents and moves the counters in the same order. Every call writes its work and the
 //!   state in one order, or nothing; `portion` is not read and the answer is never `repeated`.
-//!   An error found by one call is answered by the next, with `params.final: true` and an id of
-//!   [`FINAL_IDS`]; errors of the kernel pass unchanged.
+//!   An error found by one call is reported by the next: the module reports the failed attempt
+//!   to the kernel itself, final (`fail` with the drone's handle, which holds the lock; without
+//!   a lock with the carrier's), and answers `{"more": false}`. Only when that report fails does
+//!   the error go to the drone, with `params.final: true` and an id of [`FINAL_IDS`]; errors of
+//!   the kernel pass unchanged.
 //! * `failRun {id, tx?, kind, error} -> {}`: nothing to roll back.
 //! * `retryRun {run}`, `cancelRun {run}`, `runState {run, after?}`.
 //!
@@ -28,17 +31,17 @@ use crate::data::{self, Rule};
 use crate::hooks::{may_end_run, not_requester, run_missing};
 use crate::legacy;
 use crate::manage::kernel_resolves;
-use crate::parts::{end_text, failure, own_task, release_task};
+use crate::parts::{end_text, failure, final_report, own_task, release_task};
 use crate::request::{
-    Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops,
-    local_prefix, mark, prepare_data, unreadable,
+    LOCAL, Mark, Prepared, TemplateInfo, check_type, create_art, document_date, document_ops, mark,
+    prepare_data, unreadable,
 };
 use crate::series::{usable, worker_of};
 use crate::view::{attr, attr_i64, carries, has_text, part, refs, version};
 use crate::{
     EDITION, GENERATED, Host, LINK_RENDERING_RUN, LINK_RUN_EDITION, LINK_RUN_REQUESTER,
-    LINK_RUN_TEMPLATE, RENDERING, RENDERING_FAILURE, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
-    RUN_PENDING_FAILURE, RUN_REPORT, TEMPLATE, TEXT_MARK, TEXT_MISSING, TEXT_SELECTED,
+    LINK_RUN_TEMPLATE, RENDERING, RENDERING_FAILURE, RUN, RUN_ATTEMPT, RUN_CANCEL, RUN_MISSING,
+    RUN_PENDING, RUN_PENDING_FAILURE, RUN_REPORT, TEMPLATE, TEXT_MARK, TEXT_MISSING, TEXT_SELECTED,
     TEXT_SELECTION, bad_param, created, error, error_id, id_list, opt_str, required,
 };
 
@@ -122,6 +125,34 @@ pub fn step_error(kind: StepError, run: &str, count: usize) -> String {
         description,
         json!({ "run": run, "count": count, "final": true, "hint": hint }),
     )
+}
+
+/// The one place a run fails for good: the module reports the failed attempt to the kernel,
+/// final, with the caller's handle (the drone holds the lock by filter; a report of the carrier
+/// would meet that lock), and with the carrier's when the caller may not (a call by hand without
+/// a lock). An open failure counts as reported. Answers `{"more": false}`; when the report fails
+/// otherwise, the error itself (`params.final: true`), and the drone reports. Nothing of the run
+/// is written in the same call.
+fn fail_final(caller: &dyn Host, system: &dyn Host, run: &str, e: String) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+    let id = v["error_id"].as_str().unwrap_or("tpl.bad_run");
+    let description = v["description"].as_str().unwrap_or("");
+    let message: String = format!("{id}: {description}")
+        .chars()
+        .take(crate::parts::MAX_MESSAGE)
+        .collect();
+    let report = final_report(RUN_PENDING, &message);
+    let mut r = caller.fail(run, &report);
+    if matches!(&r, Err(x) if error_id(x).as_deref() == Some("rights.denied")) {
+        r = system.fail(run, &report);
+    }
+    match r {
+        Ok(_) => Ok(json!({ "more": false, "tx": null })),
+        Err(x) if error_id(&x).as_deref() == Some("failure.open") => {
+            Ok(json!({ "more": false, "tx": null }))
+        }
+        Err(_) => Err(e),
+    }
 }
 
 fn no_run(id: &str) -> String {
@@ -299,16 +330,15 @@ fn select(
                     q["after"] = json!(after);
                 }
                 let page = caller.query(type_, &q)?;
-                let ids = ids_of(&page);
-                if let Some(last) = ids.last() {
-                    after = last.clone();
-                }
-                out.extend(ids);
+                out.extend(ids_of(&page));
                 if already + out.len() > MAX_RUN_OBJECTS {
                     return Err(too_large());
                 }
-                if page.get("next").is_none_or(Value::is_null) {
-                    return Ok((out, None));
+                // the kernel's `next` and nothing else: a page may be short, even empty, and
+                // still go on (objects the caller cannot read are left out)
+                match page.get("next").and_then(Value::as_str) {
+                    Some(n) if !n.is_empty() => after = n.to_string(),
+                    _ => return Ok((out, None)),
                 }
             }
         }
@@ -389,6 +419,29 @@ fn run_template(system: &dyn Host, view: &Value) -> Result<TemplateInfo, String>
     })
 }
 
+/// The links of the mark of a run: the carrier sets them on every document, so each names a
+/// reference the mark's type declares, and the caller reads its target.
+fn mark_links_allowed(caller: &dyn Host, m: &crate::request::Mark) -> Result<(), String> {
+    let declared = format!("{}.", m.type_);
+    for (reference, to) in &m.links {
+        if !reference.starts_with(&declared) {
+            return Err(bad_param(
+                "mark",
+                "a link of mark names a reference its type does not declare",
+                "give references of the mark's type, as <type>.<field>",
+            ));
+        }
+        if !caller.may(to, "read").unwrap_or(false) {
+            return Err(error(
+                "tpl.mark_denied",
+                "you may not read the target of a link of the mark",
+                json!({ "reference": reference, "target": to, "hint": "link the mark only to objects you may read" }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn start_run(
     caller: &dyn Host,
     system: &dyn Host,
@@ -438,9 +491,12 @@ pub fn start_run(
             json!({ "type": m.type_, "room": room, "hint": "give the carrier tpl:system create on the mark's type there" }),
         ));
     }
+    if let Some(m) = &mark {
+        mark_links_allowed(caller, m)?;
+    }
     let selection = selection_of(params)?;
     let (ids, next) = select(caller, &template, &selection, "", 0)?;
-    let local = format!("{}-run", local_prefix("startRun", &caller.me(), params));
+    let local = format!("{LOCAL}-run");
     let mut values = json!({ "requestedAt": now, "total": ids.len(), "targetRoom": room,
         "documentDate": date });
     if let Some(n) = &next {
@@ -675,7 +731,7 @@ pub fn step_run(
         return Err(no_run(id));
     }
     if !caller
-        .may(id, &format!("write@{RUN_PENDING}"))
+        .may(id, &format!("create@{RUN_ATTEMPT}"))
         .unwrap_or(false)
     {
         // a run whose work is done answers so to the drone that may read it
@@ -685,7 +741,7 @@ pub fn step_run(
         return Err(no_run(id));
     }
     if !is_new(&view) {
-        return Err(bad_run(id));
+        return fail_final(caller, system, id, bad_run(id));
     }
     let done_answer = json!({ "more": false, "tx": null });
     if !carries(&view, RUN_PENDING) {
@@ -718,7 +774,7 @@ pub fn step_run(
             )
         });
         if phase != "check" || done >= selected.len() || count >= MAX_MISSING || room_problem {
-            return Err(e);
+            return fail_final(caller, system, id, e);
         }
     }
     let mark_param: Option<Value> = if has_text(&view, TEXT_MARK) {
@@ -799,11 +855,6 @@ pub fn step_run(
     let date = attr(&view, RUN, "documentDate")
         .map(String::from)
         .unwrap_or_else(|| now[..10.min(now.len())].to_string());
-    let prefix = local_prefix(
-        "stepRun",
-        &caller.me(),
-        &json!({ "id": id, "at": run_created }),
-    );
     let mut ops = vec![];
     let mut pos = run_created;
     while pos < selected.len() && pos < run_created + CREATE_PORTION {
@@ -812,14 +863,20 @@ pub fn step_run(
         }
         let object = &selected[pos];
         let ids = vec![object.clone()];
+        // an object that cannot be read is noted, whatever the data rule (an operation as data
+        // rule would otherwise get the error unchanged and not final)
         let read = if caller.get(object).is_err() {
             Err(not_readable(object))
         } else {
             data::read(caller, &template.rule, &ids)
         };
+        let gone = read
+            .as_ref()
+            .err()
+            .is_some_and(|e| error_id(e).as_deref() == Some("tpl.not_readable"));
         let prepared: Prepared = match prepare_data(&template, read, None) {
             Ok(p) => p,
-            Err(e) if matches!(template.rule, Rule::Op { .. }) => return Err(e),
+            Err(e) if !gone && matches!(template.rule, Rule::Op { .. }) => return Err(e),
             Err(e) => {
                 // something that was there in phase check is gone: note it, write nothing else
                 let eid = error_id(&e).unwrap_or_default();
@@ -836,7 +893,7 @@ pub fn step_run(
                 );
             }
         };
-        let local = format!("{prefix}-d{pos}");
+        let local = format!("{LOCAL}-d{pos}");
         let mut doc = document_ops(
             &local, &room, &template, &ids, &prepared, &requester, now, &date,
         );
@@ -868,7 +925,7 @@ pub fn step_run(
 pub fn fail_run(caller: &dyn Host, _system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the run")?;
     if !caller
-        .may(id, &format!("write@{RUN_PENDING}"))
+        .may(id, &format!("create@{RUN_ATTEMPT}"))
         .unwrap_or(false)
     {
         return Err(no_run(id));

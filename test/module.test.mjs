@@ -26,30 +26,34 @@ function stripComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1");
 }
 
-/** The pages of module.ts: name, level, titleKey and the text of requires. */
+/** The pages of module.ts: name, level, titleKey, icon (if any) and the text of requires. */
 function pages() {
   const code = stripComments(moduleTs);
   const m = /^export\s+const\s+pages\b[\s\S]*?\n\];/m.exec(code);
   assert.ok(m, "module.ts declares pages");
-  return [...m[0].matchAll(/\{\s*name:\s*"([^"]+)",\s*level:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*titleKey:\s*"([^"]+)",\s*requires:\s*(\{[^\n]*\})\s*\}/g)]
-    .map(([, name, level, title, titleKey, requires]) => ({ name, level, title, titleKey, requires: requires.replace(/\s+/g, " ") }));
+  return [...m[0].matchAll(/\{\s*name:\s*"([^"]+)",\s*level:\s*"([^"]+)",\s*title:\s*"([^"]+)",\s*titleKey:\s*"([^"]+)",\s*(?:icon:\s*"([^"]+)",\s*)?requires:\s*(\{[^\n]*\})\s*\}/g)]
+    .map(([, name, level, title, titleKey, icon, requires]) => ({ name, level, title, titleKey, ...(icon ? { icon } : {}), requires: requires.replace(/\s+/g, " ") }));
 }
 
-test("the pages main, renderings and config with level, titleKey and requires", () => {
+test("the pages main, renderings and config with level, titleKey, icon and requires", () => {
   assert.deepEqual(pages(), [
-    { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main",
+    { name: "main", level: "work", title: "Maintain templates", titleKey: "tpl-page-main", icon: "templates.svg",
       requires: '{ may: { art: "write", type: "tpl:Template", room: "tpl" } }' },
-    { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings",
+    { name: "renderings", level: "work", title: "Handle failed documents", titleKey: "tpl-page-renderings", icon: "failed.svg",
       requires: '{ profiles: ["steward"] }' },
     { name: "config", level: "moduleadmin", title: "Template settings", titleKey: "tpl-page-config",
       requires: '{ may: { art: "write", type: "tpl:Config", room: "tpl" } }' },
   ]);
+  // a work page names an icon of the module (typecat refuses one without: page.no_icon)
+  for (const p of pages().filter((p) => p.level === "work"))
+    assert.ok(p.icon && existsSync(path.join(root, "i3cm/ui/icons", p.icon)), `${p.name}: i3cm/ui/icons/${p.icon}`);
   // the module and its operations crate carry one version
   const crate = read("ops/Cargo.toml").match(/^version = "([^"]+)"/m)[1];
   assert.match(crate, /^0\.5\.0-/);
   assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
-  // the field takes MAJOR.MINOR.PATCH; the pre-release 0.13.0-alpha.1 of the kernel counts as 0.13.0
-  assert.match(moduleTs, /minKernel: "0\.13\.0"/);
+  // the first kernel release with the features the module needs (a pre-release, ordered as SemVer)
+  assert.match(moduleTs, /minKernel: "0\.13\.0-alpha\.3"/);
+  assert.match(moduleTs, /kernelFeatures: \["failures", "module-transactions"\]/);
 });
 
 /** The profiles of module.ts: name, assign and their rows as written. */
@@ -176,7 +180,12 @@ test("hooks: no phase commit, no freeze guard, the checks at the end of the tran
   assert.ok(hooks.length > 0);
   assert.ok(hooks.every((h) => !h.line.includes('phase: "commit"')), "no hook of phase commit");
   const ops = new Set(hooks.map((h) => h.op));
-  for (const gone of ["guardFreeze", "guardEditionDelete"]) assert.ok(!ops.has(gone), `no ${gone}`);
+  assert.ok(!ops.has("guardFreeze"), "no guardFreeze");
+  // the kernel lets a frozen object be deleted as a whole (0.13.0-alpha.2): the module guards
+  // published editions and proofs itself
+  for (const [type, op] of [["tpl:Edition", "guardEditionDelete"], ["tpl:Template", "guardTemplateDelete"]])
+    assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('on: "delete"') && h.line.includes('phase: "before"')), `${op} before deleting ${type}`);
+  assert.ok(hooks.some((h) => h.op === "guardEditionDelete" && h.line.includes('type: "tpl:Edition"') && h.line.includes('on: "hide"') && h.line.includes('phase: "before"')), "guardEditionDelete before hiding an edition");
   for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"]]) {
     assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('phase: "transaction"')), `${op} on ${type} at the end of the transaction`);
   }
@@ -201,4 +210,17 @@ test("only the keeper deletes tpl:Rendering or freezes tpl:Edition; runner and p
   assert.equal(by("runner").assign, "person");
   assert.equal(by("producer").assign, "account");
   assert.deepEqual(by("user").rows, ['{ sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired"], room: "tpl" }']);
+});
+
+test("the drone profiles hold no write right and lock through their marker type", () => {
+  const code = stripComments(moduleTs);
+  const all = profiles();
+  const by = (n) => all.find((p) => p.name === n);
+  for (const name of ["renderer", "producer"]) {
+    for (const r of by(name).rows) assert.doesNotMatch(r, /"write"/, `${name}: ${r}`);
+  }
+  assert.ok(by("renderer").rows.some((r) => /"create"/.test(r) && /"tpl:Attempt"/.test(r)));
+  assert.ok(by("producer").rows.some((r) => /"create"/.test(r) && /"tpl:RunAttempt"/.test(r)));
+  assert.doesNotMatch(code, /guardRenderingWrite/);
+  assert.match(code, /\{ type: "tpl:RunAttempt", on: "create", phase: "before", op: "guardMarker" \}/);
 });

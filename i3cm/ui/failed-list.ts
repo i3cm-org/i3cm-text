@@ -320,12 +320,12 @@ export class FailedListElement extends I3cmElement {
     return [...new Set(all)].filter((id) => this.selected.has(id));
   }
 
-  /** `retry` or `discard` for the selection, 50 per call, one call after the other. */
   /** Whether the kernel holds the failure of the document: it is resolved in its failure list. */
   private byKernel(id: string): boolean {
     return !!(this.rows.get(id) ?? (this.pinned?.id === id ? this.pinned : undefined))?.kernel;
   }
 
+  /** `retry` or `discard` for the selection, 50 per call, one call after the other. */
   async act(op: "retry" | "discard"): Promise<void> {
     const ids = this.chosen();
     if (!ids.length || this.busy) return;

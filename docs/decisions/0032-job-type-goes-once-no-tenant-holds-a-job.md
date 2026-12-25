@@ -23,6 +23,10 @@ someone else, one marked as failed.
 4. A later version removes the types. An instance updates to it only when every tenant answers
    `jobType: "free"`.
 
+Note (`tpl` 0.5.0-alpha.2): since kernel 0.13.0-alpha.2 a frozen object may be deleted as a whole,
+so a frozen job is taken apart like any other and point 3 no longer applies; its mark no longer
+names the type. `jobs.frozen` stays in the answer as a part of `jobs.left`.
+
 ## Alternatives considered
 
 - **Remove the types in 0.4:** a tenant with a frozen or marked job could not update at all.

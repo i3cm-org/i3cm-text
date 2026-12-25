@@ -8,7 +8,7 @@ goes through the kernel's API; three pages of the module in the browser frame he
 ("Template settings"). The kernel's own tenant administrator guide explains profiles, assignments
 and drone accounts in general.
 
-This page describes version 0.5.0-alpha.1, for kernel 0.13.0-alpha.1 or later.
+This page describes version 0.5.0-alpha.2, for kernel 0.13.0-alpha.3 or later.
 
 | Page | Content |
 |---|---|
@@ -45,14 +45,16 @@ Then read the last answer and act on it:
   `{"retryFailed": true}`.
 - **`activeRoom`**: the room `tpl/active` of 0.4 is gone, or kept because it still holds
   assignments. **Assign `tpl:user` again** at `tpl` or at a room below it; then end the
-  assignments at `tpl/active` and run `upgradeStock` again.
+  assignments at `tpl/active` and run `upgradeStock` again. `tpl:issuer`, `tpl:runner` and
+  `tpl:generatedReader` name no room, as in 0.4: assigned at the root with the profile's rooms they
+  act nowhere; assign them at the rooms where documents are made (or lie).
 - **`documents.rejected`**: documents that waited for a template that changed after the request, or
-  that was a draft. Retry them with the edition in force before the drones run:
-  `tpl:retry {"documents": [...], "edition": "current"}` (publish a draft first).
+  that was a draft. Retry them with the edition in force before the schedule reports them as
+  failed: `tpl:retry {"documents": [...], "edition": "current"}` (publish a draft first); after
+  that, `tpl:admin` retries them in the kernel's failure list.
 - **`runs.closed`**: batch runs of 0.4 that were not through; have them started again.
-- **`stock`**: `"converted"` once everything is brought over. In a tenant with more than 1 000
-  series, documents or runs the report cannot say so (`series.more: true`); look at
-  `templates.left` and `documents.left` instead.
+- **`stock`**: `"converted"` once everything is brought over. The report counts the whole stock,
+  in sections over as many calls as it needs.
 
 What changes for the people in the tenant:
 
@@ -136,9 +138,9 @@ lets the steward read the series and editions in `tpl`.
 | The kernel's failure list (contexts `tpl:render`, `tpl:run`) | `tpl:admin` (it holds `delete` on the failure types at the root), assigned to a person: the kernel shows its failure list to no drone and refuses a drone retry and discard (`rights.denied`) | **Retry**: the document waits again and a drone takes it; a run goes on. **Discard**: the empty document stays with a task "empty document after a discard: whoever may delete documents in its room deletes it" (the module deletes nothing inside the kernel's order); a run is closed |
 | The module's operations and the page "Handle failed documents" | `tpl:steward` in its rooms | `tpl:retry` for documents the kernel does not hold (rejected from the stock), with `edition` `same`, `current` or a published edition; `tpl:discard` for documents still waiting; `tpl:retryRun`, `tpl:cancelRun` for runs. A document with the kernel's failure is refused with `tpl.kernel_resolves` |
 
-A document rejected at the request (data too large, a reference end too long) waits until a drone
-of its worker reports it; it holds no data and cannot be retried: discard it, and whoever needs it
-asks again with less data.
+A document rejected at the request (data too large, a reference end too long) is reported to the
+kernel as failed by the schedule `failRejected` within a minute; it holds no data and cannot be
+retried: discard it, and whoever needs it asks again with less data.
 
 **The page "Handle failed documents"** is listed for every holder of `tpl:steward` and shows the
 failed documents of the rooms where the steward reads them.

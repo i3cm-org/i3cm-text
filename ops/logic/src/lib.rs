@@ -34,6 +34,7 @@ pub mod request;
 pub mod rooms;
 pub mod run;
 pub mod series;
+pub mod tx;
 pub mod upgrade;
 pub mod view;
 
@@ -42,10 +43,12 @@ use serde_json::{Value, json};
 pub use drone::{render_input, store};
 pub use edition::{check, clone_as_new, discard_draft, draft, proof, publish, retire, revive};
 pub use hooks::{
-    check_edition, check_rendering, check_run, check_template, guard_marker, guard_rendering,
-    guard_rendering_write, guard_run_cancel, guard_run_delete, on_failure, on_resolve,
+    check_edition, check_rendering, check_run, check_template, guard_edition_delete, guard_marker,
+    guard_rendering, guard_rendering_fields, guard_run_cancel, guard_run_delete, guard_run_write,
+    guard_template_delete, on_failure, on_resolve,
 };
 pub use manage::{discard, retry, state};
+pub use parts::fail_rejected_op as fail_rejected;
 pub use request::request;
 pub use run::{cancel_run, fail_run, retry_run, run_state, start_run, step_run};
 pub use upgrade::upgrade_stock;
@@ -67,11 +70,21 @@ pub const RUN_MISSING: &str = "tpl:RunMissing";
 pub const RUN_REPORT: &str = "tpl:RunReport";
 pub const RUN_CANCEL: &str = "tpl:RunCancel";
 pub const ATTEMPT: &str = "tpl:Attempt";
+/// Marks who may lock runs by filter and call `stepRun` and `failRun` (never attached).
+pub const RUN_ATTEMPT: &str = "tpl:RunAttempt";
+/// The version of the module, as it reports failures to the kernel (`toolVersion` of `fail`).
+pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The tool the module names in its reports to the kernel (`tool` of `fail`).
+pub const MODULE_TOOL: &str = "tpl";
 pub const RESOLVE: &str = "tpl:Resolve";
 pub const CONFIG: &str = "tpl:Config";
 pub const RUN: &str = "tpl:Run";
 pub const GENERATED: &str = "tpl:Generated";
 pub const UPGRADE_FAILURE: &str = "tpl:UpgradeFailure";
+/// The state of `upgradeStock` at the server: the open transaction of the series it brings over.
+pub const UPGRADE_STATE: &str = "tpl:UpgradeState";
+/// A ticket for the file of a template of 0.4 that `upgradeStock` took for a later call.
+pub const UPGRADE_TICKET: &str = "tpl:UpgradeTicket";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
 pub const JOB: &str = "tpl:Job";
 /// Kept until 0.4 for the stock of 0.2: only read and taken apart by `upgradeStock`.
@@ -182,6 +195,43 @@ pub trait Host {
     fn clock_ms(&self) -> u64 {
         0
     }
+    /// Open an explicit transaction for this module and the handle's account: `request` is
+    /// `{"ttl", "expect"}` (both optional). Answers the transaction (`id`, `state`, `deadline`,
+    /// …). It stays open when the operation fails; its requests are orders with
+    /// `"transaction": "<id>"` (see `order`). Its errors come back as errors the code may catch;
+    /// they do not abort the open order.
+    fn begin_transaction(&self, _request: &Value) -> Result<Value, String> {
+        Err(no_transactions())
+    }
+    /// End transaction `id`: `request` is `{"expect", "dry_run"}` (both optional). Runs at once,
+    /// beside the open order, and stays committed when the open order fails later.
+    fn end_transaction(&self, _id: &str, _request: &Value) -> Result<Value, String> {
+        Err(no_transactions())
+    }
+    /// Throw transaction `id` away; answers the transaction.
+    fn rollback_transaction(&self, _id: &str) -> Result<Value, String> {
+        Err(no_transactions())
+    }
+    /// The transactions of this module and the handle's account, newest first: `request` is
+    /// `{"state"}` (optional). Answers `{"items": [...]}`.
+    fn transactions(&self, _request: &Value) -> Result<Value, String> {
+        Err(no_transactions())
+    }
+    /// A failed attempt of processing work on object `id`: `request` is `{"type", "message",
+    /// "final", "tool", "toolVersion", "log"}`. Counted at once, beside the open order, and stays
+    /// counted when the operation fails afterwards. Answers `{"attempts", "retries", "failed",
+    /// "counted", "failureType", "retryAfter"}`.
+    fn fail(&self, _id: &str, _request: &Value) -> Result<Value, String> {
+        Err(no_transactions())
+    }
+}
+
+fn no_transactions() -> String {
+    error(
+        "tpl.no_call",
+        "transactions and failures are not offered here",
+        json!({}),
+    )
 }
 
 /// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`, `hint`
@@ -217,15 +267,17 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.draft_exists"
         | "tpl.no_draft"
         | "tpl.purpose_taken"
-        | "tpl.rendering_readonly"
         | "tpl.not_retryable"
         | "tpl.kernel_resolves"
         | "tpl.run_by_module_only"
+        | "tpl.rendering_by_module_only"
         | "tpl.not_readable"
         | "tpl.mark_denied"
         | "tpl.bad_run"
         | "tpl.run_unavailable"
-        | "tpl.rejected" => 409,
+        | "tpl.rejected"
+        | "tpl.edition_frozen"
+        | "tpl.series_published" => 409,
         "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"

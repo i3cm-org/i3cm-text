@@ -159,6 +159,11 @@ pub(crate) fn error_text(host: &dyn Host, view: &Value, id: &str) -> Option<Stri
 }
 
 /// The values that end every field of 0.4 at a rendering (written by the step `documents`).
+/// The field of 0.4 of a template cleared: the series counts as brought over by its editions.
+pub(crate) fn clear_template_status() -> Value {
+    json!({ STATUS: null })
+}
+
 pub(crate) fn clear_rendering_values() -> Value {
     json!({ STATE: null, ATTEMPTS: null, ERROR_ID: null, TEMPLATE_HASH: null })
 }

@@ -65,9 +65,10 @@ pub(super) fn store(w: &World, doc: &str) -> Result<Value, String> {
     )
 }
 
-/// A failed attempt the drone reports to the kernel; `failed` gives up at once (`final`).
+/// A failed attempt the drone reports to the kernel under its lock of the document; `failed`
+/// gives up at once (`final`).
 pub(super) fn fail(w: &World, doc: &str, status: &str) -> Result<Value, String> {
-    w.fail(DRONE, doc, RENDERING, MESSAGE, status == "failed")
+    w.fail_locked(DRONE, doc, RENDERING, MESSAGE, status == "failed")
 }
 
 pub(super) fn input(w: &World, who: &str, doc: &str) -> Result<Value, String> {
@@ -213,7 +214,7 @@ fn t03(cat: &Catalog) {
     assert_eq!(e["params"]["rejectedWith"], "tpl.data_too_large");
     let message = format!("tpl.rejected: {}", e["description"].as_str().unwrap());
     assert!(message.len() <= 1000);
-    ok(w.fail(DRONE, &d, RENDERING, &message, true));
+    ok(w.fail_locked(DRONE, &d, RENDERING, &message, true));
     let o = w.obj(&d).unwrap();
     assert!(o.carries(RENDERING_FAILURE));
     assert_eq!(o.parts[TASK]["role"], "tpl:steward");
@@ -332,17 +333,12 @@ fn t07(cat: &Catalog) {
     let w = &s.w;
     let d = ask(&s, "N", &s.doc);
     let lists = |who: &str| -> Vec<&'static str> {
-        [
-            "toRender",
-            "toRenderOffice",
-            "toRenderLatex",
-            "openRenderings",
-        ]
-        .into_iter()
-        .filter(|f| listed(w, who, f).contains(&d))
-        .collect()
+        ["toRender", "toRenderOffice", "toRenderLatex", "rejected"]
+            .into_iter()
+            .filter(|f| listed(w, who, f).contains(&d))
+            .collect()
     };
-    assert_eq!(lists(DRONE), vec!["toRender", "openRenderings"]);
+    assert_eq!(lists(DRONE), vec!["toRender"]);
     // a person does not see the part
     assert!(lists("N").is_empty());
     // frozen before the module made them `@noFreeze`: in no list
@@ -520,6 +516,8 @@ fn t14(cat: &Catalog) {
     let d = ask(&s, "N", &s.doc);
     assert!(w.lockable(DRONE, "tpl:toRender").contains(&d));
     ok(fail(w, &d, "retry"));
+    // the next lock after the waiting time
+    w.advance_ms(60_000);
     let r = ok(fail(w, &d, "retry"));
     assert_eq!(r["failed"], false);
     assert_eq!(r["attempts"], 2);
@@ -551,7 +549,7 @@ fn t14(cat: &Catalog) {
     assert!(carries(w, &d, TASK));
     // a message without an error id in front
     let d = ask(&s, "N", &s.doc);
-    ok(w.fail(DRONE, &d, RENDERING, "the worker crashed", true));
+    ok(w.fail_locked(DRONE, &d, RENDERING, "the worker crashed", true));
     let st = ok(w.call("N", "state", json!({ "document": d })));
     assert_eq!(st["failure"]["errorId"], "tpl.render_failed");
     assert_eq!(
@@ -681,7 +679,8 @@ fn failure_list(cat: &Catalog) {
 }
 
 /// A tenant administrator (a guardian, who passes every right) asks for a document and changes
-/// the document's own parts; the rendering stays the module's. A drone changes nothing of it.
+/// the document's own parts; a change of the rendering is held to its rules. A drone writes
+/// nothing of it: it holds no write right.
 fn guardian_writes(cat: &Catalog) {
     let s = world(cat);
     let w = &s.w;
@@ -697,34 +696,16 @@ fn guardian_writes(cat: &Catalog) {
         GUARD,
         json!([{ "op": "attach", "id": d, "type": "x:Tag", "values": {} }]),
     ));
-    for (who, op) in [
-        (
-            GUARD,
-            json!({ "op": "update", "id": d, "types": { RENDERING: { "worker": "templates-latex" } } }),
-        ),
-        (
-            GUARD,
-            json!({ "op": "text", "id": d, "textType": TEXT_DATA, "content": "{}" }),
-        ),
-        (
-            DRONE,
-            json!({ "op": "update", "id": d, "types": { RENDERING: { "worker": "templates-latex" } } }),
-        ),
-        (
-            DRONE,
-            json!({ "op": "text", "id": d, "textType": TEXT_DATA, "content": "{}" }),
-        ),
-    ] {
-        let e = err(w.order_as(who, json!([op])));
-        assert!(
-            ["tpl.rendering_readonly", "rights.denied"].contains(&eid(&e)),
-            "{who}: {e}"
-        );
-    }
-    assert_eq!(w.obj(&d).unwrap().parts[RENDERING]["worker"], "templates");
-    // every form of the id the kernel reads as a UUID is the existing document, not a local name
+    // the worker of the edition is an invariant of the rendering
+    let e = err(w.order_as(
+        GUARD,
+        json!([{ "op": "update", "id": d, "types": { RENDERING: { "worker": "templates-latex" } } }]),
+    ));
+    assert_eq!(eid(&e), "tpl.broken_rendering");
+    // the kernel refuses the drone, before any hook, in every form of the id it reads as a UUID
     let simple = d.replace('-', "");
     for addr in [
+        d.clone(),
         simple.clone(),
         simple.to_uppercase(),
         d.to_uppercase(),
@@ -738,10 +719,13 @@ fn guardian_writes(cat: &Catalog) {
             json!({ "op": "link", "reference": "tpl:Rendering.template", "from": addr, "to": s.t }),
             json!({ "op": "unlink", "id": addr, "end": "template", "reference": "tpl:Rendering.template", "to": s.t }),
         ] {
+            w.clear_calls();
             let e = err(w.order_as(DRONE, json!([op])));
+            assert_eq!(eid(&e), "rights.denied", "{addr}: {op}: {e}");
             assert!(
-                ["tpl.rendering_readonly", "rights.denied"].contains(&eid(&e)),
-                "{addr}: {op}: {e}"
+                !w.calls().iter().any(|c| c.contains(" hook ")),
+                "no hook ran: {:?}",
+                w.calls()
             );
         }
     }
@@ -755,6 +739,40 @@ fn guardian_writes(cat: &Catalog) {
     );
 }
 
+/// The drone locks documents by its filter through the right to create `tpl:Attempt`, and
+/// reports one counted failure per lock without any write right.
+fn drone_locks_and_reports(cat: &Catalog) {
+    let s = world(cat);
+    let w = &s.w;
+    let d = ask(&s, "N", &s.doc);
+    assert!(
+        !w.handle(DRONE)
+            .may(&d, &format!("write@{RENDERING}"))
+            .unwrap()
+    );
+    let (lock, taken) = w.lock(DRONE, "tpl:toRender");
+    assert!(taken.contains(&d));
+    let r = ok(w.fail(DRONE, &d, RENDERING, MESSAGE, false));
+    assert_eq!(
+        (r["counted"].clone(), r["attempts"].clone()),
+        (json!(true), json!(1))
+    );
+    let r = ok(w.fail(DRONE, &d, RENDERING, MESSAGE, true));
+    assert_eq!(r["counted"], false, "one counted attempt per lock");
+    assert!(!carries(w, &d, RENDERING_FAILURE));
+    // another account's report while the lock holds: lock.held
+    w.guardian("D2");
+    assert_eq!(
+        eid(&err(w.fail("D2", &d, RENDERING, MESSAGE, false))),
+        "lock.held"
+    );
+    w.unlock(&lock);
+    // without a lock and without write: refused
+    assert_eq!(
+        eid(&err(w.fail(DRONE, &d, RENDERING, MESSAGE, false))),
+        "rights.denied"
+    );
+}
 /// T21, T22: who ends what.
 fn t21(cat: &Catalog) {
     let s = world(cat);
@@ -897,6 +915,25 @@ fn t24(cat: &Catalog) {
 
 /// T28, T29: what the profiles read.
 fn t28(cat: &Catalog) {
+    // no profile of the module but the carrier's reads the tickets upgradeStock keeps: a ticket
+    // gives the file to whoever holds it
+    for p in cat
+        .profiles
+        .iter()
+        .filter(|p| p.name.starts_with("tpl:") && p.name != KEEPER)
+    {
+        for r in &p.rights {
+            assert!(
+                !(r.art.iter().any(|a| a == "read" || a == "history")
+                    && r.types
+                        .iter()
+                        .any(|t| t == crate::UPGRADE_TICKET || t == "*")),
+                "{} reads {}",
+                p.name,
+                crate::UPGRADE_TICKET
+            );
+        }
+    }
     let s = world(cat);
     let w = &s.w;
     let d = failed(&s, "N", &s.doc);
@@ -1064,6 +1101,7 @@ fn cases() -> Vec<Case> {
         ("T34", t34),
         ("failure list", failure_list),
         ("guardian", guardian_writes),
+        ("drone locks", drone_locks_and_reports),
         ("editions", super::editions::lifecycle),
         ("proofs", super::editions::proofs),
         ("run", super::runs::run_lifecycle),
@@ -1076,6 +1114,7 @@ fn cases() -> Vec<Case> {
         ("U-runs", super::upgrade::runs_case),
         ("U-request-rooms", super::upgrade::request_rooms_case),
         ("U-stock", super::upgrade::stock_case),
+        ("U-tx", super::upgrade::tx_case),
     ]
 }
 

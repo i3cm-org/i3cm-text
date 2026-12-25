@@ -2,17 +2,21 @@
 //!
 //! `before` hooks, in the identity of the order:
 //!
-//! * `guardMarker`, on creating or attaching `tpl:Attempt` or `tpl:Resolve`: the two types exist
-//!   so that `may(id, "create@…")` can ask for a right on a document; attached, they would answer
+//! * `guardMarker`, on creating or attaching `tpl:Attempt`, `tpl:RunAttempt` or `tpl:Resolve`:
+//!   the types exist so that `may(id, "create@…")` can ask for a right on a document or a run
+//!   (and the kernel lets whoever may create them lock by filter); attached, they would answer
 //!   `false` for everyone.
 //! * `guardRendering`, on attaching `tpl:Rendering` to an existing object: whoever attaches it
 //!   must read and write the document, and the document has no content and no `tpl:Generated`.
-//! * `guardRenderingWrite`, on `update`, `text` and the links of `tpl:Rendering`, and on `update`
-//!   of `tpl:RunPending`: only the module's carrier changes them once written. An account that
-//!   holds `write` on `tpl:Rendering` (the drones, for the kernel's failure count) is refused
-//!   (`tpl.rendering_readonly`); an account without it cannot change an existing rendering anyway,
-//!   so whoever creates a document writes its rendering in the same order.
+//! * `guardRunWrite`, on every write at a run: only the module's carrier writes its parts
+//!   (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); a task or a mark at the run
+//!   is free (`tpl.run_by_module_only`).
 //! * `guardRunDelete`, on deleting a run: only the carrier (`tpl.run_by_module_only`).
+//! * `guardEditionDelete`, on deleting or hiding an edition: a frozen one (published or proof)
+//!   only the carrier (`tpl.edition_frozen`); an edition the carrier cannot read is refused with
+//!   the kernel's error.
+//! * `guardTemplateDelete`, on deleting a series: one with a frozen edition only the carrier
+//!   (`tpl.series_published`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
 //!
@@ -27,8 +31,9 @@
 //!   frozen.
 //! * `checkTemplate`: `current` names a published edition of the series, at most one draft,
 //!   numbers unique, `purpose` unique among the series in use in the room, `retiredBy` a writer.
-//! * `checkRun`: runs are written by the carrier only, except attaching `tpl:RunCancel`, the
-//!   kernel's failure type and the end of a link when a document of the run is deleted.
+//! * `checkRun`: a run is created by the carrier only, and `tpl:RunPending` comes off past the
+//!   carrier only with the kernel's failure type (the failure list discards the run); what else
+//!   only the carrier writes, `guardRunWrite` refuses before the write.
 //!
 //! `after` hooks:
 //!
@@ -36,9 +41,12 @@
 //!   or for the requester and the role (a run).
 //! * `onResolve`, when a failure type or the processing type comes off: takes the module's task
 //!   off; after the kernel discarded a document's rendering, leaves the empty document with a
-//!   task (nothing is deleted inside the kernel's order).
+//!   task (nothing is deleted inside the kernel's order); after a retry of a document the module
+//!   rejected, makes it from the edition in force again where the reason can be mended. It reads
+//!   nothing for an ordinary write.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -52,8 +60,8 @@ use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, room
 use crate::{
     DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING, RENDERING_FAILURE, RESOLVE,
     RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
-    RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MISSING, TEXT_REJECTED, error,
-    required,
+    RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MARK, TEXT_MISSING,
+    TEXT_REJECTED, TEXT_SELECTED, TEXT_SELECTION, error, required,
 };
 
 /// The values of `rejectedWith` that `request` itself writes.
@@ -123,16 +131,111 @@ fn run_by_module_only(id: &str) -> String {
     )
 }
 
-/// The texts of `tpl:Rendering`.
-const RENDERING_TEXTS: [&str; 3] = [TEXT_DATA, TEXT_REJECTED, crate::legacy::TEXT_ERROR];
+/// The parts of a run that only the module's carrier writes.
+const RUN_PARTS: [&str; 4] = [RUN, RUN_PENDING, RUN_MISSING, RUN_REPORT];
+/// The texts of those parts.
+const RUN_TEXTS: [&str; 4] = [TEXT_SELECTED, TEXT_SELECTION, TEXT_MARK, TEXT_MISSING];
 
-/// The object id an address in an operation names, in the canonical form (lower case, with
-/// hyphens), when the kernel would read it as a UUID: the forms its UUID parser takes are 32 hex
-/// digits, 36 with hyphens, the latter in braces, or after `urn:uuid:` (in any case). Anything
-/// else is the local name of an object the order created. The kernel looks up local names first;
-/// a local name that has the form of a UUID counts as an object id here, which is the safe side.
-pub(crate) fn parse_uuid(s: &str) -> Option<String> {
-    let b = s.as_bytes();
+/// `before` hook at `tpl:Run` on `create`, `attach`, `detach`, `update`, `text` and the links
+/// `template`, `edition`, `requestedBy`: only the module's carrier writes the parts of a run. The
+/// kernel calls it for every write at a run, whichever part it touches; writes to other parts (a
+/// task, a mark, the failure the kernel notes, `tpl:RunCancel`, which `guardRunCancel` decides)
+/// pass.
+pub fn guard_run_write(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+    let op = params.get("op").unwrap_or(&Value::Null);
+    let names_part = |t: &str| RUN_PARTS.contains(&t);
+    let touches = match params.get("on").and_then(Value::as_str) {
+        // a run is created only by `startRun`; attaching `tpl:Run` runs this hook as well
+        Some("create") => true,
+        Some("attach") => params
+            .get("typeName")
+            .and_then(Value::as_str)
+            .is_some_and(names_part),
+        // taking `tpl:RunPending` off is how the kernel's failure list discards a failed run,
+        // after it took its failure type off: `checkRun` decides it at the end
+        Some("detach") => params
+            .get("typeName")
+            .and_then(Value::as_str)
+            .is_some_and(|t| names_part(t) && t != RUN_PENDING),
+        Some("update") => op
+            .get("types")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.keys().any(|t| names_part(t))),
+        Some("text") => params
+            .get("textType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| RUN_TEXTS.contains(&t)),
+        // the hook is declared only on the ends of the run itself
+        Some("link") | Some("unlink") => true,
+        _ => false,
+    };
+    if touches {
+        return Err(run_by_module_only(id));
+    }
+    Ok(json!({}))
+}
+
+/// Before hook at `tpl:Rendering` (`update`, and `link`/`unlink` at the ends `run` and
+/// `requestedBy`): past the carrier, a rendering keeps its `proof`, `rejectedWith` and requester
+/// once written, and no document is linked to a run or taken off it. Whoever creates a document
+/// writes them in that order (the object has a local name there); whoever attaches the part by
+/// hand to a document that exists may name its first requester. `checkRendering` checks the rest.
+pub fn guard_rendering_fields(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+    let op = params.get("op").unwrap_or(&Value::Null);
+    let by_id = ["id", "from"]
+        .iter()
+        .filter_map(|k| op.get(*k).and_then(Value::as_str))
+        .next()
+        .is_some_and(is_uuid);
+    let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+    let refused = match params.get("on").and_then(Value::as_str) {
+        Some("update") => {
+            by_id
+                && op
+                    .pointer(&format!("/types/{RENDERING}"))
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| m.keys().any(|k| k == "proof" || k == "rejectedWith"))
+        }
+        Some("link") | Some("unlink") if end == "run" => true,
+        Some("link") => {
+            by_id
+                && system
+                    .get(id)
+                    .is_ok_and(|v| !refs(&v, "requestedBy").is_empty())
+        }
+        Some("unlink") => by_id,
+        _ => false,
+    };
+    if refused {
+        return Err(error(
+            "tpl.rendering_by_module_only",
+            "proof, rejectedWith, the run and the requester of a document are set only when it is asked for",
+            json!({ "document": id, "hint": "ask for a new document with tpl:request, or retry or discard this one" }),
+        ));
+    }
+    Ok(json!({}))
+}
+
+/// Whether `s` is an object id in one of the forms the kernel reads (36 characters with hyphens,
+/// 32 hex digits, in braces, after `urn:uuid:`), and not the local name of an object the order
+/// creates.
+fn is_uuid(s: &str) -> bool {
     let hyphenated = |h: &[u8]| {
         h.len() == 36
             && h.iter().enumerate().all(|(i, c)| match i {
@@ -140,94 +243,14 @@ pub(crate) fn parse_uuid(s: &str) -> Option<String> {
                 _ => c.is_ascii_hexdigit(),
             })
     };
-    let hex: Vec<u8> = match b.len() {
-        32 if b.iter().all(u8::is_ascii_hexdigit) => b.to_vec(),
-        36 if hyphenated(b) => b.iter().copied().filter(|c| *c != b'-').collect(),
-        38 if b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]) => {
-            b[1..37].iter().copied().filter(|c| *c != b'-').collect()
-        }
-        45 if b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]) => {
-            b[9..].iter().copied().filter(|c| *c != b'-').collect()
-        }
-        _ => return None,
-    };
-    let h = String::from_utf8(hex).ok()?.to_ascii_lowercase();
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    ))
-}
-
-/// Whether an address in an operation is an object id, not the local name of an object the order
-/// created.
-fn is_uuid(s: &str) -> bool {
-    parse_uuid(s).is_some()
-}
-
-pub fn guard_rendering_write(
-    caller: &dyn Host,
-    system: &dyn Host,
-    params: &Value,
-) -> Result<Value, String> {
-    let id = required(
-        params,
-        "id",
-        "the hook is called by the kernel with the object's id",
-    )?;
-    if caller.me() == system.me() {
-        return Ok(json!({}));
+    let b = s.as_bytes();
+    match b.len() {
+        32 => b.iter().all(u8::is_ascii_hexdigit),
+        36 => hyphenated(b),
+        38 => b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]),
+        45 => b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]),
+        _ => false,
     }
-    let hook_type = params
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or(RENDERING);
-    let op = params.get("op").unwrap_or(&Value::Null);
-    // The kernel runs the hooks on `update` and `text` for every type the object carries: only a
-    // write to the guarded part itself counts (not the failure the kernel notes, not a title, a
-    // mark or a task at the document).
-    let touches = match params.get("on").and_then(Value::as_str) {
-        Some("update") => op
-            .get("types")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(hook_type)),
-        Some("text") => params
-            .get("textType")
-            .and_then(Value::as_str)
-            .is_some_and(|t| hook_type == RENDERING && RENDERING_TEXTS.contains(&t)),
-        _ => true,
-    };
-    if !touches {
-        return Ok(json!({}));
-    }
-    // An object the order created addresses it by its local name: whoever asks for a document
-    // writes its rendering in that order.
-    let addressed = ["id", "from"]
-        .iter()
-        .filter_map(|k| op.get(*k).and_then(Value::as_str))
-        .next();
-    if addressed.is_some_and(|a| !is_uuid(a)) {
-        return Ok(json!({}));
-    }
-    if hook_type == RUN_PENDING {
-        return Err(run_by_module_only(id));
-    }
-    // Only an account that may write the part type can change a rendering written before; whoever
-    // creates a document writes its rendering in that order without this right.
-    if caller
-        .may(id, &format!("write@{RENDERING}"))
-        .unwrap_or(false)
-    {
-        return Err(error(
-            "tpl.rendering_readonly",
-            "the rendering of a document is written only by the module",
-            json!({ "document": id, "hint": "retry a failed document with tpl:retry, or end it with tpl:discard" }),
-        ));
-    }
-    Ok(json!({}))
 }
 
 pub fn guard_run_delete(
@@ -244,6 +267,68 @@ pub fn guard_run_delete(
         return Ok(json!({}));
     }
     Err(run_by_module_only(id))
+}
+
+/// Before deleting or hiding an edition: a published edition or a proof (frozen) is the record of
+/// the documents made from it and is deleted or hidden by nobody but the carrier
+/// (`tpl.edition_frozen`). The kernel lets a frozen object be deleted as a whole since
+/// 0.13.0-alpha.2; before, it refused. A hidden edition is left out of the lists the module reads
+/// (the ends of its series among them), so `guardTemplateDelete` would not see it.
+pub fn guard_edition_delete(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    let id = required(
+        params,
+        "id",
+        "the hook is called by the kernel with the object's id",
+    )?;
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    // only an edition the carrier reads as a draft goes; a read that fails refuses
+    let view = system.get(id)?;
+    if frozen(&view) {
+        return Err(error(
+            "tpl.edition_frozen",
+            "a published edition or a proof is neither deleted nor hidden",
+            json!({ "edition": id,
+                "hint": "retire the series to stop its use; a draft is deleted with discardDraft" }),
+        ));
+    }
+    Ok(json!({}))
+}
+
+/// Before deleting a series: while it has a published edition or a proof (frozen), nobody but the
+/// carrier deletes it (`tpl.series_published`). Since kernel 0.13.0-alpha.2 a frozen edition no
+/// longer holds the series it needs, so the delete would leave published editions without their
+/// series.
+pub fn guard_template_delete(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    let id = required(
+        params,
+        "id",
+        "the hook is called by the kernel with the object's id",
+    )?;
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let view = system.get(id)?;
+    for e in series::editions(system, &view)? {
+        if frozen(&system.get(&e)?) {
+            return Err(error(
+                "tpl.series_published",
+                "a series with a published edition or a proof is never deleted",
+                json!({ "template": id, "edition": e,
+                    "hint": "retire the series to stop its use" }),
+            ));
+        }
+    }
+    Ok(json!({}))
 }
 
 /// Whether the account may end the run: its requester, or whoever may create `tpl:Resolve` there.
@@ -360,8 +445,35 @@ fn one(view: &Value, end: &str) -> Option<String> {
     }
 }
 
+/// Series and editions read once per call of a hook: their views carry the end `renderings`,
+/// which grows with every document of the transaction, so reading them again per document
+/// would make the end of a transaction quadratic in its documents.
+struct Shared<'a> {
+    system: &'a dyn Host,
+    views: BTreeMap<String, Result<Rc<Value>, String>>,
+}
+
+impl<'a> Shared<'a> {
+    fn new(system: &'a dyn Host) -> Self {
+        Shared {
+            system,
+            views: BTreeMap::new(),
+        }
+    }
+
+    /// The view, shared: a further read of the same id hands out the same one without a copy.
+    fn get(&mut self, id: &str) -> Result<Rc<Value>, String> {
+        let system = self.system;
+        self.views
+            .entry(id.to_string())
+            .or_insert_with(|| system.get(id).map(Rc::new))
+            .clone()
+    }
+}
+
 pub fn check_rendering(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let carrier = system.me();
+    let mut shared = Shared::new(system);
     for c in changes(params) {
         if c.deleted || c.carrier_only(&carrier) {
             continue;
@@ -376,9 +488,9 @@ pub fn check_rendering(system: &dyn Host, params: &Value) -> Result<Value, Strin
         let full = c.kinds.contains("create")
             || (c.kinds.contains("attach") && c.attached.contains(&RENDERING));
         if full {
-            check_new_rendering(system, &view, &c)?;
+            check_new_rendering(system, &mut shared, &view, &c)?;
         } else {
-            check_invariants(system, &view, &c)?;
+            check_invariants(system, &mut shared, &view, &c)?;
         }
     }
     Ok(json!({}))
@@ -397,7 +509,12 @@ fn rejected_detail_fits(system: &dyn Host, view: &Value, id: &str) -> Result<(),
     Ok(())
 }
 
-fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(), String> {
+fn check_new_rendering(
+    system: &dyn Host,
+    shared: &mut Shared<'_>,
+    view: &Value,
+    c: &Change<'_>,
+) -> Result<(), String> {
     let id = c.id;
     let Some(series_id) = one(view, "template") else {
         return Err(broken(
@@ -406,7 +523,7 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
             "the rendering does not name exactly one template",
         ));
     };
-    let series = match system.get(&series_id) {
+    let series = match shared.get(&series_id) {
         Ok(t) if part(&t, TEMPLATE).is_some() => t,
         _ => return Err(broken(id, "template", "the rendering names no template")),
     };
@@ -434,7 +551,7 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
                 "hint": "ask for the document again: a new request takes the edition in force" }),
         ));
     }
-    let edition = system
+    let edition = shared
         .get(&edition_id)
         .map_err(|_| broken(id, "edition", "the edition cannot be read"))?;
     if attr(view, RENDERING, "worker") != Some(worker_of(&edition)) {
@@ -507,7 +624,12 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
     }
 }
 
-fn check_invariants(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(), String> {
+fn check_invariants(
+    system: &dyn Host,
+    shared: &mut Shared<'_>,
+    view: &Value,
+    c: &Change<'_>,
+) -> Result<(), String> {
     let id = c.id;
     // documents without an edition (the stock before or after its conversion) are left out
     if refs(view, "edition").is_empty() {
@@ -534,7 +656,7 @@ fn check_invariants(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(
             "the rendering does not name exactly one edition",
         ));
     };
-    let edition = system
+    let edition = shared
         .get(&edition_id)
         .map_err(|_| broken(id, "edition", "the edition cannot be read"))?;
     let proof_doc = part(view, RENDERING)
@@ -624,6 +746,22 @@ pub fn check_edition(system: &dyn Host, params: &Value) -> Result<Value, String>
             return Err(broken_template(c.id, reason, description, hint));
         }
         series::assets(system, &view)?;
+        // the template hash of 0.4 stays only on edition 1 as upgradeStock made it: whoever else
+        // writes the draft clears it in the same order (a link to the edition, or a published
+        // edition, which the kernel keeps frozen, are no write of it)
+        let own_write = c.kinds.iter().any(|k| !matches!(*k, "link" | "unlink"));
+        if !c.carrier_only(&carrier)
+            && own_write
+            && !frozen(&view)
+            && attr(&view, EDITION, "legacyHash").is_some_and(|h| !h.is_empty())
+        {
+            return Err(broken_template(
+                c.id,
+                "legacyHash",
+                "an edition keeps the template hash of 0.4 only as the upgrade made it",
+                "clear legacyHash in the same order that changes the draft",
+            ));
+        }
         let number = attr_number(&view).is_some();
         let proof = is_proof(&view);
         if c.kinds.contains("freeze") && !c.carrier_only(&carrier) {
@@ -785,36 +923,29 @@ fn check_series(system: &dyn Host, id: &str, series: &Value) -> Result<(), Strin
 
 pub fn check_run(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let carrier = system.me();
-    const KERNEL_TYPES: [&str; 3] = [RUN_PENDING_FAILURE, TASK, crate::DEADLINE];
     for c in changes(params) {
         if c.deleted || c.carrier_only(&carrier) {
             continue;
         }
+        // a run is created only by `startRun`, as the carrier; every other write to the parts of
+        // a run past the carrier `guardRunWrite` refused before it was made
         if c.kinds.contains("create") {
             return Err(run_by_module_only(c.id));
         }
-        let only = |k: &[&str]| c.kinds.iter().all(|x| k.contains(x));
-        let cancel = c.kinds.len() == 1
-            && c.kinds.contains("attach")
-            && c.attached == [RUN_CANCEL]
-            && c.detached.is_empty();
-        // the kernel attaches or takes off its failure type; the module's `after` hooks write the
-        // task and the state of the run in the same transaction as the carrier. Who the kernel
-        // names in `by` is not relied on.
-        let failure = c
-            .attached
-            .iter()
-            .chain(c.detached.iter())
-            .any(|t| *t == RUN_PENDING_FAILURE);
-        let kernel = failure
-            && (c.by.iter().any(|b| *b == carrier)
-                || (only(&["attach", "detach"])
-                    && c.attached
-                        .iter()
-                        .chain(c.detached.iter())
-                        .all(|t| KERNEL_TYPES.contains(t))));
-        let unlink = c.kinds.len() == 1 && c.kinds.contains("unlink");
-        if !(cancel || kernel || unlink) {
+        // past the carrier a run is worked on (its task, a cancel, the kernel's failure), never
+        // given content or parts. Moving, placing or hiding a run is no change this hook sees:
+        // the kernel's rights alone decide it
+        if c.kinds.iter().any(|k| {
+            !matches!(
+                *k,
+                "attach" | "detach" | "update" | "text" | "link" | "unlink"
+            )
+        }) {
+            return Err(run_by_module_only(c.id));
+        }
+        // `tpl:RunPending` comes off past the carrier only together with the kernel's failure
+        // type: the failure list discards a failed run
+        if c.detached.contains(&RUN_PENDING) && !c.detached.contains(&RUN_PENDING_FAILURE) {
             return Err(run_by_module_only(c.id));
         }
     }
@@ -927,6 +1058,46 @@ fn end_discarded(system: &dyn Host, view: &Value, id: &str) -> Result<(), String
     Ok(())
 }
 
+/// The operations that bring a rejected document back to its drone, after the kernel's failure
+/// came off: the reason can be mended (not one of [`REQUEST_REJECTIONS`], whose data are missing
+/// or too large), the document holds its data, and its series is in use with an edition in
+/// force. Then the rendering names that edition and its worker, and `rejectedWith` and its text
+/// go. Empty when the document stays rejected.
+fn rescue_ops(system: &dyn Host, view: &Value, id: &str) -> Vec<Value> {
+    let Some(rejected) = attr(view, RENDERING, "rejectedWith") else {
+        return vec![];
+    };
+    if REQUEST_REJECTIONS.contains(&rejected) || !has_text(view, TEXT_DATA) {
+        return vec![];
+    }
+    let Some(series_id) = refs(view, "template").into_iter().next() else {
+        return vec![];
+    };
+    let Ok(series) = system.get(&series_id) else {
+        return vec![];
+    };
+    if part(&series, TEMPLATE).is_none() || !converted(&series) || carries(&series, RETIRED) {
+        return vec![];
+    }
+    let Some(edition_id) = current(&series) else {
+        return vec![];
+    };
+    let Ok(edition) = system.get(&edition_id) else {
+        return vec![];
+    };
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { RENDERING: {
+        "worker": worker_of(&edition), "rejectedWith": null } } })];
+    ops.extend(crate::parts::end_text(view, id, TEXT_REJECTED));
+    if refs(view, "edition").first() != Some(&edition_id) {
+        ops.push(crate::parts::unlink_all(id, crate::LINK_RENDERING_EDITION));
+        ops.push(
+            json!({ "op": "link", "reference": crate::LINK_RENDERING_EDITION,
+            "from": id, "to": edition_id }),
+        );
+    }
+    ops
+}
+
 pub fn on_resolve(
     caller: &dyn Host,
     system: &dyn Host,
@@ -940,6 +1111,26 @@ pub fn on_resolve(
     )?;
     let type_name = params.get("typeName").and_then(Value::as_str).unwrap_or("");
     let carrier = system.me();
+    // what the hook acts on is known from its parameters: an ordinary write reads nothing
+    let update = params.get("on").and_then(Value::as_str) == Some("update");
+    if update {
+        let discarding = params
+            .pointer(&format!("/op/types/{RENDERING_FAILURE}/resolution"))
+            .and_then(Value::as_str)
+            == Some("discarded");
+        if !discarding {
+            return Ok(json!({}));
+        }
+    } else if ![
+        RENDERING_FAILURE,
+        RENDERING,
+        RUN_PENDING_FAILURE,
+        RUN_PENDING,
+    ]
+    .contains(&type_name)
+    {
+        return Ok(json!({}));
+    }
     let Ok(view) = system.get(id) else {
         return Ok(json!({}));
     };
@@ -950,12 +1141,8 @@ pub fn on_resolve(
     // the whole order. An empty document gets its task now as well (a task's role needs a type
     // of the module on the object); it is not deleted in this order. Only the kernel's update of
     // the failure names its resolution, so writes of this hook do not come back here.
-    if params.get("on").and_then(Value::as_str) == Some("update") {
-        let discarding = params
-            .pointer(&format!("/op/types/{RENDERING_FAILURE}/resolution"))
-            .and_then(Value::as_str)
-            == Some("discarded");
-        if discarding && carries(&view, RENDERING) {
+    if update {
+        if carries(&view, RENDERING) {
             let mut ops = rendering_ties(&view, id);
             if !has_content(&view) && !carries(&view, GENERATED) {
                 ops.extend(failure_task(&view, id, EMPTY_DOCUMENT));
@@ -972,9 +1159,17 @@ pub fn on_resolve(
         RENDERING_FAILURE if !carries(&view, RENDERING_FAILURE) => {
             if !carries(&view, RENDERING) {
                 end_discarded(system, &view, id)?;
-            } else if own_task(&view) && attr(&view, TASK, "subject") != Some(EMPTY_DOCUMENT) {
-                let ops = release_task(&view, id);
-                system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+            } else {
+                // a document the module rejected is made from the edition in force again, if it
+                // can be (retry in the failure list); otherwise it fails again by `failRejected`
+                let mut ops = rescue_ops(system, &view, id);
+                if own_task(&view) && attr(&view, TASK, "subject") != Some(EMPTY_DOCUMENT) {
+                    ops.extend(release_task(&view, id));
+                }
+                if !ops.is_empty() {
+                    system
+                        .order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+                }
             }
         }
         // The rendering was taken off by someone else than the module: the kernel's "discard"
@@ -1014,37 +1209,4 @@ pub fn on_resolve(
         _ => {}
     }
     Ok(json!({}))
-}
-
-#[cfg(test)]
-mod uuid_forms {
-    use super::parse_uuid;
-
-    #[test]
-    fn every_form_the_kernel_reads() {
-        let c = "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
-        for s in [
-            c.to_string(),
-            c.to_uppercase(),
-            c.replace('-', ""),
-            c.replace('-', "").to_uppercase(),
-            format!("{{{c}}}"),
-            format!("urn:uuid:{c}"),
-            format!("URN:UUID:{}", c.to_uppercase()),
-        ] {
-            assert_eq!(parse_uuid(&s).as_deref(), Some(c), "{s}");
-        }
-        for s in [
-            "d",
-            "doc1",
-            "0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5",
-            "0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5g",
-            "{0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b}",
-            "urn:uuid:0b6e4f1a2c3d4e5f8a9b0c1d2e3f4a5b",
-            "urn:uid:0b6e4f1a-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
-            "0b6e4f1a-2c3d4e5f-8a9b-0c1d-2e3f4a5b",
-        ] {
-            assert_eq!(parse_uuid(s), None, "{s}");
-        }
-    }
 }

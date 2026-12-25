@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.1, for kernel 0.13.0-alpha.1 or later and the modules
+> **This file describes 0.5.0-alpha.2, for kernel 0.13.0-alpha.3 or later and the modules
 > `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -93,8 +93,10 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.1`, for kernel 0.13.0-alpha.1 or later
-(`minKernel` `0.13.0`; the field takes only `MAJOR.MINOR.PATCH`). It requires the modules
+The module is called `tpl`, version `0.5.0-alpha.2`, for kernel 0.13.0-alpha.3 or later
+(`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
+kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
+the package). It requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
 [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame (see
 [Pages](#pages)).
@@ -142,7 +144,7 @@ One state of a series: the template file (content), its technique and its parts.
 | `dataRule` | JSON, how the data of a document are read (see [The data of a document](#the-data-of-a-document)) |
 | `titlePattern` | Title and file name of documents, for example `Invoice {number}` |
 | `proof` | `true` on a proof edition: frozen, never numbered, never in force |
-| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for |
+| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`; a link to the edition, as a request makes, is no change of it). Only a published edition (frozen, numbered) stands for documents of 0.4 |
 
 Texts: `description` (Markdown, for people) and `sample` (example data, JSON, used by `proof`).
 
@@ -156,7 +158,19 @@ An edition has no status field. Its state follows from what it is:
 | Proof | frozen, with `proof: true`, without `number` |
 
 A document points to the edition it is made from, so a new edition never changes a waiting
-document.
+document. A published edition or a proof is deleted by nobody but the carrier (hook
+`guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
+itself (`object.frozen`). A draft is deleted with `discardDraft` or directly. A series with a
+published edition or a proof is likewise deleted by nobody but the carrier (hook
+`guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
+longer holds the series it needs, so the delete would leave it without one. A series with only a
+draft is held by its draft (the kernel refuses with `integrity.violated`, `cardinality.violated` in
+its violations); one without editions goes. Retire
+a series to stop its use. A published edition or a proof is not hidden either (the same hook on
+`hide`): the kernel leaves a hidden object out of every list module code reads, the ends of its
+series among them, so the series could be deleted past it. A series hidden itself is not there for
+the carrier: its delete is refused with `object.not_found`. An edition hidden before this version
+stays hidden past the guard; show it again before deleting its series.
 
 ### `tpl:Asset`
 
@@ -214,21 +228,27 @@ and attaches; the module never writes them. They carry the kernel's `message` (i
 
 ### `tpl:Attempt` and `tpl:Resolve`
 
-Two part types that are never attached. They exist so that the module can ask the kernel for a
-right on a document with `may(id, "create@…")`:
+Part types that are never attached (with `tpl:RunAttempt`, below). They exist so that the module
+can ask the kernel for a right on a document or a run with `may(id, "create@…")`:
 
 - `tpl:Attempt` marks that a drone may work on a rendering. Whoever may create it (`tpl:renderer`)
-  may lock a document with `tpl:Rendering`; `renderInput` and `store` accept only such callers.
+  may lock a document with `tpl:Rendering` by filter; `renderInput` and `store` accept only such
+  callers.
+- `tpl:RunAttempt` marks that a drone may work on a run. Whoever may create it (`tpl:producer`)
+  may lock a run with `tpl:RunPending` by filter; `stepRun` and `failRun` accept only such callers.
+  A drone of one kind thus locks no work of the other.
 - `tpl:Resolve` marks who may end a failed rendering or run (`retry`, `discard`, `retryRun`,
   `cancelRun`): the role `tpl:steward` in its rooms.
 
-The hook `guardMarker` refuses to create or attach either (`tpl.marker_type`). A right to create
-them also lets its holder lock a document (see [Known limitations](#known-limitations)).
+The hook `guardMarker` refuses to create or attach any of them (`tpl.marker_type`). The kernel's
+`fail` accepts a drone's report under such a lock without a write right (see
+[Known limitations](#known-limitations)).
 
 ### `tpl:Run` and its parts
 
 A batch run: one document per selected object. `startRun` creates it through the carrier in the
-target room. Only the carrier writes a run.
+target room. Only the carrier writes a run and its parts (`tpl:Run`, `tpl:RunPending`,
+`tpl:RunMissing`, `tpl:RunReport`); a task or a mark at a run can be worked on like at any object.
 
 | Attribute or text | Meaning |
 |---|---|
@@ -283,6 +303,24 @@ Mark of an object that `upgradeStock` passed over: `objectId`, `step`, `cause`. 
 room `tpl`, carries a `tasks:Task` for the role `tpl:admin`, and is passed over by every later
 call until a run with `retryFailed` deletes it.
 
+### `tpl:UpgradeState`
+
+The state of `upgradeStock` at the server: `tx` (the open transaction of the series it brings
+over), `template` and `startedAt`. One object in the room `tpl`, made by the first call that opens a
+transaction, and a second one with `dry: true` for dry runs; only the carrier writes them,
+`tpl:admin` reads them. Should two first calls make one each, the oldest of each kind counts and
+the schedule `failRejected` deletes the others once they name nothing.
+
+### `tpl:UpgradeTicket`
+
+A pickup ticket for the file of a template of 0.4 that `upgradeStock` took in one call for the
+transaction of a later one: `template`, `ticket`, `version` (the template's version it was taken
+for) and `tries` (tickets refused before). One object per template in the room `tpl`, deleted once
+the end of the template's transaction committed and when the step `templates` of a real run ends;
+a dry run writes them as well and keeps them for the real run. Only the carrier writes them, and a ticket gives the file to whoever holds it.
+No profile of the module reads them; an account with `read` on every type in `tpl` (a tenant
+administrator) or with `history` there can still see the ticket, valid for at most 24 hours.
+
 ### Types kept for the stock
 
 `tpl:Job` and `tpl:Settings` (from 0.2) are still declared so that `upgradeStock` can take them
@@ -294,7 +332,7 @@ request rooms.
 | State | How it shows | What happens next |
 |---|---|---|
 | `open` | `tpl:Rendering` without `rejectedWith` and without the kernel's failure | a drone makes it, or the kernel counts a failed attempt and waits |
-| `rejected` | `tpl:Rendering` with `rejectedWith` | a drone of its worker reports it as final; then `failed` |
+| `rejected` | `tpl:Rendering` with `rejectedWith` | the module reports it as final within a minute (schedule `failRejected`); then `failed` |
 | `failed` | `tpl:Rendering` with `tpl:RenderingFailure` (or a final failure of 0.4 not yet brought over) | resolved in the kernel's failure list |
 | `done` | `tpl:Generated`, content set | nothing |
 | `none` | neither | not a document of this module, or released by `discard` |
@@ -364,12 +402,12 @@ the runs of every account there.
 | `tpl:issuer` | People and accounts who ask for documents (`assign: "person"`) | Create `tpl:Rendering`. No room: assigned at the rooms where documents are made. It reads neither `tpl:Rendering` nor `tpl:Generated` |
 | `tpl:generatedReader` | The drone of a module that looks for its finished documents (`assign: "account"`) | Read `tpl:Generated`. No room: assigned at the rooms where that module's documents lie |
 | `tpl:runner` | People who start batch runs (`assign: "person"`) | Create `tpl:Run` (only the right `startRun` asks for; the carrier creates the run), read `tpl:Run`, `tpl:RunPending`, `tpl:RunReport`, `tpl:RunMissing`, create `tpl:RunCancel`. No room: assigned at the target rooms |
-| `tpl:producer` | The operations drone that creates the documents of runs (`assign: "account"`) | Read `tpl:Run` and `tpl:RunPending` in `root`; write `tpl:RunPending` in `root`, only to report failed steps to the kernel (the hook `guardRenderingWrite` refuses every other write). The tenant gives the drone account read rights on the selected objects separately |
+| `tpl:producer` | The operations drone that creates the documents of runs (`assign: "account"`) | Read `tpl:Run` and `tpl:RunPending` in `root`; create `tpl:RunAttempt` in `root` (the right to lock runs by filter and to call `stepRun` and `failRun`). No write right: it reports failed steps to the kernel under its lock. The tenant gives the drone account read rights on the selected objects separately |
 | `tpl:requester` | Runs of 0.4 (`assign: "data"`) | Read `tpl:Run` and `tpl:Job`. Assigned only by the carrier of earlier versions, at the holder's request room |
 | `tpl:author` | People who write templates | Everything in `tpl:user`. Read, write, create and delete `tpl:Template`, `tpl:Edition`, `tpl:Asset` and `tpl:Retired` in the room `tpl` and below. **No `freeze`:** only the carrier publishes |
-| `tpl:admin` | People who keep the configuration, bring the stock over and resolve failures; assigned at the root without a room, to persons (the kernel's failure list shows nothing to a drone) | Read, write, create and delete `tpl:Config` and `base:ModuleConfig` in `tpl`; read `tpl:Settings`, `tpl:UpgradeFailure` and `tasks:Task` there; **read and delete `tpl:RenderingFailure` and `tpl:RunPendingFailure` in `root`**: the kernel's failure list |
+| `tpl:admin` | People who keep the configuration, bring the stock over and resolve failures; assigned at the root without a room, to persons (the kernel's failure list shows nothing to a drone) | Read, write, create and delete `tpl:Config` and `base:ModuleConfig` in `tpl`; read `tpl:Settings`, `tpl:UpgradeFailure`, `tpl:UpgradeState` and `tasks:Task` there; **read and delete `tpl:RenderingFailure` and `tpl:RunPendingFailure` in `root`**: the kernel's failure list |
 | `tpl:steward` | People responsible for making documents in their rooms | Read series, editions, assets and `tpl:Retired` in `tpl` and below. Without room (assigned at the target rooms): read `tpl:Rendering`, `tpl:RenderingFailure`, `tasks:Task`, `tpl:Run`, `tpl:RunPending`, `tpl:RunPendingFailure`, `tpl:RunMissing`, `tpl:RunReport`; create `tpl:Resolve` and `tpl:RunCancel` |
-| `tpl:renderer` | The drone that renders (`assign: "account"`) | Read and write `tpl:Rendering` in `root` (write only to report failed attempts to the kernel; the hook `guardRenderingWrite` refuses every other write); read `tpl:Template`, `tpl:Edition`, `tpl:Asset` in `tpl` and below; create `tpl:Attempt` in `root` |
+| `tpl:renderer` | The drone that renders (`assign: "account"`) | Read `tpl:Rendering` in `root`; read `tpl:Template`, `tpl:Edition`, `tpl:Asset` in `tpl` and below; create `tpl:Attempt` in `root` (the right to lock documents by filter). No write right: it reports failed attempts to the kernel under its lock |
 | `tpl:keeper` | Only the carrier `tpl:system` (`assign: "account"`) | See below |
 
 The rows of `tpl:keeper`:
@@ -385,10 +423,10 @@ The rows of `tpl:keeper`:
 | K7 | create, write, delete `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport` in `root`; delete `tpl:RunCancel` in `root` | writes runs in their target rooms with their parts; deletes a run whose selection never ended |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a failure and takes it off |
 | K9 | delete `dms:Document` in `root` | `discard` |
-| K10 | create, delete `tpl:UpgradeFailure` in `tpl` | the marks of `upgradeStock` |
+| K10 | create, delete `tpl:UpgradeFailure` in `tpl`; create, write, delete `tpl:UpgradeState` and `tpl:UpgradeTicket` in `tpl` | the marks of `upgradeStock`; the id of its open transaction; the tickets for the files of templates of 0.4 |
 | K11 | create, write `tpl:Config` and `base:ModuleConfig` in `tpl`; delete `tpl:Settings` in `tpl` | `upgradeStock` moves the settings of 0.2 into the configuration |
 | K12 | delete `tpl:Job` in `tpl`; place `tpl:Run` in `tpl/requests`; remove `tpl:Run` in `tpl` | `upgradeStock` takes the jobs of 0.2 apart and moves the runs of 0.1 |
-| K13 | create, write, delete, freeze `tpl:Edition` and `tpl:Asset` in `tpl`; write `tpl:Template` in `tpl`; create, delete `tpl:Retired` in `tpl` | `publish`, `proof`, `upgradeStock`: editions and their assets (only the carrier freezes), `current`, the mark of a retired series of 0.4 |
+| K13 | create, write, delete, freeze `tpl:Edition` and `tpl:Asset` in `tpl`; place `tpl:Edition` in `tpl`; write `tpl:Template` in `tpl`; create, delete `tpl:Retired` in `tpl` | `publish`, `proof`, `upgradeStock`: editions and their assets (only the carrier freezes), `current`, the mark of a retired series of 0.4 |
 
 The carrier holds no `create` on `tpl:RunCancel`: whoever cancels a run attaches it in their own
 order. The unit tests remove each row in turn and check that some case fails.
@@ -463,16 +501,21 @@ rights. `state` and `runState` read as the carrier too, but answer only the stat
 
 Every handler is marked `hookOnly`: the kernel refuses a direct call with `module.hook_only`. The
 module has no lifecycle hook and no hook of the phase `commit`: nothing holds a new version back
-in a tenant, and the stock moves by the operation [`upgradeStock`](#upgradestock).
+in a tenant, and the stock moves by the operation [`upgradeStock`](#upgradestock). One schedule,
+`failRejected`, runs every minute as the carrier (see [Failures](#failures)); called by another
+account it answers `tpl.not_found`.
 
 **`before` hooks**, in the identity of the order:
 
 | Hook | On | Refuses |
 |---|---|---|
-| `guardMarker` | create or attach `tpl:Attempt`, `tpl:Resolve` | always (`tpl.marker_type`) |
+| `guardMarker` | create or attach `tpl:Attempt`, `tpl:RunAttempt`, `tpl:Resolve` | always (`tpl.marker_type`) |
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
-| `guardRenderingWrite` | update and text of an object with `tpl:Rendering` or `tpl:RunPending` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy`, `run` of `tpl:Rendering` | a write to the part `tpl:Rendering` (values, texts, references) of a document made before the order, by an account that holds `write` on `tpl:Rendering` (`tpl.rendering_readonly`); every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`). Writes to other parts pass |
+| `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
+| `guardEditionDelete` | delete and hide `tpl:Edition` | deleting or hiding a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error |
+| `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`) |
+| `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
 **`transaction` hooks** run at the end of every order (once per page of 100 changed objects),
@@ -502,9 +545,12 @@ past the module's operations to the same rules:
   `number`); `purpose` unique among the series in use in the room (`tpl.purpose_taken`; a template
   of 0.4 not yet brought over does not count); `retiredBy` names an account that wrote the order
   (`reason` `retiredBy`).
-- **`checkRun`** lets only the carrier write a run, except attaching `tpl:RunCancel`, the kernel's
-  failure type, and ending the link of a document of the run that is deleted
-  (`tpl.run_by_module_only`).
+- **`checkRun`** lets only the carrier create a run; past the carrier a run changes only by
+  attach, detach, update, text, link and unlink (its content and its parts stay the module's),
+  and `tpl:RunPending` comes off only together with the kernel's failure type, as the failure list
+  does when it discards a run (`tpl.run_by_module_only`). Moving or hiding a run the module does
+  not check: the kernel's rights apply. Every other write to the parts of a run past the carrier
+  `guardRunWrite` refuses before it is made.
 
 **`after` hooks**, as the carrier:
 
@@ -513,6 +559,8 @@ past the module's operations to the same rules:
 - **`onResolve`**, when a failure type or a processing type comes off: takes the module's task
   off; after the kernel's discard of a document ends the rendering's links and texts and leaves
   the empty document with a task (it deletes nothing inside the kernel's order); after the kernel's
+  retry of a rejected document makes it from the edition in force where the reason can be mended
+  (see [Retrying a rejected document](#retrying-a-rejected-document)); after the kernel's
   retry of a run lets the run go on; after the kernel's discard of a run's work closes the run
   (`tpl:RunReport` with `outcome` `closed`).
 
@@ -527,7 +575,7 @@ after each order of module code within it.
 reports to the kernel (`POST /v1/objects/{id}/fail`, see [The drone contract](#the-drone-contract)),
 with a message of the form `<errorId>: <description>` and `final` for an error that repeating does
 not mend. The kernel counts the attempts and keeps the object out of the drones' locks for a
-waiting time (in kernel 0.13.0-alpha.1: 60 s after the first attempt, doubling, at most an hour).
+waiting time (in kernel 0.13.0-alpha.3: 60 s after the first attempt, doubling, at most an hour).
 At the third failed attempt, or at once for a final one, it attaches the failure type
 (`tpl:RenderingFailure`, `tpl:RunPendingFailure`) with the message, the attempts and the time.
 Attempts below the limit are not shown by the module.
@@ -536,15 +584,41 @@ The module reads its error id from the front of the message. A message without a
 front counts as `tpl.render_failed`. Behind `tpl.rejected: ` stands the id the module rejected
 with, and that id counts (`tpl.rejected: tpl.data_too_large: …` counts as `tpl.data_too_large`).
 
-### Errors known at the request wait for the drone
+### Errors the module knows: it reports them itself
 
 A limit of the processing found at the request (data over 4 MiB, a followed reference end with
 more than 100 objects) does not refuse the request: the document is created without data, with
-`rejectedWith` and the text `rejectedDetail`, and `request` answers `state: "rejected"`. Module
-code cannot report a failure to the kernel itself, so the document **waits until a drone of its
-worker takes it**: `renderInput` then answers `tpl.rejected` with `params.final: true`, the drone
-reports it, and the kernel attaches the failure at once. Until then the document shows as
-`rejected` in [`state`](#state).
+`rejectedWith` and the text `rejectedDetail`, and `request` answers `state: "rejected"`. The
+document exists only once the caller's order ends, so `request` cannot report it. The schedule
+**`failRejected`** does, every minute, as the carrier: it reads up to 200 documents of the
+filter `@tpl:rejected` and reports up to 50 of them (in at most 5 s) to the kernel's `fail`
+with `final`, as failed for good. The message is `<rejectedWith>: <fixed text>`, at most 900
+characters; for an id without a fixed text (stock of earlier versions) `<id>: rejected by the
+module`; a `rejectedWith` that is not in the form of an error id (lower case letters, digits, `_`
+and `.`, at most 80 characters) goes to the kernel as `tpl.rejected`, and when the kernel refuses a message, `tpl.rejected: rejected by the module`. The text
+`rejectedDetail` never goes into the message: it is free text at the document and may name its
+data; whoever handles the failure reads it at the document. A document the kernel refuses
+(locked by a drone, failed already) is passed over; the answer of the schedule counts it in
+`skipped`, and names `stuck: {errorId: "tpl.fail_rejected_stuck", count}` when none of the 200
+could be reported. Until it fails, the document shows as `rejected` in [`state`](#state).
+
+The drones' work lists leave rejected documents out (`rejectedWith.empty()`). A drone that locked
+such a document before the update still gets `tpl.rejected` with `params.final: true` from
+`renderInput` in this version, and reports it; that answer goes with `0.5.0-beta.1`.
+
+Errors a batch run finds are reported by `stepRun` itself (see [Batch runs](#batch-runs) and
+[the operations drone](#the-operations-drone-templates-run)).
+
+### Retrying a rejected document
+
+The kernel's retry in its failure list takes the failure off. When the document carries
+`rejectedWith` with a reason that can be mended (`tpl.template_changed`, `tpl.no_current`, any id
+of 0.4: not `tpl.data_too_large` or `tpl.too_many_objects`, whose data are missing), still holds
+its data, and its series is in use with an edition in force, the hook `onResolve` makes it from
+that edition: it links the edition, sets its worker and takes `rejectedWith` and
+`rejectedDetail` off. The document is then in the work list of its drone again. Otherwise it stays
+rejected and fails again by the schedule; discard it and ask for it again. A particular edition is
+chosen only for a waiting document, with [`retry`](#retry-and-discard) and `edition`.
 
 ### The task
 
@@ -574,16 +648,17 @@ A mark of `upgradeStock` carries a task for `tpl:admin`: `subject`
 1. **The kernel's failure list** (failure contexts `tpl:render` and `tpl:run`). A document or run
    with a failure type is resolved there, by whoever may delete the failure type at the root room:
    `tpl:admin`. **Retry** takes the failure off; the document waits again and a drone takes it
-   (the module's task goes). **Discard** takes the failure and the processing type off; the hook
+   (the module's task goes; a rejected document is made from the edition in force where it can
+   be). **Discard** takes the failure and the processing type off; the hook
    `onResolve`, when the kernel notes the discard in the failure, ends the rendering's links and
    texts and, for an empty document, turns the module's task into one with the subject
    `empty document after a discard: whoever may delete documents in its room deletes it`. The
    document stays: hooks of other modules in the kernel's order still read it, so the module
-   deletes nothing there; whoever may delete documents in its room deletes it (an ordinary
-   delete). For a run, retry lets it go on where its documents end, discard closes it.
+   deletes nothing there; whoever may delete documents in its room deletes it. For a run, retry
+   lets it go on where its documents end, discard closes it.
 2. **The module's operations** for what the kernel does not hold: [`retry`](#retry-and-discard)
    puts a rejected document (from `upgradeStock`: `tpl.template_changed`, `tpl.no_current`, an
-   error of 0.4) back with the edition asked for, before a drone has reported it;
+   error of 0.4) back with the edition asked for, before the module has reported it;
    [`discard`](#retry-and-discard) deletes documents still waiting; `retryRun` and `cancelRun` act
    on runs. All of them refuse an object that carries the kernel's failure type with
    `tpl.kernel_resolves`: module code may not take the processing type off while the failure
@@ -637,7 +712,10 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-alpha.1 or later, install the package and restart the kernel.
+2. Upgrade the kernel to 0.13.0-alpha.3 or later (kernel and UI images of that tag; follow the
+   kernel's upgrade order), install the package and restart the kernel. A kernel before
+   0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
+   the pre-release `minKernel` (`module.bad_part`).
 3. In each tenant, **at once**, call `tpl:upgradeStock` until an answer has no `more` (see
    [`upgradeStock`](#upgradestock)). **Until then nobody can ask for a document**
    (`tpl.not_converted`); waiting documents stay where they are.
@@ -655,6 +733,9 @@ For tenant administrators:
 - **`tpl:user`** assigned at the room `tpl/active` is assigned again at `tpl` or at a room below it
   (the report names `activeRoom.assignments`). A holder of `tpl:user` now sees drafts and retired
   series of the room as well; only the edition in force is used.
+- **`tpl:issuer`, `tpl:runner` and `tpl:generatedReader`** name no room, as in 0.4: assigned at
+  the root room with the profile's rooms they act nowhere. Assign them at the rooms where documents
+  are made (or lie, for `tpl:generatedReader`).
 - **Changing a template** no longer happens at the template itself: make a draft, change it,
   publish it. A change counts only after publication; a waiting document is made from the edition
   that was in force when it was asked for.
@@ -667,8 +748,9 @@ For tenant administrators:
   them once.
 - **Documents marked "template changed" or "no edition in force"** from the stock
   (`rejectedWith` `tpl.template_changed`, `tpl.no_current`): retry them with the edition in force
-  (`tpl:retry` with `edition: "current"`) **before step 5 (starting the drones)**; once a drone
-  has reported them, only discarding them is left.
+  (`tpl:retry` with `edition: "current"`) right after the step; the schedule `failRejected`
+  reports the rest within a minute. Once failed, the kernel's retry in its failure list makes them
+  from the edition in force, if the series has one.
 - **Trying a template:** asking for a document from a draft is no longer possible (in 0.4 it was
   for authors). Use `tpl:proof`. Waiting documents of templates that were drafts at the update are
   rejected with `tpl.no_current`; publish the draft, then retry them with the edition in force.
@@ -712,13 +794,14 @@ Brings the stock of earlier versions over to this version, one bounded part per 
 carrier `tpl:system`. It needs no lifecycle hook and holds nothing back in the tenant; only, until
 a series is brought over, nobody can ask for a document from it.
 
-Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` assigned at the root (without a
-room) or at `tpl`, and tenant administrators. Others get `rights.denied` (404) and nothing is written.
+Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` at `tpl` (or
+above) and tenant administrators. Others get `rights.denied` (404) and nothing is written.
 
 | Parameter | Type | Meaning |
 |---|---|---|
-| `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 3`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
+| `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 4`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
 | `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+| `dryRun` | boolean, optional | Only the step `templates`: every series goes through its transaction, which is ended with `dry_run` and rolled back. Nothing of the stock is written, no mark either (only the state of dry runs, `tpl:UpgradeState` with `dry`); the last answer names the series that would fail. While a series is in its dry transaction, its locks hold the template and its waiting documents, as in a real run Not with `retryFailed` (`tpl.bad_params`) |
 | `limit` | integer 1 to 100, optional | Objects one call handles at most; default 50 |
 
 Each call does a bounded part: at most `limit` objects, at most 20 pages read, no further object
@@ -734,18 +817,60 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
    document; done, failed and incomplete jobs are deleted).
 5. `requestRooms`: a request room that holds nothing but assignments is emptied and deleted.
 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one order of its
-   own per template** (see the table above). The template leaves the room `tpl/active`. A template
-   whose assets share a name, or whose `purpose` another series in use in the room has, gets a mark
-   (`tpl.asset_name`, `tpl.purpose_taken`) instead; fix it and run with `retryFailed`. The step
-   checks this itself before the order, because a refusal by a hook would fail the whole call.
-8. **`documents`**: documents of 0.4 name their edition or get `rejectedWith` (table above).
+7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one transaction of
+   its own per template, together with its waiting documents** (see the table above). The first
+   request of the transaction makes edition 1 (in every room of the template but `tpl/active`),
+   moves the assets over to it, numbers, freezes and sets it in force for an active template, and
+   takes the template out of `tpl/active`. The file of the template goes over by a pickup ticket
+   that an earlier call took: a ticket module code takes is written in the call's own order, and a
+   request of a transaction finds it only once that call is committed. A call that meets a
+   template without a ticket takes the tickets of it and of up to 50 templates after it
+   (`tpl:UpgradeTicket`, also in a dry run) and stops; the following calls use them. Only the
+   ticket of the template met may fail the call: ahead, marked templates are passed over, and a
+   failed ticket or the call's deadline ends the search with what was taken. A carrier that holds
+   as many tickets as the kernel allows (`ticket.too_many`) waits (`waiting`); the wait never marks
+   a template and ends when tickets are used up or lapse. The module keeps a ticket until the end
+   of the template's transaction commits and sends it again after a rollback, an abort or a dry run
+   (the kernel gives a held ticket back then; a dry run keeps its tickets for the real run). A
+   ticket the kernel refuses (`ticket.invalid`: it lapsed after 24 hours, or another transaction
+   holds it) is taken again for the next call, the third refusal marks the template. Some tickets
+   stay valid but unrecorded for up to 24 hours and count against the kernel's limit of tickets
+   per account: the ticket of a template that is marked or passed over (its record goes when the
+   step ends), one replaced after the template's version changed, and those of calls of two
+   administrators at the same time. The next requests bring the waiting
+   documents of the series over, 100 per request (they name edition 1 or get `rejectedWith`). Then
+   the transaction ends: all of it or nothing. A transaction may stay open across calls; the module
+   keeps its id at the server in `tpl:UpgradeState` (one object in the room `tpl`), so a lost `next`
+   does not leave it behind: a new run rolls it back and begins the series again. At most one
+   transaction of `upgradeStock` is open per tenant. A template whose assets share a name, or whose
+   `purpose` another series in use in the room has, gets a mark (`tpl.asset_name`,
+   `tpl.purpose_taken`) instead; fix it and run with `retryFailed`. The step checks this itself
+   before the transaction.
+   A request or an end the kernel refuses marks the series **in the same call**, and the step goes
+   on with the next one. A held lock (`lock.held`, `order.retry`, …) stops the call with
+   `waiting: {"id", "errorId"}`; after three calls in a row without progress the series is marked.
+   A transaction lost three times (expired, broken) marks the series with `tpl.upgrade_tx_lost`.
+   An end whose answer was lost while the kernel still ends it (`ending`) is waited for
+   (`waiting` with `tx.ending`), counting nothing. A call that fails after it began a transaction
+   rolls it back before it answers; a transaction of the carrier younger than a minute that nothing
+   names (a call that crashed) is waited for as well, until the rule below rolls it back.
+   A request applied whose answer was lost is found by the growth of the transaction's count of
+   objects, so no page of documents goes in twice.
+   A series with more than 2 000 waiting documents is named in `largeSeries`; its documents go over
+   in the step `documents`, outside the transaction. Once a transaction ended, the documents it
+   rejected are reported to the kernel as failed for good (see [Retrying a rejected
+   document](#retrying-a-rejected-document)); what does not fit into the call, the schedule
+   `failRejected` reports.
+8. **`documents`**: documents of 0.4 the step `templates` left (of a large series, or written in
+   between) name their edition or get `rejectedWith` (table above).
 9. **`openRuns`**: every run of 0.4 without a report gets one and names edition 1.
 10. **`activeRoom`**: the room `tpl/active` is found as a room below `tpl` named `active` (a
     `base:Room` search: the kernel names only declared rooms). Empty and without assignments, it is
     deleted; otherwise it is kept and reported with the number of its assignments and other
     objects.
-11. `report`: only reads, in a call of its own.
+11. `report`: only reads, in calls of its own: the marks, jobs, waiting documents, series, made
+    documents and runs, section by section and page by page, without a limit of count; a call
+    reads nothing more after 5 seconds and the next one goes on where it stopped (in `next`).
 
 A run from the beginning over a stock that was brought over writes nothing. A run over a stock that
 was taken over needs at least two calls (the step `templates` reads every series; the report comes
@@ -756,19 +881,22 @@ The answer of a call:
 ```json
 {
   "config": { "merged": 0, "removed": 0 },
-  "runs": { "moved": 0, "orphans": 0 },
+  "runs": { "moved": 0, "orphans": 0, "reported": 3, "closed": 1, "ids": ["…"] },
   "jobs": { "converted": 0, "finished": 0, "dropped": { "failed": 0, "incomplete": 0 }, "rehomed": 0 },
   "requestRooms": { "removed": 0, "kept": 0 },
   "marks": { "tasked": 0 },
   "templates": { "converted": 12 },
   "documents": { "linked": 30, "rejected": 2, "kept": 0, "frozen": 1 },
-  "openRuns": { "reported": 3, "closed": 1, "ids": ["…"] },
   "failed": 0,
   "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
   "more": true,
-  "next": { "v": 3, "step": "documents", "…": "…" }
+  "next": { "v": 4, "step": "documents", "…": "…" }
 }
 ```
+
+A call of the step `templates` may add `waiting` (a held lock it waits for) and `largeSeries` (at
+most 50 ids). A dry run answers in addition `"dryRun": true`, `wouldFail` (at most 50 entries
+`{"id", "errorId", "description"}`) and `count` (all series that would fail).
 
 The last answer of a run (without `more`) adds what is left of the stock, read only:
 
@@ -779,29 +907,30 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
   "renderingRooms": { "rooms": [ { "room": "…", "open": 4, "failed": 1 } ] },
   "templates": { "converted": 0, "left": 0, "duplicatePurpose": [], "marked": 0 },
   "documents": { "linked": 0, "rejected": 0, "kept": 0, "frozen": 0, "left": 0, "converted": 32 },
-  "runs": { "moved": 0, "orphans": 0, "closed": { "count": 1, "ids": ["…"] } },
+  "runs": { "moved": 0, "orphans": 0, "reported": 0, "closed": 1, "ids": ["…"] },
   "activeRoom": { "removed": true },
-  "series": {},
   "stock": "converted"
 }
 ```
 
+- `jobs`: jobs of 0.2 still there (`left`), of them frozen (`frozen`, a part of `left`: a frozen
+  job is taken apart like any other by a further run), and marked ones (`marked`); `jobType` is
+  `"free"` when none is left or marked, else `"held"`.
 - `templates.converted`: series made in this call. `templates.left`: templates of 0.4 not yet
   brought over; `duplicatePurpose`: series in use that share a purpose in a room (at most 50 ids);
   `marked`: series with a mark.
 - `documents.linked`: documents that now name their edition; `rejected`: waiting documents that
   got `rejectedWith`; `frozen`: made documents left as they are because they are frozen; `left` and
   `converted` (last answer): documents still to bring over and brought over.
-- `openRuns`: runs of 0.4 given a report in this call, `closed` of them not through, with ids.
-  `runs.closed` (last answer): all closed runs, at most 50 ids. Have them started again.
+- `runs`: `moved` and `orphans` (runs of 0.1), `reported` (runs of 0.4 given a report in this
+  call), `closed` and `ids` (at most 50): in a call the runs of 0.4 closed in it, in the last
+  answer all closed runs of the tenant. Have them started again.
 - `activeRoom`: `{"removed": true}`, or `{"kept": true, "assignments": n, "objects": m}`. Assign
   `tpl:user` again elsewhere, empty the room, and run again.
 - `renderingRooms`: the rooms where documents with `tpl:Rendering` lie, with waiting (`open`) and
-  failed ones; at most 1 000 documents read and 50 rooms named.
-- `stock`: `"converted"` once nothing is left, else `"open"`. **The report counts at most 1 000
-  objects of each type per call** (series, waiting documents, made documents, runs); above that
-  `series.more` is `true` and `stock` stays `"open"`. In a large tenant read `templates.left` and
-  `documents.left` instead, which count only within that limit.
+  failed ones; at most 50 rooms named (`more: true` if there are more).
+- `stock`: `"converted"` once no template of 0.4, no document to bring over and no mark of a
+  series is left, else `"open"`; from the full counts.
 - `failed`, `failedIds` (at most 50): objects passed over; in the last answer the totals of the
   failure marks in the tenant.
 
@@ -815,17 +944,30 @@ object in `skip`. Calling again with that `next` passes the object over and writ
 
 Kernel errors that are not about one object (`order.retry`, `module.…`, `rights.denied`,
 `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and never lead to a mark;
-repeat the call once the cause is gone. If objects fail three times with the same error id (other
-than `lock.held`) in one run, the run stops with `tpl.upgrade_systemic` (409).
+repeat the call once the cause is gone. An object the carrier cannot read answers
+`object.not_found` (the kernel reads first) and counts as a matter of that object. An end of a
+series' transaction that answers `order.retry`, `tenant.busy` or `server.busy` is repeated by the
+module: the call waits (`waiting`) and the next one ends the transaction again; if the kernel aborted
+it meanwhile, that call marks the series with the kernel's error. The third such end in a row marks
+the series and rolls the transaction back; a dry run ends the same way. A lock or a reserved value
+met at the end (`lock.held`, `value.reserved`) aborts the transaction: the series is marked at once.
+A transaction that expired between two calls, or that the end finds expired, is begun again, at
+most three times (then `tpl.upgrade_tx_lost`). If objects fail three times with the same error id (other
+than `lock.held` and the module's own `tpl.…` findings) in one run, the run stops with
+`tpl.upgrade_systemic` (409).
+
+**Transactions of the carrier left behind.** A transaction of the carrier older than a minute that
+neither `tpl:UpgradeState` nor a run (`tpl:RunPending.tx`) names is rolled back, at the start of
+each `upgradeStock` call and once per run of the schedule `failRejected`.
 
 ## Filters and aspects
 
 | Filter | Type | Condition | For |
 |---|---|---|---|
-| `@tpl:toRender` | `tpl:Rendering` | `worker = 'templates' and _frozen = false` | drones of the worker `templates` |
-| `@tpl:toRenderOffice` | `tpl:Rendering` | `worker = 'templates-office' and _frozen = false` | drones of `templates-office` |
-| `@tpl:toRenderLatex` | `tpl:Rendering` | `worker = 'templates-latex' and _frozen = false` | drones of `templates-latex` |
-| `@tpl:openRenderings`, `@tpl:openOfficeRenderings`, `@tpl:openLatexRenderings` | `tpl:Rendering` | as the three above | former names, kept in this version only |
+| `@tpl:toRender` | `tpl:Rendering` | `worker = 'templates' and _frozen = false and rejectedWith.empty()` | drones of the worker `templates` |
+| `@tpl:toRenderOffice` | `tpl:Rendering` | `worker = 'templates-office' and _frozen = false and rejectedWith.empty()` | drones of `templates-office` |
+| `@tpl:toRenderLatex` | `tpl:Rendering` | `worker = 'templates-latex' and _frozen = false and rejectedWith.empty()` | drones of `templates-latex` |
+| `@tpl:rejected` | `tpl:Rendering` | `rejectedWith.exists() and failedAt.empty()` | documents the module rejected and has not reported yet; the schedule `failRejected` |
 | `@tpl:failedRenderings` | `tpl:Rendering` | `failedAt.exists()` | failed documents, for the steward in its rooms |
 | `@tpl:runPending` | `tpl:RunPending` | `_frozen = false` | the operations drone `templates-run` |
 | `@tpl:activeTemplates` | `tpl:Template` | `retiredSince.empty()` | series that are not retired |
@@ -849,8 +991,9 @@ Aspects:
 
 The module brings three pages for the browser frame. Who sees a page is a matter of visibility;
 every call a page makes is checked by the server with the caller's rights. Someone who holds only
-`tpl:user` sees no page of the module. The pages carry no icon (the kernel's page declaration has
-none).
+`tpl:user` sees no page of the module. The two `work` pages carry an icon from `i3cm/ui/icons/`
+(`templates.svg`, `failed.svg`; the kernel's `typecat` refuses a `work` page without one), drawn in
+the colour of the text.
 
 | Page | Level | Title | Listed for |
 |---|---|---|---|
@@ -1040,10 +1183,10 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A series of 0.4 loses its field `status` with it and stays brought over |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
-| `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity, else the draft's text `sample`, else `{}`. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
+| `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
 | `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a copy of the edition, in the caller's order; default room is the room of the old series |
 
 `check` answers a list of findings `{level, id, params}`:
@@ -1146,9 +1289,11 @@ With `more: true` the answer carries `next`; call again with `{"template", "room
 an `after` that is not where the selection stands writes nothing and answers where it stands, so a
 lost answer can be repeated.
 
-Errors: `tpl.bad_params` (also an object given twice), `tpl.bad_run` (the parameter `limit` of 0.4,
-or a run of 0.4), `tpl.no_target_rights`, `tpl.mark_denied` (the carrier may not attach the mark in
-the target room), `tpl.wrong_type`, `tpl.not_readable` (an object of the list cannot be read or is
+Errors: `tpl.bad_params` (also an object given twice, or a link of the mark under a reference its
+type does not declare), `tpl.bad_run` (the parameter `limit` of 0.4, or a run of 0.4),
+`tpl.no_target_rights`, `tpl.mark_denied` (the carrier may not attach the mark in the target room,
+or the caller may not read the target of a link of the mark: the carrier sets the links on every
+document), `tpl.wrong_type`, `tpl.not_readable` (an object of the list cannot be read or is
 of the wrong type), `tpl.run_too_large` (more than 20 000 objects), `tpl.not_requester` (continuing
 someone else's run), and those of the series as for `request`. A selection that fails while it is
 continued deletes the run.
@@ -1364,7 +1509,9 @@ One configuration per worker:
 | | `templates` | `templates-office` | `templates-latex` |
 |---|---|---|---|
 | Filter to wake and lock | `@tpl:toRender` | `@tpl:toRenderOffice` | `@tpl:toRenderLatex` |
-| Former name, in this version only | `@tpl:openRenderings` | `@tpl:openOfficeRenderings` | `@tpl:openLatexRenderings` |
+
+The former names `@tpl:openRenderings`, `@tpl:openOfficeRenderings` and `@tpl:openLatexRenderings`
+are gone: a drone configured with one of them finds no work.
 
 - The type of the filters and the processing type is `tpl:Rendering`. The lock by filter leaves
   out documents with an open failure and in their waiting time; the drone filters nothing for it.
@@ -1392,11 +1539,10 @@ One configuration per worker:
 of `renderInput` with an id `tpl.…` carries `params.final: false`, among them `tpl.not_converted`
 (the series is not brought over yet).
 
-`tpl:renderer` holds `write` on `tpl:Rendering` because the kernel's `fail` asks for it. The hook
-`guardRenderingWrite` refuses every write by such an account to the part `tpl:Rendering` of a
-document that existed before the order — its values, its texts and its references —
-(`tpl.rendering_readonly`), so the drone cannot change a rendering. The kernel calls the hook for
-every write at the document; writes to other parts pass.
+`tpl:renderer` holds no write right. The drone locks documents by its filter through the right to
+create `tpl:Attempt`, and the kernel's `fail` accepts its report under that lock: one counted
+attempt per lock and document; a repeat under the same lock answers `"counted": false`. Report
+only for documents the drone holds locked.
 
 How a renderer reacts to an answer of `renderInput` or `store`:
 
@@ -1436,8 +1582,9 @@ Parameters: `id`, the document. Answer:
   drone reads each content with its own right and compares it with `sha256`.
 
 The edition is read by its id and is frozen, so the answer stays the same for the same document.
-A document of 0.4 not brought over yet (without `edition`) is read through the edition whose
-`legacyHash` is its template hash.
+A document of 0.4 not brought over yet (without `edition`) is read through the published edition
+of its series whose `legacyHash` is its template hash. `state` finds the edition of a made
+document of 0.4 the same way, only in the document's series.
 
 Errors:
 
@@ -1547,19 +1694,30 @@ edition as in `renderInput`. Errors of the kernel pass, for example `ticket.inva
   drone's key is `op:<id>:<lock>:<portion>`.
 - A run with `tpl:RunCancel` is ended with `outcome` `cancelled`; a run without work left answers
   `{"more": false}`.
+- An error that ends the run for good (data missing, objects not readable, no rights in the
+  target room, a run of an earlier version) is reported by `stepRun` itself: it reports the
+  failed attempt to the kernel's `fail` with `final` (`type` `tpl:RunPending`, message
+  `<errorId>: <description>`), with the drone's handle, which holds the lock (without a lock,
+  with the carrier's), and answers `{"more": false, "tx": null}`. The drone then calls neither
+  `failRun` nor `fail`. Only when that report fails does the error come to the drone as before.
 - An error of `stepRun` with `params.final: true`: `failRun` with `kind: "failed"`, then the
-  kernel's `fail` with `final`. Without it: `kind: "retry"`, then `fail` without `final`. Errors
+  kernel's `fail` with `final` (under the same lock it is not counted twice: `counted: false`).
+  Without it: `kind: "retry"`, then `fail` without `final`. Errors
   that pass (`lock.held`, `version.changed`, `order.retry`, `tenant.busy`, `server.busy`,
   `idempotency.in_progress`, a lost answer) are repeated with the same key, without `failRun`;
   `stepRun` never uses these ids for an error of its own.
-- **Final error ids of `stepRun`:** `tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`,
-  `tpl.no_target_rights`, `tpl.bad_run`. `params` carries `run`, `count` and a `hint`.
+- **Final error ids of `stepRun`** (reported by the module; as an error only when that report
+  failed): `tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`, `tpl.no_target_rights`,
+  `tpl.bad_run`. `params` carries `run`, `count` and a `hint`. An object that cannot be read in
+  phase `create` is noted first and reported by the next call, also with an operation as data
+  rule.
 - An error of a data operation in phase `check` or `create` fails the whole step (the kernel
   aborts the order) and passes unchanged; the drone repeats it.
 - `failRun` writes nothing, counts nothing and reads `kind` not; it answers `tpl.not_found` to an
-  account that may not write `tpl:RunPending` on the run.
-- `tpl:producer` holds `write` on `tpl:RunPending` for the kernel's `fail`; the hook
-  `guardRenderingWrite` refuses every other write by the drone.
+  account that may not create `tpl:RunAttempt` on the run, as `stepRun` does.
+- `tpl:producer` holds no write right: it locks runs by the filter `runPending` through the right
+  to create `tpl:RunAttempt`, and reports failed steps to the kernel under that lock (one counted
+  attempt per lock).
 
 ## Errors
 
@@ -1591,8 +1749,9 @@ unchanged by every operation and are not in this table.
 | `tpl.no_draft` | 409 | `publish`, `discardDraft`, `proof`: the series has no draft |
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
+| `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
+| `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
-| `tpl.rendering_readonly` | 409 | The hook `guardRenderingWrite`: an account that may write `tpl:Rendering` wrote that part of an existing document |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
 | `tpl.rejected` | 409 | `renderInput`, `store`: the document was rejected at the request; final |
@@ -1603,11 +1762,13 @@ unchanged by every operation and are not in this table.
 | `tpl.document_frozen` | 409 | The document is frozen |
 | `tpl.foreign_type` | 409 | `discard`: the document carries a type neither the carrier nor the caller may delete |
 | `tpl.template_changed` | 409 | A document of 0.4 whose template changed after it was requested |
-| `tpl.run_by_module_only` | 409 | The hooks `checkRun`, `guardRunDelete`, `guardRenderingWrite`: a run (or its `tpl:RunPending`) written or deleted past the carrier |
+| `tpl.run_by_module_only` | 409 | The hooks `guardRunWrite`, `checkRun`, `guardRunDelete`: a run or one of its parts written or deleted past the carrier |
+| `tpl.rendering_by_module_only` | 409 | The hook `guardRenderingFields`: `proof`, `rejectedWith`, the run or the requester of a document changed past the carrier |
 | `tpl.bad_run` | 409 | A run of 0.4, `startRun` with `limit`, a run without work left to retry or cancel; final in `stepRun` |
 | `tpl.not_readable` | 409 | `startRun`: an object of the list cannot be read or is of the wrong type; `stepRun`: the drone cannot read objects of the run (final) |
 | `tpl.mark_denied` | 409 | The carrier may not attach the run's mark in the target room |
 | `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`, `tpl.upgrade_systemic` | 409 | `upgradeStock`, see there |
+| `tpl.upgrade_tx_lost` | — | Cause of a mark of `upgradeStock`: the transaction of the series did not come to its end three times |
 | `tpl.check_failed` | 422 | `publish`: the draft has findings of level `error`; `params.findings` |
 | `tpl.broken_template` | 422 | The technique of an edition cannot be written; `params.reason` |
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |
@@ -1657,8 +1818,8 @@ Error ids no longer answered in this version: `tpl.template_inactive`, `tpl.rend
 | Links of a mark | 20 |
 | Objects handled by one `upgradeStock` call | 50 by default, `limit` up to 100 |
 | Time after which an `upgradeStock` call starts no further object | 5 s |
-| Objects of each type the report of `upgradeStock` counts | 1 000 |
-| Ids in `failedIds`, `duplicatePurpose`, `runs.closed.ids` | 50 |
+| Time after which a call of the report of `upgradeStock` reads nothing more | 5 s |
+| Ids in `failedIds`, `duplicatePurpose`, `runs.ids` | 50 |
 
 ## Building, packing, tests
 
@@ -1671,7 +1832,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at the tag `v0.13.0-alpha.1`, the kernel the module is built against. The packer and
+repository at the tag `v0.13.0-alpha.3`, the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
 
 ```sh
@@ -1703,12 +1864,13 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-alpha.1 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-alpha.2 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
-- **A document rejected at the request waits until a drone of its worker reports it.** Module code
-  cannot report a failure to the kernel; until a drone takes the document, it shows as `rejected`,
-  and without a drone for its worker it stays so.
+- **A document rejected at the request is reported to the kernel by the schedule `failRejected`**
+  (every minute), not at once; until then it shows as `rejected`.
+- **Drones lock by filter.** A drone that holds a run or a document by a lock on its id, not by its
+  filter, keeps the carrier from reporting the failure the drone may not report itself.
 - **Discarding in the kernel's failure list leaves the empty document**: the module's task then
   says `empty document after a discard: whoever may delete documents in its room deletes it`;
   `tpl:discard` no longer applies to it. Deleting it inside the kernel's order would fail the
@@ -1721,14 +1883,12 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 - **The maintenance operations do not try again by themselves** after `lock.held` or `order.retry`
   (two calls at the same moment): the caller repeats the call; `draft` and `publish` answer a
   repeated call without writing twice.
-- **An account that may write `tpl:Rendering` (a drone, a tenant administrator) cannot attach
-  `tpl:Rendering` by hand to a document that already exists**, and has no other way to make an
-  existing document: `tpl:request` always creates a new document. Accounts without that right may
-  still attach the part by hand.
-- **A rejected document of the stock, once reported, cannot be retried with another edition.**
-  `tpl:retry` refuses it while the kernel's failure hangs on it; the kernel's retry puts it back
-  with the same `rejectedWith`, and the next drone reports it again. Retry such documents with
-  `edition: "current"` before the drones run, or discard them and ask again.
+- **A rejected document is retried only with the edition in force.** The kernel's retry makes it
+  from the series' edition in force (see [Retrying a rejected document](#retrying-a-rejected-document));
+  another edition is chosen with `tpl:retry` and `edition` only while the document waits.
+- **Rejected documents the kernel refuses to report hold the schedule back** when 200 or more of
+  them cannot be reported (`stuck` in the schedule's answer): the schedule does not get past them.
+  Mend the cause at one of them, or discard them.
 - **Two drafts, or two series with the same purpose, can arise** when editions or series are
   created at the same moment directly through the API: the transaction hooks see only their own
   order. The module's operations hold the series and are safe.
@@ -1745,19 +1905,11 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   the room the series had when they were made.
 - **Placeholders are not checked before publication.** `check` says so (`tpl.placeholders_unchecked`);
   make a proof.
-- **The drone accounts hold `write` on the part they work on** (`tpl:Rendering`, `tpl:RunPending`),
-  because the kernel's `fail` asks for it; the hook `guardRenderingWrite` refuses their writes to
-  these parts.
 - **`tpl.missing_data` has no source yet.** Editions declare no required fields, so phase `check`
   notes only objects that cannot be read (`not_readable`) or whose data cannot be read
   (`data_failed`).
-- **Two equal calls in one operation of another module fail as a whole** with
-  `order.duplicate_ref`: the kernel keeps the local names of an order for the whole operation, and
-  `request`, `startRun`, `draft`, `proof` and `cloneAsNew` derive theirs from a hash over the caller
-  and the parameters. Calls that differ in a parameter work.
-- **The report of `upgradeStock` counts at most 1 000 objects of each type and is not read in
-  sections**; in a larger tenant `stock` stays `"open"` (see [`upgradeStock`](#upgradestock)), and
-  the last call of the report is not bounded in time.
+- **The report of `upgradeStock` names a shared purpose** only among the first 1 000 pairs of
+  room and purpose it meets.
 - **A waiting document cannot be deleted by hand**: the kernel wants `delete` on every explicit type,
   and people hold none on `tpl:Rendering`. Use `discard`. A made document with `tpl:Generated` is
   deleted only by someone with `delete` on `*`.
@@ -1767,8 +1919,9 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
   them.
 - **Moving a failed document:** a task on it does not move with the document by itself, and in a
   room without a steward it drops out of every steward's view.
-- **The marker types also let their holder lock a document.** The kernel offers no right to lock
-  without a type to create.
+- **The marker types are the right to lock.** Whoever may create `tpl:Attempt` may lock documents
+  with `tpl:Rendering`, whoever may create `tpl:RunAttempt` runs; the kernel offers no right to
+  lock without a type to create.
 - **Documents that wait or have failed show in the lists of `dms`** with a title and without a
   file.
 - A caller who reads no room objects gets `tpl.target_ambiguous` for an object in several rooms

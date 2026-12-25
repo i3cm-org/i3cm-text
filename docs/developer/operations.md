@@ -32,6 +32,11 @@ with a JSON body. Every parameter, answer and error is specified in
 | `store` | renderer drone | sets the result as the content, takes `tpl:Rendering` off, attaches `tpl:Generated` |
 | `stepRun`, `failRun` | operations drone | the next portion of a run; clean-up after a failed step (writes nothing) |
 | `upgradeStock` | `tpl:admin`, tenant administrators | brings the stock of earlier versions over, a budgeted part per call |
+| `failRejected` | the schedule, every minute, as the carrier | reports documents the module rejected (`rejectedWith`) to the kernel as failed; up to 50 per run; another account gets `tpl.not_found` |
+
+`stepRun` reports an error that ends a run to the kernel's `fail` itself (`final`, with the
+drone's handle under its lock, without a lock with the carrier's) and answers `{"more": false}`.
+A call that reports with `fail` writes nothing of that object in its own order.
 
 `tpl:fail` is gone: drones report failed attempts to the kernel (`POST /v1/objects/{id}/fail`).
 
@@ -54,9 +59,15 @@ Rules that hold for every operation except the hooks:
   attached by mistake, then detach. For a `tasks:Task` the module attached: unlink the ends a
   person may have set, take off a `tasks:Deadline`, then detach. The kernel checks an order on its
   end state.
-- **Local names** of an order come from a hash over the operation, the caller and the parameters
-  (the kernel keeps local names for the whole operation). Two equal calls in one operation fail
-  with `order.duplicate_ref`.
+- **Local names** of an order are fixed (`tpl-doc`, `tpl-run`, …): the kernel keeps local names
+  per call (one run of an operation, a call or a hook), so they never meet those of another call.
+  Two equal calls in one operation of another module make two objects.
+- **The kernel reads first.** An operation on an object the caller cannot read answers
+  `object.not_found` before rights, state errors and `before` hooks; a refusal at a room the caller
+  cannot read answers `room.unknown`. Hooks of the module therefore never see such a caller.
+- **Listings page by the kernel's cursor.** `room-children` and the children of an aspect node
+  hand out an opaque cursor; the module passes it back unchanged and never builds one. `query`
+  pages by object id.
 - Errors of the kernel pass through unchanged.
 
 ## Calling the module from another module
@@ -77,10 +88,16 @@ on the allow-list.
 
 Brings the stock of earlier versions over, one bounded part per call, as the carrier. Call it with
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
-(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one order
-per template: series with edition 1), `documents`, `openRuns`, `activeRoom`, `report`. `next`
-carries `"v": 3`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task for
-`tpl:admin`) after one failed attempt; `retryFailed` tries the marked objects again. Until a
+(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
+transaction per template with its waiting documents: series with edition 1; the open
+transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
+earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket
+only once the call that took it is committed), `documents`, `openRuns`, `activeRoom`, `report`.
+`next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
+for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
+again; `dryRun` tries every template in a transaction that is rolled back and names those that
+would fail (its state is a second `tpl:UpgradeState` with `dry: true`). An end still running
+(`ending`) is waited for with `waiting.errorId` `tx.ending`. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See
 [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
 
@@ -88,15 +105,18 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 
 | Hook | Phase | On | Does |
 |---|---|---|---|
-| `guardMarker` | before | create `tpl:Attempt`, `tpl:Resolve` | refuses always (`tpl.marker_type`) |
+| `guardMarker` | before | create `tpl:Attempt`, `tpl:RunAttempt`, `tpl:Resolve` | refuses always (`tpl.marker_type`) |
 | `guardRendering` | before | create `tpl:Rendering` | refuses attaching to a document the order's identity may not write, or with content or `tpl:Generated` |
-| `guardRenderingWrite` | before | update and text of an object with `tpl:Rendering` or `tpl:RunPending`, links of `tpl:Rendering` | refuses a write to the part `tpl:Rendering` of a document made before the order by an account that holds `write` on it (`tpl.rendering_readonly`), and every write to `tpl:RunPending` past the carrier (`tpl.run_by_module_only`); writes to other parts pass |
+| `guardRunWrite` | before | create, attach, detach, update, text of an object with `tpl:Run`, links `template`, `edition`, `requestedBy` of `tpl:Run` | refuses, past the carrier, every write to the parts of a run (`tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`; taking off `tpl:RunPending` is left to `checkRun`) (`tpl.run_by_module_only`); writes to other parts pass |
 | `guardRunDelete` | before | delete `tpl:Run` | only the carrier |
+| `guardEditionDelete` | before | delete and hide `tpl:Edition` | a published edition or a proof is deleted or hidden only by the carrier (`tpl.edition_frozen`) |
+| `guardTemplateDelete` | before | delete `tpl:Template` | a series with a published edition or a proof only by the carrier (`tpl.series_published`) |
 | `guardRunCancel` | before | create `tpl:RunCancel` | only on a run with work left, by its requester or a steward |
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |
 | `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |
 | `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy` |
-| `checkRun` | transaction | `tpl:Run` | only the carrier writes a run (except `tpl:RunCancel`, the kernel's failure type, the link of a deleted document) |
+| `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; past the carrier a run changes only by attach, detach, update, text, link and unlink (no content, no part), and `tpl:RunPending` comes off only with the kernel's failure type |
+| `guardRenderingFields` | before | update of `tpl:Rendering`, links `run` and `requestedBy` of `tpl:Rendering`, link `run` of `tpl:Generated` | refuses, past the carrier, a change of `proof` or `rejectedWith` of a rendering addressed by its id, any link of a document to a run or off it, and a change of a requester once named (`tpl.rendering_by_module_only`); whoever creates a document writes them in that order |
 | `onFailure` | after | attach on `tpl:Rendering`, `tpl:Run` | attaches the task when the kernel attaches a failure type |
 | `onResolve` | after | detach on `tpl:Rendering`, `tpl:Run` | takes the task off; after the kernel's discard leaves the empty document with a task (deletes nothing in that order); lets a run go on after the kernel's retry, closes it after its discard |
 

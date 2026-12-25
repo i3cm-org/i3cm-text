@@ -75,11 +75,13 @@ A LaTeX template is a program, and TeX does not limit reading.
   ([0009](../decisions/0009-document-in-room-of-source.md)).
 - A drone account (`tpl:renderer`) reads the data of every document waiting for its rendering or
   failed in the tenant, wherever the document lies. Give the profile to drone accounts only.
-- **What a drone account may write.** `tpl:renderer` holds `write` on `tpl:Rendering` and
-  `tpl:producer` on `tpl:RunPending`, in `root`, only because the kernel's `fail` asks for it. The
-  hook `guardRenderingWrite` refuses every update, text and link of these parts by an account that
-  holds that right (`tpl.rendering_readonly`); only the carrier changes them. Do not give `write` on
-  `tpl:Rendering` or `tpl:RunPending` to people.
+- **What a drone account may write: nothing.** `tpl:renderer` and `tpl:producer` hold no write
+  right. They lock their work by filter through the right to create a marker type
+  (`tpl:Attempt`, `tpl:RunAttempt`), and the kernel's `fail` accepts their reports under that lock.
+  Only the carrier writes renderings and runs; `guardRunWrite` refuses writes to the parts of a run
+  past it. An account the tenant gives `write` on `tpl:Rendering` (a tenant administrator) may
+  change a rendering; `checkRendering` holds the change to the rules of the part. Do not give
+  `write` on `tpl:Rendering` or `tpl:RunPending` to people who do not administer the tenant.
 - The operations drone (`tpl:producer`) reads the selected objects of a run with its own rights;
   give it read rights only where runs select objects.
 - `tpl:admin` reads the failures of every document in the tenant (the kernel's failure list,

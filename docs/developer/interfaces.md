@@ -92,8 +92,8 @@ What a caller can rely on:
   edition published later never changes it.
 - **`state` of the answer is `open` or `rejected`.** A limit of the processing (data over 4 MiB,
   more than 100 objects at a followed reference end) does not refuse the request: the document
-  carries `rejectedWith`, `dataHash` is `null`, and it fails once a drone of its worker has reported
-  it. Refused are only rights, target and form.
+  carries `rejectedWith`, `dataHash` is `null`, and the module reports it as failed within a
+  minute (schedule `failRejected`). Refused are only rights, target and form.
 - **Progress is asked, not read.** `state` answers `open`, `rejected`, `failed`, `done` or `none`,
   with the edition and its number, never data. `runState` counts the documents of a run, at most
   500 per call.
@@ -165,13 +165,17 @@ Final error ids of `renderInput`: `tpl.rejected`, `tpl.broken_rendering`, `tpl.t
 **The operations drone `templates-run`** (profile `tpl:producer`): filter `@tpl:runPending` on
 `tpl:RunPending`; step `tpl:stepRun {id, tx?, portion}` → `{more, tx, progress}`; clean-up
 `tpl:failRun {id, tx?, kind, error}` → `{}`; no done operation. An error of `stepRun` with
-`params.final: true` → `failRun` with `kind: "failed"`, then the kernel's `fail` with `final`;
+An error that ends the run for good `stepRun` reports to the kernel itself (final, under the
+drone's lock) and answers `{"more": false}`; only when that report fails does it answer the error
+with `params.final: true` → `failRun` with `kind: "failed"`, then the kernel's `fail` with `final`;
 otherwise `kind: "retry"` and `fail` without `final`. Final ids: `tpl.missing_data`,
 `tpl.not_readable`, `tpl.mark_denied`, `tpl.no_target_rights`, `tpl.bad_run`. `tx` is always
 empty.
 
-Both drone accounts hold `write` on their processing type only for the kernel's `fail`; the hook
-`guardRenderingWrite` refuses every other write.
+Neither drone account holds a write right. Each locks its work by filter through the right to
+create a marker type (`tpl:Attempt` for documents, `tpl:RunAttempt` for runs) and reports failed
+attempts to the kernel's `fail` under that lock: one counted attempt per lock and object, a repeat
+answers `"counted": false`.
 
 ## The data model
 
@@ -233,9 +237,9 @@ The full table with statuses is in [MODULE.md, Errors](../../MODULE.md#errors). 
 | Area | Ids |
 |---|---|
 | Parameters, existence | `tpl.bad_params`, `tpl.not_found`, `tpl.no_module_room`, `tpl.not_requester` |
-| Series and editions | `tpl.not_converted`, `tpl.series_retired`, `tpl.no_current`, `tpl.edition_not_current`, `tpl.no_draft`, `tpl.draft_exists`, `tpl.publish_only`, `tpl.purpose_taken`, `tpl.check_failed`, `tpl.broken_template`, `tpl.asset_name`, `tpl.bad_asset`, `tpl.too_many_assets`; findings of `check`: `tpl.no_file`, `tpl.bad_sample`, `tpl.placeholders_unchecked` |
+| Series and editions | `tpl.not_converted`, `tpl.series_retired`, `tpl.no_current`, `tpl.edition_not_current`, `tpl.no_draft`, `tpl.draft_exists`, `tpl.publish_only`, `tpl.edition_frozen`, `tpl.series_published`, `tpl.purpose_taken`, `tpl.check_failed`, `tpl.broken_template`, `tpl.asset_name`, `tpl.bad_asset`, `tpl.too_many_assets`; findings of `check`: `tpl.no_file`, `tpl.bad_sample`, `tpl.placeholders_unchecked` |
 | Requests and data | `tpl.wrong_type`, `tpl.no_target_rights`, `tpl.target_ambiguous`, `tpl.too_many_objects`, `tpl.data_too_large`, `tpl.no_data`, `tpl.bad_data_rule`, `tpl.operation_not_allowed` |
-| Documents | `tpl.rejected`, `tpl.rendering_closed`, `tpl.rendering_open`, `tpl.rendering_readonly`, `tpl.kernel_resolves`, `tpl.not_retryable`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.marker_type`, `tpl.template_changed`, `tpl.broken_rendering`, `tpl.not_a_renderer` |
+| Documents | `tpl.rejected`, `tpl.rendering_closed`, `tpl.rendering_open`, `tpl.kernel_resolves`, `tpl.not_retryable`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.marker_type`, `tpl.template_changed`, `tpl.broken_rendering`, `tpl.not_a_renderer` |
 | Runs | `tpl.bad_run`, `tpl.run_too_large`, `tpl.run_by_module_only`, `tpl.not_readable`, `tpl.mark_denied`, `tpl.missing_data` |
 | Stock | `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`, `tpl.upgrade_systemic` |
 | Other | `tpl.order_result`, `tpl.unknown_operation` |
