@@ -40,7 +40,7 @@
 //!   rejected, makes it from the edition in force again where the reason can be mended. It reads
 //!   nothing for an ordinary write.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -377,8 +377,34 @@ fn one(view: &Value, end: &str) -> Option<String> {
     }
 }
 
+/// Series and editions read once per call of a hook: their views carry the end `renderings`,
+/// which grows with every document of the transaction, so reading them again per document
+/// would make the end of a transaction quadratic in its documents.
+struct Shared<'a> {
+    system: &'a dyn Host,
+    views: BTreeMap<String, Result<Value, String>>,
+}
+
+impl<'a> Shared<'a> {
+    fn new(system: &'a dyn Host) -> Self {
+        Shared {
+            system,
+            views: BTreeMap::new(),
+        }
+    }
+
+    fn get(&mut self, id: &str) -> Result<Value, String> {
+        let system = self.system;
+        self.views
+            .entry(id.to_string())
+            .or_insert_with(|| system.get(id))
+            .clone()
+    }
+}
+
 pub fn check_rendering(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let carrier = system.me();
+    let mut shared = Shared::new(system);
     for c in changes(params) {
         if c.deleted || c.carrier_only(&carrier) {
             continue;
@@ -393,9 +419,9 @@ pub fn check_rendering(system: &dyn Host, params: &Value) -> Result<Value, Strin
         let full = c.kinds.contains("create")
             || (c.kinds.contains("attach") && c.attached.contains(&RENDERING));
         if full {
-            check_new_rendering(system, &view, &c)?;
+            check_new_rendering(system, &mut shared, &view, &c)?;
         } else {
-            check_invariants(system, &view, &c)?;
+            check_invariants(system, &mut shared, &view, &c)?;
         }
     }
     Ok(json!({}))
@@ -414,7 +440,12 @@ fn rejected_detail_fits(system: &dyn Host, view: &Value, id: &str) -> Result<(),
     Ok(())
 }
 
-fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(), String> {
+fn check_new_rendering(
+    system: &dyn Host,
+    shared: &mut Shared<'_>,
+    view: &Value,
+    c: &Change<'_>,
+) -> Result<(), String> {
     let id = c.id;
     let Some(series_id) = one(view, "template") else {
         return Err(broken(
@@ -423,7 +454,7 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
             "the rendering does not name exactly one template",
         ));
     };
-    let series = match system.get(&series_id) {
+    let series = match shared.get(&series_id) {
         Ok(t) if part(&t, TEMPLATE).is_some() => t,
         _ => return Err(broken(id, "template", "the rendering names no template")),
     };
@@ -451,7 +482,7 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
                 "hint": "ask for the document again: a new request takes the edition in force" }),
         ));
     }
-    let edition = system
+    let edition = shared
         .get(&edition_id)
         .map_err(|_| broken(id, "edition", "the edition cannot be read"))?;
     if attr(view, RENDERING, "worker") != Some(worker_of(&edition)) {
@@ -524,7 +555,12 @@ fn check_new_rendering(system: &dyn Host, view: &Value, c: &Change<'_>) -> Resul
     }
 }
 
-fn check_invariants(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(), String> {
+fn check_invariants(
+    system: &dyn Host,
+    shared: &mut Shared<'_>,
+    view: &Value,
+    c: &Change<'_>,
+) -> Result<(), String> {
     let id = c.id;
     // documents without an edition (the stock before or after its conversion) are left out
     if refs(view, "edition").is_empty() {
@@ -551,7 +587,7 @@ fn check_invariants(system: &dyn Host, view: &Value, c: &Change<'_>) -> Result<(
             "the rendering does not name exactly one edition",
         ));
     };
-    let edition = system
+    let edition = shared
         .get(&edition_id)
         .map_err(|_| broken(id, "edition", "the edition cannot be read"))?;
     let proof_doc = part(view, RENDERING)

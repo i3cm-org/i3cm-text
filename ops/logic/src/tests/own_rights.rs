@@ -358,6 +358,45 @@ fn without(ops: &mut Value, what: &str) {
         .retain(|o| o["reference"] != what && o["textType"] != what);
 }
 
+/// One order of `n` documents made past the module; answers how often the transaction's
+/// hooks read the series and the edition.
+fn reads_at_the_end(n: usize) -> (usize, usize) {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let one = own_order(&s, "N", None, |_| {});
+    let mut ops = vec![];
+    for i in 0..n {
+        let d = format!("d{i}");
+        for mut op in one.as_array().unwrap().clone() {
+            for k in ["ref", "from", "id"] {
+                if op[k] == "d" {
+                    op[k] = json!(d);
+                }
+            }
+            ops.push(op);
+        }
+    }
+    w.clear_calls();
+    ok(w.order_as("N", json!(ops)));
+    let count = |id: &str| {
+        let get = format!(" get {id}");
+        w.calls().iter().filter(|l| l.ends_with(&get)).count()
+    };
+    (count(&s.t), count(&s.e))
+}
+
+#[test]
+fn the_end_of_a_transaction_reads_series_and_edition_once() {
+    // their views carry the end `renderings`, which grows with the documents: reading them per
+    // document made the end of a transaction quadratic in its documents
+    let few = reads_at_the_end(3);
+    let many = reads_at_the_end(40);
+    assert_eq!(
+        few, many,
+        "reads of series and edition do not grow with the documents"
+    );
+}
+
 #[test]
 fn a_document_made_past_the_module_is_held_to_the_same_rules() {
     let s = world(&Catalog::load());
