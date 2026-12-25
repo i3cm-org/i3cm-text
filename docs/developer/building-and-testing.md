@@ -17,8 +17,9 @@ The repository holds four Cargo projects with their own lock files and a module 
 Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`), and
 for packing and type checks Node 22 and a checkout of
 [i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
-(`v0.13.0-alpha.1`; the module's `minKernel` is `0.13.0`; the component's copy of the module
-interface is in `ops/wit/`), and the published packages of the modules it
+(`v0.13.0-alpha.3`; the module's `minKernel` is `0.13.0-alpha.3` and its `kernelFeatures` are
+`failures` and `module-transactions`; the component's copy of the module interface is in
+`ops/wit/`), and the published packages of the modules it
 requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
 `tasks` 0.7.0-alpha.11 (`tasks-0.7.0-alpha.11.tar.gz` from the releases of i3cm-tasks).
 
@@ -170,7 +171,7 @@ declarations of `@i3cm/ui`; `ui.import`, `ui.tag_name`). How the pages are built
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push (and by hand) through the organisation's shared
-workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.1`, on GitHub-hosted runners:
+workflow pinned to a commit, against the kernel tag `v0.13.0-alpha.3`, on GitHub-hosted runners:
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`

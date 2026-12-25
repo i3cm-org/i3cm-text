@@ -218,7 +218,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates-latex` | 0.1.2 |
 | Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-alpha.1, the version of the module package |
 | Worker interface | `i3cm:worker@0.1.0` |
-| Kernel the module is built against | `v0.13.0-alpha.1` (`minKernel` 0.13.0) |
+| Kernel the module is built against | `v0.13.0-alpha.3` (`minKernel` 0.13.0-alpha.3, `kernelFeatures` `failures`, `module-transactions`) |
 | Modules the package is built against | `dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11 |
 
 ## What comes next

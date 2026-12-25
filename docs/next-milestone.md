@@ -13,9 +13,6 @@
 
 ## Next steps
 
-- **Equal calls in one operation.** Two equal calls of `tpl:request` or `tpl:startRun` in one
-  operation of another module fail today with `order.duplicate_ref`. A kernel with local names per
-  call is meant to lift this; the module then needs that kernel.
 - **Long transactions.** Batch runs and the bringing over of the stock write in one order per step
   today. When module code can open a transaction across calls, a run is meant to create its
   documents in one transaction, so that a cancelled run leaves nothing behind.

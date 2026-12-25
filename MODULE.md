@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.1, for kernel 0.13.0-alpha.1 or later and the modules
+> **This file describes 0.5.0-alpha.1, for kernel 0.13.0-alpha.3 or later and the modules
 > `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -93,8 +93,10 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.1`, for kernel 0.13.0-alpha.1 or later
-(`minKernel` `0.13.0`; the field takes only `MAJOR.MINOR.PATCH`). It requires the modules
+The module is called `tpl`, version `0.5.0-alpha.1`, for kernel 0.13.0-alpha.3 or later
+(`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
+kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
+the package). It requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
 [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame (see
 [Pages](#pages)).
@@ -156,7 +158,9 @@ An edition has no status field. Its state follows from what it is:
 | Proof | frozen, with `proof: true`, without `number` |
 
 A document points to the edition it is made from, so a new edition never changes a waiting
-document.
+document. A published edition or a proof is deleted by nobody but the carrier (hook
+`guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
+itself (`object.frozen`). A draft is deleted with `discardDraft` or directly.
 
 ### `tpl:Asset`
 
@@ -489,6 +493,7 @@ account it answers `tpl.not_found`.
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
 | `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
+| `guardEditionDelete` | delete `tpl:Edition` | a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
 
@@ -549,7 +554,7 @@ after each order of module code within it.
 reports to the kernel (`POST /v1/objects/{id}/fail`, see [The drone contract](#the-drone-contract)),
 with a message of the form `<errorId>: <description>` and `final` for an error that repeating does
 not mend. The kernel counts the attempts and keeps the object out of the drones' locks for a
-waiting time (in kernel 0.13.0-alpha.1: 60 s after the first attempt, doubling, at most an hour).
+waiting time (in kernel 0.13.0-alpha.3: 60 s after the first attempt, doubling, at most an hour).
 At the third failed attempt, or at once for a final one, it attaches the failure type
 (`tpl:RenderingFailure`, `tpl:RunPendingFailure`) with the message, the attempts and the time.
 Attempts below the limit are not shown by the module.
@@ -686,7 +691,10 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-alpha.1 or later, install the package and restart the kernel.
+2. Upgrade the kernel to 0.13.0-alpha.3 or later (kernel and UI images of that tag; follow the
+   kernel's upgrade order), install the package and restart the kernel. A kernel before
+   0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
+   the pre-release `minKernel` (`module.bad_part`).
 3. In each tenant, **at once**, call `tpl:upgradeStock` until an answer has no `more` (see
    [`upgradeStock`](#upgradestock)). **Until then nobody can ask for a document**
    (`tpl.not_converted`); waiting documents stay where they are.
@@ -895,7 +903,10 @@ object in `skip`. Calling again with that `next` passes the object over and writ
 
 Kernel errors that are not about one object (`order.retry`, `module.…`, `rights.denied`,
 `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and never lead to a mark;
-repeat the call once the cause is gone. If objects fail three times with the same error id (other
+repeat the call once the cause is gone. An object the carrier cannot read answers
+`object.not_found` (the kernel reads first) and counts as a matter of that object. An end of a
+series' transaction that runs into a lock (`order.retry`) leaves the transaction open: the call
+waits (`waiting`) and the next one ends it again. If objects fail three times with the same error id (other
 than `lock.held` and the module's own `tpl.…` findings) in one run, the run stops with
 `tpl.upgrade_systemic` (409).
 
@@ -934,8 +945,9 @@ Aspects:
 
 The module brings three pages for the browser frame. Who sees a page is a matter of visibility;
 every call a page makes is checked by the server with the caller's rights. Someone who holds only
-`tpl:user` sees no page of the module. The pages carry no icon (the kernel's page declaration has
-none).
+`tpl:user` sees no page of the module. The two `work` pages carry an icon from `i3cm/ui/icons/`
+(`templates.svg`, `failed.svg`; the kernel's `typecat` refuses a `work` page without one), drawn in
+the colour of the text.
 
 | Page | Level | Title | Listed for |
 |---|---|---|---|
@@ -1691,6 +1703,7 @@ unchanged by every operation and are not in this table.
 | `tpl.no_draft` | 409 | `publish`, `discardDraft`, `proof`: the series has no draft |
 | `tpl.draft_exists` | 409 | The hook `checkTemplate`: a second draft |
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
+| `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting a published edition or a proof past the carrier |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
@@ -1772,7 +1785,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at the tag `v0.13.0-alpha.1`, the kernel the module is built against. The packer and
+repository at the tag `v0.13.0-alpha.3`, the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
 
 ```sh
@@ -1848,10 +1861,6 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 - **`tpl.missing_data` has no source yet.** Editions declare no required fields, so phase `check`
   notes only objects that cannot be read (`not_readable`) or whose data cannot be read
   (`data_failed`).
-- **Two equal calls in one operation of another module fail as a whole** with
-  `order.duplicate_ref`: the kernel keeps the local names of an order for the whole operation, and
-  `request`, `startRun`, `draft`, `proof` and `cloneAsNew` derive theirs from a hash over the caller
-  and the parameters. Calls that differ in a parameter work.
 - **The report of `upgradeStock` names a shared purpose** only among the first 1 000 pairs of
   room and purpose it meets.
 - **A waiting document cannot be deleted by hand**: the kernel wants `delete` on every explicit type,

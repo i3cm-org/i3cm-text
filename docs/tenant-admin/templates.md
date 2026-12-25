@@ -1,6 +1,6 @@
 # Templates in a tenant
 
-This page describes version 0.5.0-alpha.1 (kernel 0.13.0-alpha.1 or later, see the top of
+This page describes version 0.5.0-alpha.1 (kernel 0.13.0-alpha.3 or later, see the top of
 [MODULE.md](../../MODULE.md)).
 
 ## Series, editions and assets
@@ -34,7 +34,7 @@ editions; what it offers in detail is described in
 | Check it | `tpl:check {"edition"}` | lists what keeps it from being published (no file, a technique that cannot be written, asset names, the data rule); placeholders are not checked |
 | Try it | `tpl:proof {"template", "room", "object" \| "data"}` | a frozen proof copy of the draft and a document made from it in `room`, from the object's data, the given data or the draft's `sample` |
 | Publish it | `tpl:publish {"template"}` | the module numbers the draft, freezes it and makes it the edition in force. Waiting documents keep the edition they were asked for with |
-| Throw a draft away | `tpl:discardDraft {"template"}` | deletes the draft and its assets |
+| Throw a draft away | `tpl:discardDraft {"template"}` | deletes the draft and its assets; a published edition or a proof is never deleted (`tpl.edition_frozen`): retire the series instead |
 | Stop offering a series | `tpl:retire {"template", "reason"}`, `tpl:revive` | `request` and `startRun` refuse a retired series; documents already waiting are still made |
 | Start a new series from an edition | `tpl:cloneAsNew {"edition", "name", "purpose"?, "room"?}` | a new series whose draft is a copy of the edition |
 

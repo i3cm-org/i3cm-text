@@ -2,11 +2,19 @@
 
 ## 0.5.0-alpha.2 (in progress)
 
-For a kernel with WIT `i3cm:module@0.13.0` (explicit transactions and `fail` for module code,
-locks by filter through a marker type).
+For kernel 0.13.0-alpha.3 or later (`minKernel` `0.13.0-alpha.3`, `kernelFeatures` `failures` and
+`module-transactions`; WIT `i3cm:module@0.13.0`: explicit transactions and `fail` for module code,
+locks by filter through a marker type). Built and checked against the kernel tag `v0.13.0-alpha.3`.
 
 **Breaking:**
 
+- **Kernel 0.13.0-alpha.3 or later.** A kernel without the features `failures` and
+  `module-transactions` refuses the package (`module.kernel_feature_missing`); kernels from 0.12.2
+  to 0.13.0-alpha.1 refuse the pre-release `minKernel` (`module.bad_part`). The tag 0.13.0-alpha.2
+  was never released with images.
+- **Deleting a published edition or a proof is refused past the carrier** (new hook
+  `guardEditionDelete`, `tpl.edition_frozen`, 409): the kernel now lets a frozen object be deleted
+  as a whole, which until now kept editions.
 - **The drone accounts hold no write right.** `tpl:renderer` loses `write` on `tpl:Rendering`,
   `tpl:producer` loses `write` on `tpl:RunPending` and gains `create` on the new marker type
   `tpl:RunAttempt`. A drone reports failed attempts to the kernel under its own lock by filter, one
@@ -67,6 +75,24 @@ Changes:
 - An object that cannot be read in phase `create` of a run is noted and reported, also with an
   operation as data rule (it passed unchanged and not final before).
 - The operations component uses WIT `i3cm:module@0.13.0`.
+- **Read first, as the kernel.** An operation on a template, edition, document or run the caller
+  cannot read answers the kernel's `object.not_found` before any hook of the module; a refusal at a
+  room the caller cannot read is `room.unknown` (both passed on unchanged). `upgradeStock` passes
+  `room.unknown` while deleting request rooms on like `rights.denied`.
+- **Equal calls in one operation work.** The local names of the module's orders are fixed; the
+  kernel keeps local names per call. Two equal calls of `request` or `startRun` in one operation of
+  another module make two documents or runs instead of failing with `order.duplicate_ref`.
+- **Listings page by the kernel's cursor only.** The file pane of a template pages the children of
+  its node with `I3cm-Next` until it is absent; a short or empty page is not the end. A run's
+  selection and `upgradeStock` go on at the kernel's `next`.
+- **The end of a transaction with many documents no longer grows quadratically**: `checkRendering`
+  reads each series and edition once per call instead of once per document.
+- **`upgradeStock` repeats an end of a series' transaction that ran into a lock** (`order.retry`,
+  the transaction stays open in this kernel) instead of marking the series.
+- **A frozen job of 0.2 no longer holds the type `tpl:Job`**: the kernel deletes frozen objects,
+  so `upgradeStock` removes it like any other.
+- **The pages "Maintain templates" and "Handle failed documents" have icons**
+  (`i3cm/ui/icons/`); the kernel's `typecat` refuses a `work` page without one.
 - **E-invoices take the VAT booked from gross prices.** The data may give `totals.taxes`, one
   entry per VAT category and rate; each amount may lie at most 0.01 from base times rate, and the
   invoice carries it (15.00 at 19 % as 12.61 and 2.39). Without it nothing changes. Data that

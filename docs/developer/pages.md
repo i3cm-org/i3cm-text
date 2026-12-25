@@ -76,8 +76,9 @@ As the kernel's frame offers more:
   right instead of the profile;
 - when `@i3cm/ui` offers a message bar and a versioned save, messages go to the bar instead of
   the page, and `<tpl-config>` writes with that save;
-- page symbols (the kernel's page declaration has no icon field yet), signals declared at the attributes (`<tpl-state>` and `signals.ts` go) and the
-  task row that opens the steward's page follow as the kernel offers them.
+- signals declared at the attributes (`<tpl-state>` and `signals.ts` go) and the task row that
+  opens the steward's page follow as the kernel offers them. (The `work` pages carry icons from
+  `i3cm/ui/icons/` since kernel 0.13.0-alpha.2 asks for them.)
 
 With kernel 0.13:
 

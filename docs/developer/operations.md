@@ -59,9 +59,15 @@ Rules that hold for every operation except the hooks:
   attached by mistake, then detach. For a `tasks:Task` the module attached: unlink the ends a
   person may have set, take off a `tasks:Deadline`, then detach. The kernel checks an order on its
   end state.
-- **Local names** of an order come from a hash over the operation, the caller and the parameters
-  (the kernel keeps local names for the whole operation). Two equal calls in one operation fail
-  with `order.duplicate_ref`.
+- **Local names** of an order are fixed (`tpl-doc`, `tpl-run`, …): the kernel keeps local names
+  per call (one run of an operation, a call or a hook), so they never meet those of another call.
+  Two equal calls in one operation of another module make two objects.
+- **The kernel reads first.** An operation on an object the caller cannot read answers
+  `object.not_found` before rights, state errors and `before` hooks; a refusal at a room the caller
+  cannot read answers `room.unknown`. Hooks of the module therefore never see such a caller.
+- **Listings page by the kernel's cursor.** `room-children` and the children of an aspect node
+  hand out an opaque cursor; the module passes it back unchanged and never builds one. `query`
+  pages by object id.
 - Errors of the kernel pass through unchanged.
 
 ## Calling the module from another module
