@@ -130,6 +130,7 @@ tpl-ui-pinned-missing = The document this page was opened for has not failed (an
 tpl-ui-retried = { $count } document(s) retried.
 tpl-ui-discarded = { $count } document(s) deleted.
 tpl-ui-released = { $count } document(s) had a file already and stay.
+tpl-ui-emptied = { $count } document(s) discarded: they stay empty with a task; whoever may delete documents in their room deletes them.
 tpl-ui-refused = { $count } document(s) refused:
 tpl-ui-nothing-done = Nothing was done.
 tpl-ui-stopped = Stopped; { $count } document(s) are still selected. Leave out the marked one and try again.

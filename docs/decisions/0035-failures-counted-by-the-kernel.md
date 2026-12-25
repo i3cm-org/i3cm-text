@@ -19,8 +19,8 @@ the processing type.
    the kernel (`POST /v1/objects/{id}/fail`) with `<errorId>: <description>` and `final` from
    `params.final`. `tpl:fail` goes.
 2. The hook `onFailure` attaches the task when the kernel attaches the failure type; `onResolve`
-   takes it off when the failure is resolved, and deletes the empty document after the kernel's
-   discard if the carrier may.
+   takes it off when the failure is resolved; after the kernel's discard the empty document stays
+   with a task (hooks of other modules in the kernel's order still read it).
 3. **An error the module knows at the request** (a limit of the processing) does not refuse it:
    the document gets `rejectedWith` and a fixed text, and waits until a drone of its worker takes it;
    `renderInput` then answers `tpl.rejected` as final.
@@ -40,6 +40,6 @@ the processing type.
 
 - A document rejected at the request waits for a drone of its worker before it shows as failed.
 - Attempts below the limit are not shown.
-- Discarding in the failure list leaves an empty document where the carrier may not delete it; the
-  task then says to use `tpl:discard`.
+- Discarding in the failure list leaves the empty document with a task; whoever may delete
+  documents in its room deletes it.
 - When module code can report a failure, points 3 and 5 can go.

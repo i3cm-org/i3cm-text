@@ -245,9 +245,9 @@ export const operations: OperationDef[] = [
  * - `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of the module's
  *   carrier (whoever asked may only attach `tpl:RunCancel`);
  * - `onFailure` writes the task when the kernel attaches a failure type; `onResolve` takes it off
- *   when the failure is resolved, and deletes an empty document the kernel's failure list
- *   discarded; one the carrier may not delete keeps a task that says who deletes it (written
- *   when the kernel notes the discard in the failure, while the rendering still hangs on it).
+ *   when the failure is resolved; an empty document the kernel's failure list discarded keeps a
+ *   task that says who deletes it (written when the kernel notes the discard in the failure,
+ *   while the rendering still hangs on it); nothing is deleted inside the kernel's order.
  */
 export const hooks: HookDef[] = [
   { type: "tpl:Attempt", on: "create", phase: "before", op: "guardMarker" },

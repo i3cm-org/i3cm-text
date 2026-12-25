@@ -133,7 +133,7 @@ lets the steward read the series and editions in `tpl`.
 
 | Where | Who | What |
 |---|---|---|
-| The kernel's failure list (contexts `tpl:render`, `tpl:run`) | `tpl:admin` (it holds `delete` on the failure types at the root), assigned to a person: the kernel shows its failure list to no drone and refuses a drone retry and discard (`rights.denied`) | **Retry**: the document waits again and a drone takes it; a run goes on. **Discard**: the module deletes the empty document, or, where it may not, leaves a task "empty document after a discard: whoever may delete documents in its room deletes it"; a run is closed |
+| The kernel's failure list (contexts `tpl:render`, `tpl:run`) | `tpl:admin` (it holds `delete` on the failure types at the root), assigned to a person: the kernel shows its failure list to no drone and refuses a drone retry and discard (`rights.denied`) | **Retry**: the document waits again and a drone takes it; a run goes on. **Discard**: the empty document stays with a task "empty document after a discard: whoever may delete documents in its room deletes it" (the module deletes nothing inside the kernel's order); a run is closed |
 | The module's operations and the page "Handle failed documents" | `tpl:steward` in its rooms | `tpl:retry` for documents the kernel does not hold (rejected from the stock), with `edition` `same`, `current` or a published edition; `tpl:discard` for documents still waiting; `tpl:retryRun`, `tpl:cancelRun` for runs. A document with the kernel's failure is refused with `tpl.kernel_resolves` |
 
 A document rejected at the request (data too large, a reference end too long) waits until a drone
