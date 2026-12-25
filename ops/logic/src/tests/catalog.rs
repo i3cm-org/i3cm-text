@@ -83,6 +83,8 @@ pub struct Catalog {
     pub part_refs: Vec<String>,
     /// References the holder needs at least one link of (`Ref<…>!`, holder `min` 1 or more).
     pub required_refs: Vec<String>,
+    /// (type, attribute, allowed values) of every `Enum` attribute.
+    pub enums: Vec<(String, String, Vec<String>)>,
 }
 
 const FOREIGN: &str = include_str!("fixtures/foreign-profiles.json");
@@ -249,6 +251,20 @@ impl Catalog {
                 .filter(|r| r["partOf"].as_bool() == Some(true))
                 .map(|r| s(r, "name"))
                 .collect(),
+            enums: v["types"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|t| {
+                    t["attributes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["vt"]["kind"] == "enum")
+                        .map(|a| (s(t, "name"), s(a, "name"), strings(&a["vt"]["values"])))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
             required_refs: v["references"]
                 .as_array()
                 .into_iter()
@@ -276,6 +292,14 @@ impl Catalog {
                 .map(|t| (s(t, "name"), s(t, "owner")))
                 .collect(),
         }
+    }
+
+    /// The allowed values of `type_`'s attribute `attr`, if it is an `Enum`.
+    pub fn enum_values(&self, type_: &str, attr: &str) -> Option<&[String]> {
+        self.enums
+            .iter()
+            .find(|(t, a, _)| t == type_ && a == attr)
+            .map(|(_, _, v)| v.as_slice())
     }
 
     pub fn type_def(&self, name: &str) -> Option<&TypeDef> {

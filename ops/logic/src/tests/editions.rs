@@ -469,6 +469,107 @@ fn a_published_edition_is_deleted_by_nobody_but_the_carrier() {
 }
 
 #[test]
+fn discard_draft_takes_a_task_on_the_draft_off_first() {
+    // a task with the module's role and one without a role; the tasks module marks both
+    for role in [Some("tpl:author"), None] {
+        let s = world(&Catalog::load());
+        let w = &s.w;
+        let t = new_series(w, "Tasked");
+        let d = id(
+            &ok(w.call(
+                AUTHOR,
+                "draft",
+                json!({ "template": t, "engine": "typst", "output": "pdf" }),
+            )),
+            "edition",
+        );
+        let mut values = json!({ "subject": "Look at the draft", "status": "open" });
+        if let Some(r) = role {
+            values["role"] = json!(r);
+        }
+        // a task without a role names a person
+        let mut ops =
+            vec![json!({ "op": "attach", "id": d, "type": crate::TASK, "values": values })];
+        if role.is_none() {
+            ops.push(json!({ "op": "link", "reference": "tasks:Task.assignees",
+                "from": d, "to": AUTHOR }));
+        }
+        ok(w.order_as(GUARD, json!(ops)));
+        assert!(w.obj(&d).unwrap().carries("tasks:Open"), "{role:?}");
+        // the author holds no right on the task or the marker: the carrier takes them off first
+        ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
+        assert!(w.obj(&d).is_none(), "{role:?}");
+    }
+}
+
+#[test]
+fn discard_draft_leaves_a_task_of_another_module_and_is_refused() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let t = new_series(w, "Theirs");
+    let d = id(
+        &ok(w.call(
+            AUTHOR,
+            "draft",
+            json!({ "template": t, "engine": "typst", "output": "pdf" }),
+        )),
+        "edition",
+    );
+    ok(w.order_as(
+        GUARD,
+        json!([
+            { "op": "attach", "id": d, "type": "x:Tag", "values": {} },
+            { "op": "attach", "id": d, "type": crate::TASK,
+                "values": { "subject": "Theirs", "status": "open", "role": "x:owner" } }
+        ]),
+    ));
+    let before = w.obj(&d).unwrap().version;
+    err(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
+    let o = w.obj(&d).expect("the draft stays");
+    assert!(o.carries(crate::TASK) && o.carries("tasks:Open"));
+    assert_eq!(o.version, before, "nothing written");
+}
+
+#[test]
+fn a_letterhead_series_is_made_drafted_and_published_like_any_other() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let r = ok(w.order_as(
+        AUTHOR,
+        json!([{ "op": "create", "ref": "t", "room": w.room("tpl"),
+            "types": { TEMPLATE: { "name": "Letterhead", "kind": "letterhead" } } }]),
+    ));
+    let t = id(&r, "t");
+    let d = id(
+        &ok(w.call(
+            AUTHOR,
+            "draft",
+            json!({ "template": t, "engine": "typst", "output": "pdf" }),
+        )),
+        "edition",
+    );
+    upload(w, &d);
+    let r = ok(w.call(AUTHOR, "publish", json!({ "template": t })));
+    assert_eq!(r["number"], 1);
+    assert_eq!(current(w, &t), vec![d.clone()]);
+    assert_eq!(w.obj(&t).unwrap().parts[TEMPLATE]["kind"], "letterhead");
+    // a kind the type does not know is refused by the kernel
+    let e = err(w.order_as(
+        AUTHOR,
+        json!([{ "op": "create", "ref": "x", "room": w.room("tpl"),
+            "types": { TEMPLATE: { "name": "Unknown", "kind": "poster" } } }]),
+    ));
+    assert_eq!(eid(&e), "value.invalid");
+    assert!(
+        e["params"]["allowed"]
+            .as_str()
+            .unwrap()
+            .contains("letterhead"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_published_edition_is_not_hidden_so_its_series_is_kept() {
     // a hidden edition is in no list the carrier reads (the ends of its series among them): the
     // series guard would not see it, so a published edition or a proof is not hidden

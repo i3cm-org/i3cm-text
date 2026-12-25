@@ -1,6 +1,6 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.2",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.3",
   // explicit transactions and fail of module code, and the kernel's failure list; kernels before
   // 0.13.0-alpha.2 ignore kernelFeatures, and 0.13.0-alpha.2 has no images
   minKernel: "0.13.0-alpha.3", kernelFeatures: ["failures", "module-transactions"] };
@@ -219,7 +219,9 @@ export const operations: OperationDef[] = [
   { name: "revive", impersonates: ["system"] },
   { name: "proof", impersonates: ["system"] },
   { name: "cloneAsNew", impersonates: ["system"] },
-  { name: "upgradeStock", impersonates: ["system"] },
+  // a person's account only: an agent a person invited never gets the rights the steps hand out
+  // (grant.reserved), so it is refused at once (operation.human_only) instead of midway
+  { name: "upgradeStock", impersonates: ["system"], humanOnly: true },
   { name: "failRejected", impersonates: ["system"] },
   { name: "guardMarker", hookOnly: true, impersonates: ["system"] },
   { name: "guardRendering", hookOnly: true, impersonates: ["system"] },

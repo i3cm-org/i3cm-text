@@ -348,6 +348,8 @@ pub(super) fn marks_case(cat: &Catalog) {
     let task = w.obj(&mark).unwrap().parts[TASK].clone();
     assert_eq!(task["role"], "tpl:admin");
     assert_eq!(task["status"], "open");
+    // the tasks module keeps its marker on it, on which the carrier holds no right
+    assert!(w.obj(&mark).unwrap().carries("tasks:Open"));
     assert!(w.obj(&a).is_none() && w.obj(&c).is_none());
     // the administrator sees the mark and its task
     assert!(w.handle("A").get(&mark).is_ok());
@@ -890,8 +892,18 @@ fn a_frozen_job_goes_like_any_other() {
     // no longer holds the type tpl:Job
     let s = setup(&Catalog::load());
     let w = &s.w;
+    w.guardian("G");
     let j = job(&s, "failed", "N");
+    // with a task: the kernel takes nothing off a frozen object but deletes it whole, and the
+    // tasks module keeps no marker on a frozen task
+    w.tasks_open_marker(false);
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "attach", "id": j, "type": TASK,
+            "values": { "subject": "Job", "status": "open", "role": "tpl:admin" } }]),
+    ));
     w.freeze(&j);
+    w.tasks_open_marker(true);
     let answers = upgrade_through(w, json!({}));
     assert!(marks(w).is_empty());
     assert!(w.obj(&j).is_none());
@@ -901,6 +913,46 @@ fn a_frozen_job_goes_like_any_other() {
         (&json!(0), &json!(0))
     );
     assert_eq!(r["jobType"], "free");
+}
+
+#[test]
+fn a_job_with_a_task_goes_with_its_task_taken_off_first() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    w.guardian("G");
+    let j = job(&s, "failed", "N");
+    ok(w.order_as(
+        "G",
+        json!([{ "op": "attach", "id": j, "type": TASK,
+            "values": { "subject": "Job", "status": "open", "role": "tpl:admin" } }]),
+    ));
+    assert!(w.obj(&j).unwrap().carries("tasks:Open"));
+    upgrade_through(w, json!({}));
+    assert!(marks(w).is_empty());
+    assert!(w.obj(&j).is_none());
+}
+
+#[test]
+fn retry_failed_clears_at_most_twenty_five_marks_per_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    for i in 0..30 {
+        w.object(
+            &[(
+                UPGRADE_FAILURE,
+                json!({ "objectId": format!("gone{i}"), "step": "jobs", "cause": "lock.held" }),
+            )],
+            &[&tpl],
+        );
+    }
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "marks.tasked"), 30);
+    let retry = upgrade_all(w, json!({ "retryFailed": true }));
+    assert_eq!(retry[0]["failures"]["cleared"], 25);
+    assert!(retry[0].get("more").is_some());
+    assert_eq!(total(&retry, "failures.cleared"), 30);
+    assert!(w.in_room(&tpl, UPGRADE_FAILURE).is_empty());
 }
 
 #[test]

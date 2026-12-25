@@ -372,6 +372,16 @@ pub fn discard_draft(
         ops.push(json!({ "op": "update", "id": id,
             "types": { TEMPLATE: crate::legacy::clear_template_status() } }));
     }
+    // a task a person put on the draft: the carrier takes it off first, with its marker (the
+    // author holds no right on either); two orders in one operation, either failing fails both
+    let off = crate::parts::task_off(&draft, &draft_id);
+    if !off.is_empty() {
+        // the series held first: a concurrent order waits instead of meeting `order.retry`
+        let off: Vec<Value> = std::iter::once(hold(id)).chain(off).collect();
+        system.order(
+            &json!({ "ops": off, "expectVersions": { draft_id.as_str(): version(&draft) } }),
+        )?;
+    }
     caller.order(&json!({ "ops": ops }))?;
     Ok(json!({ "edition": draft_id, "discarded": true }))
 }

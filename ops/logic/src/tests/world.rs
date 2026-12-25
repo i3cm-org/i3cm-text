@@ -45,7 +45,7 @@
 //! * Types are attached and taken off (`attach`, `detach`); the end state of every order is
 //!   checked: a type whose `@requires` is gone (`type.precondition`) and a link of a type taken
 //!   off (`reference.type_lost`) fail it with `integrity.violated`; a `tasks:Task` must name a
-//!   role of a namespace the object carries (the task module's rule).
+//!   role of a namespace the object carries, or a person in `assignees` (the task module's rule).
 //! * Links made by an order are kept under their reference (`dms:Document.concerns`), so that
 //!   `unlink` with a reference ends only those; links made by the builders lie under the bare end.
 //! * Texts belong to the type that declares them: writing one needs `write` on that type and the
@@ -244,6 +244,9 @@ pub struct World {
     fresh_tickets: RefCell<BTreeSet<String>>,
     /// Taking a processing type off takes its open failure along.
     detach_takes_failure: Cell<bool>,
+    /// The tasks module keeps its marker `tasks:Open` on every open task and every task with a
+    /// role (since tasks 0.8; off: an earlier version, without it).
+    open_marker: Cell<bool>,
     /// Hook operations the test switched off.
     hooks_off: RefCell<BTreeSet<String>>,
     /// An order from outside, or the kernel's own work, is running: the operations it runs as
@@ -369,6 +372,7 @@ impl World {
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
+            open_marker: Cell::new(true),
             hooks_off: RefCell::new(BTreeSet::new()),
             outer: Cell::new(false),
             txw: RefCell::new(tx::Txs::default()),
@@ -717,6 +721,42 @@ impl World {
         };
     }
 
+    /// Whether the tasks module keeps its marker `tasks:Open` (tasks 0.8, the default) or not
+    /// (tasks 0.7).
+    pub fn tasks_open_marker(&self, on: bool) {
+        self.open_marker.set(on);
+    }
+
+    /// As the tasks module from 0.8 (`onTaskStep`, as its own account, in the order that changes
+    /// the task): the marker `tasks:Open` on a task that is open or has a role, none on others.
+    fn sync_open_marker(&self, id: &str) {
+        const OPEN: &str = "tasks:Open";
+        if !self.open_marker.get() {
+            return;
+        }
+        let mut st = self.st.borrow_mut();
+        let Some(o) = st.objects.get_mut(id) else {
+            return;
+        };
+        let want = o.parts.get(crate::TASK).is_some_and(|t| {
+            t.get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.is_empty())
+                || matches!(
+                    t.get("status").and_then(Value::as_str),
+                    Some("open" | "in_progress" | "waiting")
+                )
+        });
+        let has = o.types.iter().any(|t| t == OPEN);
+        if want && !has {
+            o.types.push(OPEN.to_string());
+            o.parts.insert(OPEN.to_string(), Map::new());
+        } else if !want && has {
+            o.types.retain(|t| t != OPEN);
+            o.parts.remove(OPEN);
+        }
+    }
+
     /// From now on deleting an object another object links to is refused (`true`), or not.
     pub fn protect_references(&self, on: bool) {
         self.protect.set(on);
@@ -978,6 +1018,33 @@ impl World {
             return false;
         }
         self.all_types(st, who, o, "read")
+    }
+
+    /// As the kernel: a value of an `Enum` attribute is one of its values (`value.invalid`).
+    fn enum_rule(&self, op: &Value) -> Result<(), String> {
+        let mut written: Vec<(String, &Value)> = vec![];
+        if let Some(m) = op["types"].as_object() {
+            written.extend(m.iter().map(|(t, v)| (t.clone(), v)));
+        }
+        if let Some(t) = op["type"].as_str() {
+            written.push((t.to_string(), &op["values"]));
+        }
+        let cat = self.cat.borrow();
+        for (t, values) in written {
+            for (a, v) in values.as_object().into_iter().flatten() {
+                let (Some(allowed), Some(x)) = (cat.enum_values(&t, a), v.as_str()) else {
+                    continue;
+                };
+                if !allowed.iter().any(|e| e == x) {
+                    return Err(json!({ "error_id": "value.invalid",
+                        "description": "value does not match the attribute type",
+                        "params": { "attribute": a, "reason": "value not in enum",
+                            "allowed": allowed.join(", ") } })
+                    .to_string());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// As the kernel: `hide` on one of the object's types in one of its rooms.
@@ -1469,9 +1536,11 @@ impl World {
         for op in &ops {
             for (id, v) in task_writes.drain(..) {
                 self.task_rule(who, &id, &v)?;
+                self.sync_open_marker(&id);
                 task_checked.insert(id);
             }
             let kind = op["op"].as_str().unwrap_or("");
+            self.enum_rule(op)?;
             match kind {
                 "create" => {
                     let names: Vec<String> = op["types"]
@@ -2014,6 +2083,14 @@ impl World {
                         "detach" => {
                             o.types.retain(|x| *x != t);
                             o.parts.remove(&t);
+                            if t == crate::TASK {
+                                // the tasks module takes its marker and its record off with it
+                                o.types
+                                    .retain(|x| !crate::parts::TASK_MARKS.contains(&x.as_str()));
+                                for m in crate::parts::TASK_MARKS {
+                                    o.parts.remove(m);
+                                }
+                            }
                             for x in owned {
                                 o.texts.remove(&x);
                             }
@@ -2323,6 +2400,7 @@ impl World {
         }
         for (id, v) in task_writes.drain(..) {
             self.task_rule(who, &id, &v)?;
+            self.sync_open_marker(&id);
             task_checked.insert(id);
         }
         self.series_rule(who, &task_checked)?;
@@ -2477,7 +2555,7 @@ impl World {
             }
             if let Some(task) = o.parts.get(crate::TASK) {
                 let role = task.get("role").and_then(Value::as_str).unwrap_or("");
-                if role.is_empty() {
+                if role.is_empty() && o.ends("assignees").is_empty() {
                     return Err(kerr(
                         "tasks.no_responsible",
                         "a task names a role or a person",

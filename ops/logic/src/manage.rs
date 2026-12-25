@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 
 use crate::hooks::REQUEST_REJECTIONS;
 use crate::legacy::{self, END_RUN_DOCUMENTS, END_RUN_OF_DOCUMENT, LINK_RUN_DOCUMENTS};
-use crate::parts::{detach_rendering, end_text, failure, own_task, release_task};
+use crate::parts::{
+    TASK_MARKS, delete_ops, detach_rendering, end_text, failure, may_delete, own_task, release_task,
+};
 use crate::series::{attr_number, current, is_proof, series_of, worker_of};
 use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, version};
 use crate::{
@@ -323,6 +325,8 @@ fn remaining_types(view: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)))
         .filter(|t| !MODULE_PARTS.contains(t) || (*t == TASK && !own_task(view)))
+        // the markers of the tasks module go with the module's own task
+        .filter(|t| !(own_task(view) && TASK_MARKS.contains(t)))
         .map(String::from)
         .collect()
 }
@@ -357,9 +361,10 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
             continue;
         }
         let mut ops = legacy_run_unlinks(system, &view, id);
-        // the carrier deletes where it may delete every type of the document
-        if system.may(id, "delete")? {
-            ops.push(json!({ "op": "delete", "id": id }));
+        // the carrier deletes where it may delete every type of the document; a task goes first,
+        // with the marker the tasks module keeps on it
+        if may_delete(system, &view, id)? {
+            ops.extend(delete_ops(&view, id));
             doomed.push((id.clone(), ops, false, version(&view)));
             continue;
         }

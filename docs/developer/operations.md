@@ -31,7 +31,7 @@ with a JSON body. Every parameter, answer and error is specified in
 | `renderInput` | renderer drone | answers the worker, its task and the inputs of a document, from its edition |
 | `store` | renderer drone | sets the result as the content, takes `tpl:Rendering` off, attaches `tpl:Generated` |
 | `stepRun`, `failRun` | operations drone | the next portion of a run; clean-up after a failed step (writes nothing) |
-| `upgradeStock` | `tpl:admin`, tenant administrators | brings the stock of earlier versions over, a budgeted part per call |
+| `upgradeStock` | `tpl:admin`, tenant administrators; a person's own request only (`humanOnly`) | brings the stock of earlier versions over, a budgeted part per call |
 | `failRejected` | the schedule, every minute, as the carrier | reports documents the module rejected (`rejectedWith`) to the kernel as failed; up to 50 per run; another account gets `tpl.not_found` |
 
 `stepRun` reports an error that ends a run to the kernel's `fail` itself (`final`, with the
@@ -86,9 +86,12 @@ on the allow-list.
 
 ## `upgradeStock`
 
-Brings the stock of earlier versions over, one bounded part per call, as the carrier. Call it with
+Brings the stock of earlier versions over, one bounded part per call, as the carrier. It is
+`humanOnly`: only a person's account starts it, with a request of its own; agent accounts, drones
+and module carriers get `operation.human_only` (409), calls from module code, hooks, schedules and
+generators `operation.direct_only` (409). Call it with
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
-(with `retryFailed`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
+(with `retryFailed`; at most 25 marks per call, the rest follows with `next`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
 transaction per template with its waiting documents: series with edition 1; the open
 transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
 earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket

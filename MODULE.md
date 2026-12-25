@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.2, for kernel 0.13.0-alpha.3 or later and the modules
+> **This file describes 0.5.0-alpha.3, for kernel 0.13.0-alpha.3 or later and the modules
 > `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -93,7 +93,7 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.2`, for kernel 0.13.0-alpha.3 or later
+The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 or later
 (`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
 kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
 the package). It requires the modules
@@ -117,7 +117,7 @@ its editions are.
 | Attribute | Meaning |
 |---|---|
 | `name` | Name, required; shown to people, used as the default title |
-| `kind` | `letter`, `invoice`, `dunning`, `minutes`, `report` or `other` |
+| `kind` | `letter`, `letterhead`, `invoice`, `dunning`, `minutes`, `report` or `other` |
 | `purpose` | What the series is for, set by a module that brings it, for example `accounting:invoice`. Unique per room among series that are not retired (hook `checkTemplate`, `tpl.purpose_taken`) |
 | `forType` | The type of object the series is offered on; `request` and `startRun` refuse other objects (`tpl.wrong_type`) |
 | `current` | Reference to the edition in force; none while the series has only a draft |
@@ -160,7 +160,11 @@ An edition has no status field. Its state follows from what it is:
 A document points to the edition it is made from, so a new edition never changes a waiting
 document. A published edition or a proof is deleted by nobody but the carrier (hook
 `guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
-itself (`object.frozen`). A draft is deleted with `discardDraft` or directly. A series with a
+itself (`object.frozen`). A draft is deleted with `discardDraft` or directly; `discardDraft` has
+the carrier first take off a task on the draft with the module's role or none (the author holds
+no right on it), while a task with another module's role or with linked sub-tasks or occurrences
+stays and the delete is refused with the kernel's error (a task on an asset is not taken off). A
+series with a
 published edition or a proof is likewise deleted by nobody but the carrier (hook
 `guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
 longer holds the series it needs, so the delete would leave it without one. A series with only a
@@ -436,7 +440,10 @@ Who writes:
 - **The caller** creates the document it asks for, in its own order (`request`): `dms:Document`,
   `tpl:Rendering` with its links and data, and the mark of a module that asks. **An author**
   writes series and drafts with their own rights (`draft`, `discardDraft`, `retire`, `revive`,
-  `cloneAsNew`, and directly through the API).
+  `cloneAsNew`, and directly through the API). Only a task on a draft with the module's role or
+  none, on which the author holds no right, the carrier takes off before `discardDraft` deletes
+  it; a task with another module's role or with linked sub-tasks or occurrences stays and the
+  delete is refused with the kernel's error; a task on an asset of the draft is not taken off.
 - **The carrier** `tpl:system` does everything else: it publishes (`publish`), makes proofs
   (`proof`), writes batch runs and creates their documents (`startRun`, `stepRun`), sets the
   content (`store`), ends documents and runs (`retry`, `discard`, `retryRun`), writes the task of
@@ -795,12 +802,15 @@ carrier `tpl:system`. It needs no lifecycle hook and holds nothing back in the t
 a series is brought over, nobody can ask for a document from it.
 
 Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` at `tpl` (or
-above) and tenant administrators. Others get `rights.denied` (404) and nothing is written.
+above) and tenant administrators. Others get `rights.denied` (404) and nothing is written. Only a
+person's account may start it, with a request of its own (`humanOnly`): agent accounts, drones
+and module carriers get the kernel's `operation.human_only` (409), calls from module code, hooks,
+schedules and generators `operation.direct_only` (409), before it runs.
 
 | Parameter | Type | Meaning |
 |---|---|---|
 | `next` | object, optional | The `next` of the previous answer, unchanged. Without it the run starts from the beginning. It carries the version of its form (`"v": 4`); a `next` of an earlier version is refused with `tpl.bad_params`: start again without `next` |
-| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning |
+| `retryFailed` | boolean, optional | Delete the failure marks first and try those objects again. Only with a run from the beginning. At most 25 marks per call; the rest follows with `next` |
 | `dryRun` | boolean, optional | Only the step `templates`: every series goes through its transaction, which is ended with `dry_run` and rolled back. Nothing of the stock is written, no mark either (only the state of dry runs, `tpl:UpgradeState` with `dry`); the last answer names the series that would fail. While a series is in its dry transaction, its locks hold the template and its waiting documents, as in a real run Not with `retryFailed` (`tpl.bad_params`) |
 | `limit` | integer 1 to 100, optional | Objects one call handles at most; default 50 |
 
@@ -810,7 +820,8 @@ were copied. A call that stops early answers `more` and a `next`. If a call stil
 kernel's `module.timeout`, nothing of it was written: repeat it with the same `next` and a smaller
 `limit`. The steps, in this order:
 
-1. `clearFailures` (only with `retryFailed`): deletes the marks; their tasks end with them.
+1. `clearFailures` (only with `retryFailed`): deletes the marks, at most 25 per call (the rest
+   follows with `next`); their tasks end with them.
 2. `config`: the `tpl:Settings` of 0.2 become the one `tpl:Config`.
 3. `runs`: runs of 0.1 that still lie in the room `tpl` move into the request room of their account.
 4. `jobs`: every `tpl:Job` of 0.2 is taken apart where it lies (an open job becomes a waiting
@@ -1183,7 +1194,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A series of 0.4 loses its field `status` with it and stays brought over |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role or with linked sub-tasks or occurrences stays, and the delete is then refused with the kernel's error. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
@@ -1374,7 +1385,9 @@ waiting document back, made from the edition asked for:
 **`discard {document | documents}`** → `{discarded, released, refused}`, for `tpl:steward` and for
 the account that asked for the document (if it reads it). It ends documents still waiting:
 
-- If the carrier may delete the document (every type on it), it deletes it.
+- If the carrier may delete the document (every type on it), it deletes it. A task on it is
+  taken off first, in the same order, and the marker the tasks module keeps on an open task
+  (`tasks:Open`, `tasks:Escalation`) goes with it: those types do not count.
 - Otherwise the carrier takes the module's parts off and the caller deletes the document with its
   own rights, in a second order of the same operation. If the caller may not delete a type on it
   either: `tpl.foreign_type` in `refused`, with the types.
@@ -1488,8 +1501,10 @@ What the module does when it is activated or upgraded:
 2. If one exists, do nothing. Never overwrite it: an author may have published a new edition.
 3. If none exists, create in one order the series (`name`, `kind`, `purpose`, `forType`), its draft
    edition (`engine`, `output` and the rest, the template file as content) and one `tpl:Asset` per
-   file, linked to the edition; then call `tpl:publish` for the series. The creating account needs
-   the rights of `tpl:author` in the room.
+   file, linked to the edition. The creating account needs the rights of `tpl:author` in the room.
+4. Call `tpl:publish` for the series **in a later order** (a later call or run of a schedule), not
+   in the order that created the edition: an edition that another account wrote in the same order
+   is refused with `tpl.publish_only`.
 
 The step is idempotent. An upgrade of the module never replaces a series a tenant has adapted; to
 bring a new version of a base template, leave it to an author (a new draft) or use a new purpose.
@@ -1864,7 +1879,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-alpha.2 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-alpha.3 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

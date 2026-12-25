@@ -8,7 +8,7 @@ goes through the kernel's API; three pages of the module in the browser frame he
 ("Template settings"). The kernel's own tenant administrator guide explains profiles, assignments
 and drone accounts in general.
 
-This page describes version 0.5.0-alpha.2, for kernel 0.13.0-alpha.3 or later.
+This page describes version 0.5.0-alpha.3, for kernel 0.13.0-alpha.3 or later.
 
 | Page | Content |
 |---|---|
@@ -30,7 +30,8 @@ reports them as `red`; that is expected ([0002](../decisions/0002-carrier-reads-
 ## After the update from 0.4
 
 **Nobody can ask for a document until `upgradeStock` has run** (`tpl.not_converted`). Call it at
-once, as an account with `tpl:admin` (or as tenant administrator):
+once, as an account with `tpl:admin` (or as tenant administrator). It must be a person's account:
+an agent account gets `operation.human_only` (409).
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

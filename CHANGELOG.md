@@ -1,5 +1,31 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-alpha.3 (2026-12-25)
+
+- **Deleting objects that carry a task (tasks 0.8):** the tasks module keeps a marker
+  (`tasks:Open`, later also `tasks:Escalation`) on every open task and every task with a role, and
+  the kernel asks `delete` on every type of an object it deletes. Wherever the module deletes an
+  object that may carry `tasks:Task` (a document in `discard`, a run in `cancelRun` or when its
+  selection cannot be completed, a failure mark of the upgrade in `retryFailed`, a job of 0.2
+  during the upgrade), it now takes the task off first in the same order, and the marker goes
+  with it. `discard` no longer refuses a waiting document with the module's task as
+  `tpl.foreign_type`. Works with tasks 0.7 as well. Only the module's own task or one without a
+  role is taken off; a task with another module's role stays, and the delete is refused as before
+  (in `discard` per document, `tpl.foreign_type`). A frozen object is deleted whole, its task with
+  it. In `discardDraft` the carrier holds the series and takes a task on the draft (the module's role or none) off first, then the author deletes it; another module's task stays and the delete is refused.
+- **`retryFailed`** deletes at most 25 failure marks per call (each goes with its task); the rest
+  follows in the next call.
+- **New kind `letterhead`** for `tpl:Template` (`kind`), for a letterhead series. Additive:
+  existing series keep their kind; a series of this kind is drafted and published like any other.
+- **`upgradeStock` is `humanOnly`**: only a person's account starts it, with a request of its own.
+  An agent a person invited never gets the rights its steps hand out (`grant.reserved`) and failed
+  midway; agent accounts, drones and module carriers now get the kernel's
+  `operation.human_only` (409), and calls from module code, hooks, schedules and generators
+  `operation.direct_only` (409), before it runs.
+- **Docs:** MODULE.md, "Base templates of other modules": `tpl:publish` is called in a later
+  order than the one that created the edition; in the same order an edition another account wrote
+  is refused with `tpl.publish_only`.
+
 ## 0.5.0-alpha.2 (2026-12-25)
 
 For kernel 0.13.0-alpha.3 or later (`minKernel` `0.13.0-alpha.3`, `kernelFeatures` `failures` and

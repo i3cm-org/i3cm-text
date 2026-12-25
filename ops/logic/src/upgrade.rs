@@ -71,7 +71,7 @@ use crate::legacy::{
     self, END_RUN_DOCUMENTS, Failure, LINK_ASSET_TEMPLATE, LINK_RUN_DOCUMENTS, error_text_op,
     failed_for_good, job_rendering_values,
 };
-use crate::parts::task_values;
+use crate::parts::{delete_ops, task_values};
 use crate::request::{data_operations, fallback_title};
 use crate::rooms::{ModuleRooms, module_rooms, request_room};
 use crate::series::converted;
@@ -119,6 +119,9 @@ const SETTINGS_READ: usize = 10;
 pub const MAX_FAILED_IDS: usize = 50;
 /// Failure marks per query.
 const MARKS_PER_PAGE: u32 = 200;
+/// Failure marks `retryFailed` deletes in one call: each is read and goes with its task (some ten
+/// operations each), in one order; the rest follows in the next call.
+const MARKS_CLEARED_PER_CALL: usize = 25;
 /// Rooms `renderingRooms` names at most.
 pub const REPORT_ROOMS: usize = 50;
 /// The form of `next`; a `next` without it, or of another form, is refused.
@@ -1077,14 +1080,17 @@ fn section(
     let mut pages = 0usize;
     // objects of the steps `runs` and `jobs` handled in this call
     let mut handled = 0usize;
+    let mut cleared = 0usize;
     loop {
         match cursor.step {
             Step::Report => return report(system, run, cursor),
             Step::ClearFailures => {
-                if used >= run.limit {
+                if used >= run.limit || cleared >= MARKS_CLEARED_PER_CALL {
                     return Ok(Some(cursor));
                 }
-                let mut q = json!({ "limit": (run.limit - used).min(MARKS_PER_PAGE as usize) });
+                let mut q = json!({ "limit": (run.limit - used)
+                    .min(MARKS_CLEARED_PER_CALL - cleared)
+                    .min(MARKS_PER_PAGE as usize) });
                 if let Some(a) = &cursor.after {
                     q["after"] = json!(a);
                 }
@@ -1095,10 +1101,12 @@ fn section(
                     let Some(id) = m.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    if let Some(o) = object_id_of(m, system)? {
+                    // the mark carries a task with a role: it goes first, with its marker
+                    let view = system.get(id)?;
+                    if let Some(o) = object_id_of(&view, system)? {
                         run.cleared.insert(o);
                     }
-                    ops.push(json!({ "op": "delete", "id": id }));
+                    ops.extend(delete_ops(&view, id));
                     cursor.after = Some(id.to_string());
                 }
                 if !ops.is_empty() {
@@ -1106,6 +1114,7 @@ fn section(
                 }
                 run.report.failures_cleared += marks.len() as u64;
                 used += marks.len();
+                cleared += marks.len();
                 match page
                     .get("next")
                     .and_then(Value::as_str)
@@ -2930,7 +2939,8 @@ fn handle_job(
     };
     let readable = |id: &String| system.get(id).is_ok();
     let the_run = refs(&view, "run").into_iter().find(|r| readable(r));
-    let delete = json!({ "op": "delete", "id": id });
+    // a task on the job of 0.2 goes first, with its marker
+    let delete = delete_ops(&view, id);
     let guard = |ops: Vec<Value>| json!({ "ops": ops, "expectVersions": { id: version(&view) } });
     match attr(&view, JOB, "state").unwrap_or("") {
         "done" => {
@@ -2948,7 +2958,7 @@ fn handle_job(
                     ops.push(json!({ "op": "link", "reference": LINK_RUN_DOCUMENTS, "from": r, "to": doc }));
                 }
             }
-            ops.push(delete);
+            ops.extend(delete);
             system.order(&guard(ops))?;
             run.report.jobs_finished += 1;
         }
@@ -2962,7 +2972,7 @@ fn handle_job(
                 .flatten()
                 .filter(|d| serde_json::from_str::<Value>(d).is_ok_and(|v| v.is_object()));
             let (Some(template), Some(data)) = (template, data) else {
-                system.order(&guard(vec![delete]))?;
+                system.order(&guard(delete))?;
                 run.report.jobs_dropped_incomplete += 1;
                 return Ok(true);
             };
@@ -3024,7 +3034,7 @@ fn handle_job(
                     json!({ "op": "link", "reference": LINK_CONCERNS, "from": local, "to": s }),
                 );
             }
-            ops.push(delete);
+            ops.extend(delete);
             system.order(&guard(ops))?;
             run.data_bytes += data.len();
             run.report.jobs_converted += 1;
@@ -3036,11 +3046,11 @@ fn handle_job(
             }
         }
         "failed" => {
-            system.order(&guard(vec![delete]))?;
+            system.order(&guard(delete))?;
             run.report.jobs_dropped_failed += 1;
         }
         _ => {
-            system.order(&guard(vec![delete]))?;
+            system.order(&guard(delete))?;
             run.report.jobs_dropped_incomplete += 1;
         }
     }

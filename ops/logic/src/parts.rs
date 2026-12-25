@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use crate::view::{attr, attr_i64, carries, has_text, part, refs};
+use crate::view::{attr, attr_i64, carries, frozen, has_text, part, refs};
 use crate::{
     ATTEMPT, DEADLINE, Host, LINK_RENDERING_EDITION, LINK_RENDERING_REQUESTER, LINK_RENDERING_RUN,
     LINK_RENDERING_TEMPLATE, MODULE_TOOL, MODULE_VERSION, RENDERING, RENDERING_FAILURE, RESOLVE,
@@ -182,6 +182,57 @@ pub(crate) fn release_task(view: &Value, id: &str) -> Vec<Value> {
         return vec![];
     }
     detach_task(view, id)
+}
+
+/// The types the tasks module keeps beside `tasks:Task` and takes off with it: the marker of a
+/// task that is open or has a role, and the record of an escalation. Only that module's account
+/// creates them; the carrier has no right on them.
+pub(crate) const TASK_MARKS: [&str; 2] = ["tasks:Open", "tasks:Escalation"];
+
+/// What goes before deleting an object that carries `tasks:Task`, in the same order: the task is
+/// taken off, and its marker with it (the kernel asks `delete` on every type of an object it
+/// deletes, the marker included). Only the module's own task or one without a role: the tasks
+/// module refuses taking off a task with another module's role (`tasks.part_reserved`), which
+/// would fail the whole operation. Empty without such a task, where `release_task` leaves it,
+/// and on a frozen object: the kernel takes nothing off a frozen object but deletes it whole, and
+/// the tasks module keeps no marker on it.
+pub(crate) fn task_off(view: &Value, id: &str) -> Vec<Value> {
+    let role = attr(view, TASK, "role").filter(|r| !r.is_empty());
+    if carries(view, TASK) && !frozen(view) && (role.is_none() || own_task(view)) {
+        release_task(view, id)
+    } else {
+        vec![]
+    }
+}
+
+/// The delete of an object, its task taken off first (`task_off`).
+pub(crate) fn delete_ops(view: &Value, id: &str) -> Vec<Value> {
+    let mut ops = task_off(view, id);
+    ops.push(json!({ "op": "delete", "id": id }));
+    ops
+}
+
+/// Whether `host` may delete the object in an order that first takes its task off (`task_off`):
+/// `delete@<type>` on every type the view lists except `TASK_MARKS` (`tasks:Task` itself is
+/// checked, since taking it off needs `delete` on it). Where `task_off` takes nothing off,
+/// `may(id, "delete")` on the whole object.
+pub(crate) fn may_delete(host: &dyn Host, view: &Value, id: &str) -> Result<bool, String> {
+    if task_off(view, id).is_empty() {
+        return host.may(id, "delete");
+    }
+    for t in view
+        .get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)))
+        .filter(|t| !TASK_MARKS.contains(t))
+    {
+        if !host.may(id, &format!("delete@{t}"))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The task of a failure: attached, or the module's own task (left on, closed earlier, or with an
