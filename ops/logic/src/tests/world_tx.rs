@@ -60,6 +60,8 @@ pub(super) struct Txs {
     end_retries: u32,
     /// The next end meets a lock of another account (`lock.held`) and aborts the transaction.
     end_held: bool,
+    /// Ends that find the transaction past its deadline: `tx.expired`, and it is aborted.
+    end_expired: u32,
 }
 
 #[derive(Clone, Default)]
@@ -205,6 +207,12 @@ impl World {
     /// transaction is aborted, as the kernel's transactions page says for the end.
     pub fn end_meets_held_lock(&self) {
         self.txw.borrow_mut().end_held = true;
+    }
+
+    /// The next `n` ends find the transaction past its deadline: `tx.expired`, and the
+    /// transaction is aborted (`cause` `expired`).
+    pub fn end_finds_expired(&self, n: u32) {
+        self.txw.borrow_mut().end_expired = n;
     }
 
     /// The end of transaction `id`, left `ending`, comes to `committed` (`true`) or `aborted`.
@@ -806,6 +814,15 @@ impl World {
             }
         }
         let dry = req["dry_run"].as_bool().unwrap_or(false);
+        if self.txw.borrow().end_expired > 0 {
+            self.txw.borrow_mut().end_expired -= 1;
+            let now = self.clock.get();
+            self.txw.borrow_mut().list[i].abort("expired", None, now);
+            return Err(kerr(
+                "tx.expired",
+                "the deadline of the transaction has passed",
+            ));
+        }
         if std::mem::take(&mut self.txw.borrow_mut().end_held) {
             let e = kerr(
                 "lock.held",

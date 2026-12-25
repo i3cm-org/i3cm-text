@@ -45,9 +45,11 @@ pub fn classify(e: &str) -> Class {
     }
 }
 
-/// The class of an error of `end-transaction`. Only a conflict of the moment of the end itself
-/// (`order.retry`, `tenant.busy`, `server.busy`) leaves the transaction open; a lock or a reserved
-/// value met at the end aborts it (kernel 0.13.0-alpha.2), as any other error does.
+/// The class of an error of `end-transaction`. The module repeats an end only after a conflict of
+/// the moment of the end itself (`order.retry`, `tenant.busy`, `server.busy`); if the kernel
+/// aborted the transaction meanwhile, the next call finds it so and marks the series with that
+/// error. A lock or a reserved value met at the end aborts it (kernel 0.13.0-alpha.2), as any
+/// other error does.
 pub fn classify_end(e: &str) -> Class {
     match error_id(e).as_deref() {
         Some("order.retry" | "tenant.busy" | "server.busy") => Class::Temporary,

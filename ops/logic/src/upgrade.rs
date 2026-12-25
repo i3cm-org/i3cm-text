@@ -1020,7 +1020,6 @@ fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
 }
 
 /// The subject of the task of a failure mark: the step and the cause.
-/// holds.
 fn mark_subject(step: &str, cause: &str) -> String {
     let cause = if cause.is_empty() { "unknown" } else { cause };
     format!("upgradeStock: {step} \u{2013} {cause}")
@@ -2144,6 +2143,9 @@ fn go_on(
             return Ok(Progress::Stop);
         }
         Err(e) => {
+            // the kernel aborts on a lock or a reserved value at the end; whatever is left open
+            // goes now, so that no transaction waits for the orphan rule
+            crate::tx::roll_back(system, &t.id)?;
             cursor.tx = None;
             run.state_write = Some((String::new(), String::new()));
             mark_series(system, rooms_, run, cursor, start, &id, &e)?;

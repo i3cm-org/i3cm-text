@@ -164,7 +164,8 @@ itself (`object.frozen`). A draft is deleted with `discardDraft` or directly. A 
 published edition or a proof is likewise deleted by nobody but the carrier (hook
 `guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
 longer holds the series it needs, so the delete would leave it without one. A series with only a
-draft is held by its draft (the kernel's `cardinality.violated`); one without editions goes. Retire
+draft is held by its draft (the kernel refuses with `integrity.violated`, `cardinality.violated` in
+its violations); one without editions goes. Retire
 a series to stop its use.
 
 ### `tpl:Asset`
@@ -881,6 +882,9 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
 }
 ```
 
+- `jobs`: jobs of 0.2 still there (`left`), of them frozen (`frozen`, a part of `left`: a frozen
+  job is taken apart like any other by a further run), and marked ones (`marked`); `jobType` is
+  `"free"` when none is left or marked, else `"held"`.
 - `templates.converted`: series made in this call. `templates.left`: templates of 0.4 not yet
   brought over; `duplicatePurpose`: series in use that share a purpose in a room (at most 50 ids);
   `marked`: series with a mark.
@@ -911,11 +915,13 @@ Kernel errors that are not about one object (`order.retry`, `module.…`, `right
 `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and never lead to a mark;
 repeat the call once the cause is gone. An object the carrier cannot read answers
 `object.not_found` (the kernel reads first) and counts as a matter of that object. An end of a
-series' transaction that answers `order.retry`, `tenant.busy` or `server.busy` leaves the
-transaction open: the call waits (`waiting`) and the next one ends it again, the third time in a row
-the series is marked and the transaction rolled back; a dry run ends the same way. A lock or a
-reserved value met at the end (`lock.held`, `value.reserved`) aborts the transaction: the series is
-marked at once. A transaction that expired between two calls is begun again. If objects fail three times with the same error id (other
+series' transaction that answers `order.retry`, `tenant.busy` or `server.busy` is repeated by the
+module: the call waits (`waiting`) and the next one ends the transaction again; if the kernel aborted
+it meanwhile, that call marks the series with the kernel's error. The third such end in a row marks
+the series and rolls the transaction back; a dry run ends the same way. A lock or a reserved value
+met at the end (`lock.held`, `value.reserved`) aborts the transaction: the series is marked at once.
+A transaction that expired between two calls, or that the end finds expired, is begun again, at
+most three times (then `tpl.upgrade_tx_lost`). If objects fail three times with the same error id (other
 than `lock.held` and the module's own `tpl.…` findings) in one run, the run stops with
 `tpl.upgrade_systemic` (409).
 

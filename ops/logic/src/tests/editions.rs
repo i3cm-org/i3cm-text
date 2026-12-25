@@ -513,6 +513,14 @@ fn a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier() {
     let e = err(w.order_as("E", json!([{ "op": "delete", "id": t2 }])));
     assert_eq!(eid(&e), "tpl.series_published");
     assert!(w.obj(&t2).is_some() && w.obj(&e2).is_some());
+    // the hook lets the carrier pass: its profile holds no delete on a series, the kernel's rights
+    // refuse; given the right, the series goes and its published edition stays
+    let e = err(w.order_as(SYSTEM, json!([{ "op": "delete", "id": t2 }])));
+    assert_eq!(eid(&e), "rights.denied");
+    w.assign(SYSTEM, "test:everything", None);
+    ok(w.order_as(SYSTEM, json!([{ "op": "delete", "id": t2 }])));
+    assert!(w.obj(&t2).is_none());
+    assert!(w.obj(&e2).is_some());
 }
 
 #[test]

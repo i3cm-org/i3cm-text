@@ -91,9 +91,10 @@ Changes:
   selection and `upgradeStock` go on at the kernel's `next`.
 - **The end of a transaction with many documents no longer grows quadratically**: `checkRendering`
   reads each series and edition once per call instead of once per document.
-- **`upgradeStock` repeats an end of a series' transaction that ran into a lock** (`order.retry`,
-  `tenant.busy`, `server.busy`: the transaction stays open in this kernel) instead of marking the
-  series, the third time in a row it marks it; a dry run ends the same way. `lock.held` and
+- **`upgradeStock` repeats the end of a series' transaction after `order.retry`, `tenant.busy` or
+  `server.busy`** instead of marking the series (the kernel leaves the transaction open after
+  `order.retry`); if the kernel aborted it meanwhile, the next call marks the series with that
+  error, and the third such end in a row marks it too. A dry run ends the same way. `lock.held` and
   `value.reserved` at the end abort the transaction and mark the series at once. An end that finds
   the transaction expired begins the series again.
 - **The page "Maintain templates" stops after 20 pages of a template's children** with its own

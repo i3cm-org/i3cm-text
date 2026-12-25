@@ -2067,6 +2067,52 @@ fn a_transaction_that_expires_between_two_stalled_ends_is_begun_again() {
 }
 
 #[test]
+fn an_end_that_finds_the_transaction_expired_begins_the_series_again() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Late", 2);
+    w.end_finds_expired(1);
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..20 {
+        if r["waiting"]["errorId"] == "tx.expired" || r.get("more").is_none() {
+            break;
+        }
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    assert_eq!(r["waiting"]["errorId"], "tx.expired", "{r}");
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let answers = upgrade_all(w, json!({ "next": r["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    for d in &docs {
+        assert_eq!(w.obj(d).unwrap().ends("edition"), e);
+    }
+    assert_eq!(total(&answers, "templates.converted"), 1);
+    assert!(w.open_txs("tpl:system").is_empty());
+}
+
+#[test]
+fn three_ends_that_find_the_transaction_expired_mark_the_series_as_lost() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Lost", 2);
+    w.end_finds_expired(3);
+    upgrade_all(w, json!({}));
+    assert_eq!(ends_of_tx(w), 3);
+    assert_eq!(
+        marks(w),
+        vec![(
+            t.clone(),
+            "templates".into(),
+            Some("tpl.upgrade_tx_lost".into())
+        )]
+    );
+    assert!(editions(w, &t).is_empty());
+    assert!(w.open_txs("tpl:system").is_empty());
+}
+
+#[test]
 fn a_dry_end_that_meets_a_lock_is_repeated_as_the_real_one() {
     let s = setup(&Catalog::load());
     let w = &s.w;
