@@ -366,12 +366,19 @@ pub fn discard_draft(
     for a in refs(&draft, "assets") {
         ops.push(json!({ "op": "delete", "id": a }));
     }
-    // a task a person put on the draft goes first, with its marker
-    ops.extend(crate::parts::delete_ops(&draft, &draft_id));
+    ops.push(json!({ "op": "delete", "id": draft_id }));
     // a series of 0.4 stays brought over without its edition 1
     if crate::legacy::template_status(&view).is_some() {
         ops.push(json!({ "op": "update", "id": id,
             "types": { TEMPLATE: crate::legacy::clear_template_status() } }));
+    }
+    // a task a person put on the draft: the carrier takes it off first, with its marker (the
+    // author holds no right on either); two orders in one operation, either failing fails both
+    let off = crate::parts::task_off(&draft, &draft_id);
+    if !off.is_empty() {
+        system.order(
+            &json!({ "ops": off, "expectVersions": { draft_id.as_str(): version(&draft) } }),
+        )?;
     }
     caller.order(&json!({ "ops": ops }))?;
     Ok(json!({ "edition": draft_id, "discarded": true }))

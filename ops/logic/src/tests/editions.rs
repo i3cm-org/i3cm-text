@@ -492,7 +492,7 @@ fn discard_draft_takes_a_task_on_the_draft_off_first() {
             json!([{ "op": "attach", "id": d, "type": crate::TASK, "values": values }]),
         ));
         assert!(w.obj(&d).unwrap().carries("tasks:Open"), "{role:?}");
-        // the carrier holds no right on the marker: only with the task off first is it deleted
+        // the author holds no right on the task or the marker: the carrier takes them off first
         ok(w.call(AUTHOR, "discardDraft", json!({ "template": t })));
         assert!(w.obj(&d).is_none(), "{role:?}");
     }
