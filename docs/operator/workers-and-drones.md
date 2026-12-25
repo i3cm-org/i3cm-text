@@ -2,72 +2,82 @@
 
 ## Drones
 
-A drone is a program that works for one tenant under a drone account. For this module a drone is
-configured with:
+A drone is a program that works for one tenant under a drone account. The module needs two kinds.
+The names below are complete for this version; the former filter names are dropped in a later
+pre-release.
 
-- a drone account with the profile `tpl:renderer` (created by the tenant administrator, see
-  [../tenant-admin/README.md](../tenant-admin/README.md#drone-accounts));
-- the work filter (on the type `tpl:Rendering`) and the worker it runs:
+### Renderers
 
-| Worker | Filter | Tool |
-|---|---|---|
-| `templates` | `@tpl:openRenderings` | none |
-| `templates-office` | `@tpl:openOfficeRenderings` | `soffice` → LibreOffice container |
-| `templates-latex` | `@tpl:openLatexRenderings` | `pdflatex` → TeX Live container |
+One configuration per worker, under a drone account with the profile `tpl:renderer` (created by
+the tenant administrator, see [../tenant-admin/README.md](../tenant-admin/README.md#drone-accounts)):
 
-- for the two tool workers, the mapping of the tool name to a runner in the tool's container. The
+| Worker | Filter to wake and lock | Former name (this version only) | Tool |
+|---|---|---|---|
+| `templates` | `@tpl:toRender` | `@tpl:openRenderings` | none |
+| `templates-office` | `@tpl:toRenderOffice` | `@tpl:openOfficeRenderings` | `soffice` → LibreOffice container |
+| `templates-latex` | `@tpl:toRenderLatex` | `@tpl:openLatexRenderings` | `pdflatex` → TeX Live container |
+
+- Type of the filters and processing type: `tpl:Rendering`. The kernel's lock leaves out documents
+  with an open failure or in their waiting time; the drone filters nothing for it.
+- Input: `tpl:renderInput {id}`. Result (done operation): `tpl:store`, with an `Idempotency-Key`.
+- **Failed attempt:** not `tpl:fail` (gone; the kernel answers `module.unknown_operation`), but the
+  kernel's `POST /v1/objects/{id}/fail` with `{"type": "tpl:Rendering", "message", "final", "tool",
+  "toolVersion", "log"}`, after rolling back the drone's own work. `message` is
+  `<errorId>: <description>`, at most 1 000 characters, nothing of the document's content; for an
+  error of `renderInput` its id and description unchanged (the module keeps them under 900
+  characters), for an error of the worker the worker's id and text. `tool` is the worker's name.
+- `final`: `params.final` of an error of `renderInput`. **Final ids** (for a drone that does not
+  read `params.final`, the list of failed ids): `tpl.rejected`, `tpl.broken_rendering`,
+  `tpl.template_changed`, `tpl.no_current`, `tpl.data_too_large`, `tpl.no_data`. Not final:
+  `tpl.not_converted` and every other refusal. Errors of the worker are classified by the drone as
+  before.
+- The kernel attaches `tpl:RenderingFailure` (failure context `tpl:render`) at the third attempt
+  or a final one. The drone never reads or writes it.
+- Dropped without a report: `tpl.not_found`, `tpl.rendering_closed`, `tpl.document_frozen`.
+  `tpl.not_a_renderer` is a configuration error. `ticket.invalid`: upload again and call `store`
+  with a new key. Other kernel errors (`lock.held`, `order.retry`, `version.changed`, 5xx): release
+  the lock and try later.
+- For the two tool workers, the mapping of the tool name to a runner in the tool's container. The
   drone replaces the placeholder `{cwd}` in arguments and environment with the absolute working
   directory of the tool run.
 
-A drone never writes objects directly; it reports through `tpl:store` and `tpl:fail`. It runs a
-fresh worker instance per document. What a drone must implement is in
-[MODULE.md, The drone contract](../../MODULE.md#the-drone-contract) and
-[../developer/interfaces.md](../developer/interfaces.md).
+### The operations drone `templates-run`
 
-## What changes for drones in 0.3
+| | |
+|---|---|
+| Filter to wake and lock | `@tpl:runPending` (type and processing type `tpl:RunPending`) |
+| Step | `tpl:stepRun {id, tx?, portion}` → `{more, tx, progress}` |
+| Clean-up | `tpl:failRun {id, tx?, kind, error}` → `{}` |
+| Done | no done operation: `stepRun` answers `{"more": false}` |
+| The kernel's `fail` | `"type": "tpl:RunPending"`; failure type `tpl:RunPendingFailure`, context `tpl:run`, 3 attempts |
+| Profile | `tpl:producer`; read rights on the selected objects from the tenant |
 
-The three worker components, their task, their inputs and their error ids are unchanged; they
-need no new version. What changes is what the drone does around them:
+- `tx` is always empty; the drone's key is `op:<id>:<lock>:<portion>`. `stepRun` does not read
+  `portion` and never answers `repeated`: every call does the next portion from the stored state.
+- An error of `stepRun` with `params.final: true` → `failRun` with `kind: "failed"`, then `fail`
+  with `final`; otherwise `kind: "retry"`, then `fail` without `final`. Errors that pass
+  (`lock.held`, `version.changed`, `order.retry`, `tenant.busy`, `server.busy`,
+  `idempotency.in_progress`, a lost answer) are repeated with the same key, without `failRun`.
+- **Final ids:** `tpl.missing_data`, `tpl.not_readable`, `tpl.mark_denied`,
+  `tpl.no_target_rights`, `tpl.bad_run`.
 
-| | 0.2 | 0.3 |
-|---|---|---|
-| Type of the work filter | `tpl:Job` | `tpl:Rendering`, a part of the `dms:Document` |
-| Filters | `@tpl:openJobs`, `@tpl:openOfficeJobs`, `@tpl:openLatexJobs` | `@tpl:openRenderings`, `@tpl:openOfficeRenderings`, `@tpl:openLatexRenderings` |
-| What is locked | the job | the document; the lock holds the whole document |
-| Input | `tpl:jobInput {id}` | `tpl:renderInput {id}`, same answer (`worker`, `task`, `inputs`) |
-| `id` of `renderInput`, `store`, `fail` | the job | the document |
-| Answers | name `job` | name `document` |
-| `Idempotency-Key` | required with `fail` | required with `store` and `fail` |
-| Size of the result | at most 16 MiB | bounded only by the kernel's upload limit |
+### What a drone may do
 
-A drone with the configuration of 0.2 finds no work: its filters no longer exist
-(`filter.unknown`). The order of the change is in [README.md](README.md#from-02x-to-03x).
+A drone never writes objects directly; it reports through `tpl:store`, `tpl:stepRun` and the
+kernel's `fail`. Its account holds `write` on its processing type (`tpl:Rendering`,
+`tpl:RunPending`) only because the kernel's `fail` asks for it; the hook `guardRenderingWrite`
+refuses every other write by such an account (`tpl.rendering_readonly`). Only the module's carrier
+freezes editions; no drone freezes anything. A renderer reads only the part `tpl:Rendering` of a
+document and the edition with its assets; after `store` it reads nothing of the document any more,
+so a repeated `store` without the same key answers `tpl.not_found`. It runs a fresh worker instance
+per document. What a drone must implement in full:
+[MODULE.md, The drone contract](../../MODULE.md#the-drone-contract).
 
-The drone reads only the part `tpl:Rendering` of a document, and the template and its assets
-with its own right; it does not read the document itself. After `store` it reads nothing of the
-document any more. So:
+### Changing over from 0.4
 
-- **Send `store` and `fail` with the kernel's header `Idempotency-Key`,** and repeat a call
-  after a lost answer with the same key and the same body: the kernel then gives the first
-  answer and writes nothing. Without the key a repeated `store` answers `tpl.not_found` (the
-  part is gone; the document was made, drop it), and a repeated `fail` counts as a further
-  attempt. The module cannot enforce the header. The kernel stores successful answers only:
-  after an error the key is free and the repeat runs anew.
-- React to the answers of `renderInput`, `store` and `fail` like this:
-
-| Answer | Meaning | The drone |
-|---|---|---|
-| a `tpl.…` error of `renderInput` or `store` other than those in the next two rows, for example `tpl.template_changed`, `tpl.content_present`, `tpl.broken_rendering` | this document cannot be made as it is | calls `fail` with `status` `failed` and the `errorId`, `description` and `hint` of the answer |
-| `tpl.not_found` (404), `tpl.rendering_closed` (409), `tpl.document_frozen` (409) | made, discarded, deleted, failed already or no longer changeable | drops it; no `fail` |
-| `tpl.not_a_renderer` (400) | the account lacks `tpl:renderer`, or a `tpl:Attempt` is attached to the document | logs a configuration error; does not report it as a failure of the document |
-| `ticket.invalid` | the upload ticket expired or was used | uploads the file again and calls `store` with the new ticket and a **new** `Idempotency-Key`; no `fail` |
-| other errors of the kernel (`lock.held`, `order.retry`, `version.changed`, `object.not_found`, 5xx) | not a failure of the document | releases the lock and tries again later; no `fail` |
-
-A document can vanish under a drone (`tpl:discard`, or a delete by someone who may delete every
-type of it); the next call then answers `tpl.not_found`. `fail` may answer `state` `released`:
-someone put a file into the document, and the module took its parts off; the drone drops it. A
-drone never attaches `tpl:Attempt`, never sets a content itself and never touches the task of a
-failed document.
+Stop the drones, update the module and run `upgradeStock` in each tenant, then start the drones
+with this configuration ([README.md](README.md#from-04x-to-050-alpha1)). A renderer configured for
+0.4 does not work against 0.5: it calls `tpl:fail`.
 
 ## Worker `templates`
 
@@ -139,11 +149,12 @@ with `shell_escape=f`, `openout_any=p`, `openin_any=p`, `MKTEX*=0`, `HOME={cwd}`
 | Pages of a Typst document | 2000 | library |
 | Tag engine work per part | 50 000 000 fuel units | library |
 | `image()` calls | 500 per document | library |
-| Data of one document | 4 MiB | module; larger data give a failed document (`tpl.data_too_large`), not a refusal |
-| Objects per `request`, documents per `startRun`, `retry` or `discard` call | 50 | module |
-| Assets per template | 100 | module |
+| Data of one document | 4 MiB | module; larger data give a rejected document (`tpl.data_too_large`), not a refusal |
+| Objects per `request`, documents per `retry` or `discard` call | 50 | module |
+| Objects per run; checked and created per `stepRun` | 20 000; 200 and 50 | module |
+| Assets per edition | 100 | module |
 | Result handed to `store` | the kernel's upload limit | kernel; the module does not read the file |
-| Attempts per document | 3 | module |
+| Attempts per document or run step | 3 | kernel (`@retries(3)`), with a waiting time between attempts |
 | LibreOffice conversion | 120 s | worker |
 | pdfLaTeX pass | 60 s, two passes | worker |
 | **Time and memory of a worker** | **none in the library** | **the host must set them** |

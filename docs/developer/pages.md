@@ -10,10 +10,10 @@ an ES module of the package (`ui/tpl/*.js`); the frame loads `tpl.js` and the te
 |---|---|
 | `tpl.ts` | the entry; the only file that calls `customElements.define` |
 | `tpl.html` | the templates of the pages `main`, `renderings` and `config` and of the nodes of the aspects `templates`, `renderings` and `runs` |
-| `template-list.ts` | `<tpl-template-list>`, the page "Maintain templates" |
-| `template-files.ts` | `<tpl-template-files>`, the files of a template in its node |
+| `template-list.ts` | `<tpl-template-list>`, the page "Maintain templates": the series with their status and the number of the edition in force |
+| `template-files.ts` | `<tpl-template-files>`, the file, texts and assets of an edition in its node (writable while it is a draft) |
 | `failed-list.ts` | `<tpl-failed-list>`, the page "Handle failed documents" |
-| `resolve.ts` | `<tpl-resolve>`, retry and discard of one document |
+| `resolve.ts` | `<tpl-resolve>`, retry and discard of one document (through the kernel's failure list when the kernel holds its failure) |
 | `run-progress.ts` | `<tpl-run-progress>`, the count of a run |
 | `state.ts` | `<tpl-state>`, a state with its signal |
 | `config.ts` | `<tpl-config>`, the transitional page "Template settings" |
@@ -35,8 +35,21 @@ their own files, with the extension `.ts`. Output goes through `el()` and text, 
 - **`context.node` is an object.** A component in a node template takes the node id from its
   field `node`; without it, it calls `locate` with `context.id`.
 - **Node templates use the keys of the aspect**, not the attribute names of the type: in the
-  aspect `renderings` `state`, `requested`, `attempts`, `error`, `template`; in `templates`
-  `name`, `kind`, `engine`, `output`, `status`, `forType`. `context.attrs` carries the same keys.
+  aspect `renderings` `requested`, `worker`, `rejected`, `template`, `edition`; in `templates`
+  at a series `name`, `kind`, `forType`, `purpose`, `current`, at an edition `number`, `engine`,
+  `output`, `locale` and more. `context.attrs` carries the same keys.
+- **The status of a series is derived**, not stored: `retired` when it carries `tpl:Retired`,
+  `active` when it names an edition in force (`current`), else `draft`. A template of 0.4 not
+  brought over yet shows its stored status.
+- **Failed documents** come from the named filter `failedRenderings` (`failedAt` of the kernel's
+  `tpl:RenderingFailure`); error id (the front of the failure's message) and attempts come from
+  that failure. Such a document is retried or discarded through the kernel's failure list
+  (`POST /v1/failures/{id}/tpl:Rendering/retry` or `discard`), which needs `delete` on the failure
+  type at the root room; the module's `retry` and `discard` answer `tpl.kernel_resolves` for it.
+  Documents of 0.4 failed before the update go through the module's operations as before.
+- **Series commands are not buttons yet:** draft, check, publish, discard a draft, retire, revive,
+  proof and copy as a new series are operations of the module (see
+  [operations.md](operations.md)); the page lists the series and opens their nodes.
 - **Files are read through `api()`** as a blob and handed to the browser; a plain link would not
   carry the token.
 - **Messages stand in the page:** loading, empty and failure states, failures with
@@ -63,7 +76,7 @@ As the kernel's frame offers more:
   right instead of the profile;
 - when `@i3cm/ui` offers a message bar and a versioned save, messages go to the bar instead of
   the page, and `<tpl-config>` writes with that save;
-- page symbols, signals declared at the attributes (`<tpl-state>` and `signals.ts` go) and the
+- page symbols (the kernel's page declaration has no icon field yet), signals declared at the attributes (`<tpl-state>` and `signals.ts` go) and the
   task row that opens the steward's page follow as the kernel offers them.
 
 With kernel 0.13:

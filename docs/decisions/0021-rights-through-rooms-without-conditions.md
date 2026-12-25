@@ -1,6 +1,6 @@
 # 0021 — Rights through rooms instead of conditions
 
-- Status: accepted (`tpl` 0.2.0, kernel 0.12.4); point 7 superseded by [0022](0022-the-stock-moves-by-an-operation.md)
+- Status: accepted (`tpl` 0.2.0, kernel 0.12.4); point 7 superseded by [0022](0022-the-stock-moves-by-an-operation.md); points 2 and 3 superseded by [0033](0033-a-template-is-a-series-with-frozen-editions.md)
 - Date: 2026-12-07
 
 ## Context
@@ -73,3 +73,10 @@ Since 0.3: request rooms hold only runs. Documents waiting for their rendering l
 target rooms, the drone reads `tpl:Rendering` in every room, and the hook `guardJobDelete` and the
 right of `tpl:requester` to delete jobs are gone. See
 [0023](0023-part-type-on-the-document-instead-of-a-job-queue.md).
+
+## Since 0.5
+
+The room `tpl/active` and its placement rule are gone
+([0033](0033-a-template-is-a-series-with-frozen-editions.md)). `tpl:user` acts where the tenant
+assigns it, at `tpl` or a room below it; its right names `tpl`, so an assignment at the root
+without a room (as those of 0.4 were) acts at `tpl` and below.

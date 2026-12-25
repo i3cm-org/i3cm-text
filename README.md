@@ -1,7 +1,5 @@
 # i3cm-templates
 
-Due to limitations in my Claude plan, work on the next milestone is paused: this repo contains the current implementation plus the spec and decisions for the next milestone; its implementation will be delivered soon.
-
 **i3cm brings agentic work to systems of record.** AI agents are fast, flexible and productive. Business software has to be traceable, true to its data and reliable. i3cm joins the two. Every change is a transaction and creates a new version, nothing is overwritten, and every state can be traced and restored. That makes it safe to let agents work directly on the data a business depends on. The same base scales from one person's knowledge store to replacing an ERP.
 
 **Agents work the way they already do.** Today's agents are at home with Unix tools and file systems: `ls`, `cat`, `grep`, `find`, editors and pipes. i3cm meets them there instead of inventing a protocol of their own. The data appears as a file system, and Unix tools read and write it, with the same rights and the same versioning as the API. Agents need no adapter and no training on a new interface, so they work at full speed; our current tests confirm this.
@@ -48,48 +46,36 @@ result to PDF with LibreOffice, which runs as a tool outside the component. The 
 `worker-latex/` holds a third worker, `templates-latex`. It fills a LaTeX template and
 typesets it with pdfLaTeX, which also runs as a tool outside the component.
 
-The directories `i3cm/` and `ops/` hold the i3cm module `tpl`. It keeps templates as
-objects. When a document is asked for, it creates the `dms:Document` at once, without
-content, and sets the rendered file as its content when a drone delivers it. The
-module does not render itself: a drone running one of the workers is required. See
-[MODULE.md](MODULE.md).
+The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-alpha.1, for kernel
+0.13.0-alpha.1 or later and the modules `base`, `dms` and `tasks`. See [MODULE.md](MODULE.md).
 
-Since version 0.3 the module has no job queue any more
-([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
-A document that waits for its rendering is the document itself, with the part type
-`tpl:Rendering`; a drone finds it through a named filter, and `tpl:store` turns it into a
-finished document with `tpl:Generated`. A document that fails for good gets a task for the
-role `tpl:steward`, who ends it with `tpl:retry` or `tpl:discard`. The module needs kernel
-0.12.7 or later and the modules `base`, `dms` and `tasks`. From 0.3.0-alpha.2 it brings pages for
-the browser frame: "Maintain templates" for authors (with the files of a template),
-"Handle failed documents" for stewards and the transitional "Template settings" for module
-administrators ([MODULE.md, Pages](MODULE.md#pages)).
+- **A template is a series of numbered, frozen editions.** An author writes a draft (the template
+  file, its technique, its assets), tries it with a proof, and publishes it; the module numbers and
+  freezes it and makes it the edition in force. A change counts only after publication
+  ([decision 0033](docs/decisions/0033-a-template-is-a-series-with-frozen-editions.md)).
+- **A document exists from the request on.** `tpl:request` creates the `dms:Document` at once,
+  without content, in the caller's own order, with the part type `tpl:Rendering` naming the edition
+  in force and holding the data read with the caller's rights. A new edition never changes a waiting
+  document ([decision 0034](docs/decisions/0034-the-requester-names-the-edition.md)).
+- **Drones render.** The module does not render itself: a drone running one of the workers takes
+  the document through a named filter, asks `tpl:renderInput` and hands the file to `tpl:store`,
+  which turns it into a finished document with `tpl:Generated`.
+- **The kernel counts failures.** Failed attempts go to the kernel, which waits between them and,
+  at the limit, attaches a failure type; the module attaches a task for the role `tpl:steward`.
+  Failures are resolved in the kernel's failure list
+  ([decision 0035](docs/decisions/0035-failures-counted-by-the-kernel.md)).
+- **Batch runs** (`tpl:startRun`) are written by the module's carrier and worked off by an
+  operations drone, up to 20 000 documents per run
+  ([decision 0036](docs/decisions/0036-batch-runs-created-by-the-carrier.md)).
+- Pages for the browser frame: "Maintain templates" for authors, "Handle failed documents" for
+  stewards and the transitional "Template settings" for module administrators.
 
-Version 0.4.0-alpha.1 creates the document with the caller's own rights: whoever asks needs the
-right to create `dms:Document` in the target room, the profile `tpl:issuer` there and read access
-to the template (`tpl:user`). A module that asks can give its own data (`data`), the room
-(`room`) and a part type of its own as a mark (`mark`), and finds its finished documents through
-`tpl:Generated.generatedAt` with the profile `tpl:generatedReader`. After the update nobody can ask
-for a document until the tenant administrator assigns `tpl:issuer`
-([MODULE.md, Upgrading from 0.3.0-alpha](MODULE.md#upgrading-from-030-alpha)).
-
-What breaks against 0.2.x:
-
-- the answers name a `document` instead of a `job` (`request`, `startRun`, `store`, `fail`);
-- the drone's operation `jobInput` is now `renderInput`, and the ids a drone passes are
-  document ids;
-- the work filters are `@tpl:openRenderings`, `@tpl:openOfficeRenderings` and
-  `@tpl:openLatexRenderings`, on the type `tpl:Rendering`; drones need a new configuration;
-- the error ids `tpl.job_closed`, `tpl.job_open`, `tpl.broken_job`, `tpl.result_too_large`
-  and `tpl.no_upload` are gone;
-- `store` no longer reads the file, so the module's limit of 16 MiB for a result is gone.
-
-The three worker components are unchanged. After the upgrade the operation `upgradeStock`
-brings the jobs and settings of 0.2.x over (see
-[MODULE.md, Upgrading from 0.2.x](MODULE.md#upgrading-from-02x) and
-[CHANGELOG.md](CHANGELOG.md)). Rights are granted through rooms, as since 0.2 (see
-[MODULE.md, Rooms and rights](MODULE.md#rooms-and-rights) and
-[decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)).
+**Updating from 0.4 breaks:** nobody can ask for a document until `tpl:upgradeStock` has brought the
+stock over; `tpl:user` is assigned again (the room `tpl/active` is gone); the drones change with the
+module (`tpl:fail` is gone, new filter names); `startRun` has a new form. See
+[MODULE.md, Upgrading from 0.4](MODULE.md#upgrading-from-04) and [CHANGELOG.md](CHANGELOG.md).
+The three worker components are unchanged. Rights are granted through rooms (see
+[MODULE.md, Rooms and rights](MODULE.md#rooms-and-rights)).
 
 The reference documentation (architecture, developer, operator and tenant administrator
 guides, decision records and the planned next milestone) starts at
@@ -255,7 +241,7 @@ An unknown name is `template.bad_option`. If the export fails, for example becau
 document does not meet the standard, the error is `template.pdf_failed`.
 
 With an e-invoice the only accepted standard is `a-3b`, also in any case here. The module
-`tpl` is stricter about spelling: its request check compares the template's `pdfStandard`
+`tpl` is stricter about spelling: its check of an edition compares the edition's `pdfStandard`
 exactly, in lower case (see [MODULE.md](MODULE.md)).
 
 The PDF's timestamp is `Options::today` and its document identifier is fixed, so the output
@@ -1157,8 +1143,8 @@ is valid only in a build with the feature `docx-pdf`. Any other combination is
 `worker.bad_task`; `odt` → `pdf` belongs to the worker `templates-office`.
 
 The default build has no `docx-pdf`. The module `tpl` sends `docx` → `pdf` documents to this
-worker when the template's `pdfRoute` is `worker`, and it accepts such a template at the
-request. A drone with the default build then fails each of these documents with
+worker when the edition's `pdfRoute` is `worker`, and it accepts such an edition at
+publication. A drone with the default build then fails each of these documents with
 `worker.bad_task`. Use `pdfRoute` `worker` only with a worker built with `docx-pdf`.
 
 For `docx` → `pdf`, `pdfStandard` may only be `"a-2b"` or absent; any other value is

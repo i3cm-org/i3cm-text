@@ -141,7 +141,7 @@ export const REFUSED_TEXTS = [
   "tpl.no_data", "tpl.document_frozen", "tpl.content_present", "tpl.rendering_open", "tpl.not_found",
   "tpl.foreign_type", "tpl.template_inactive", "tpl.no_content", "tpl.bad_template", "tpl.bad_data_rule",
   "tpl.operation_not_allowed", "tpl.bad_asset", "tpl.too_many_assets", "tpl.template_changed",
-  "tpl.wrong_type", "tpl.no_target_rights",
+  "tpl.wrong_type", "tpl.no_target_rights", "tpl.kernel_resolves", "tpl.not_retryable", "tpl.no_current",
 ];
 
 /** The text of an error id in `refused`. */
@@ -155,10 +155,11 @@ export function refusedText(t: T, errorId: string): string {
 /** One refusal of `retry` or `discard`. */
 export interface Refusal { document?: string; errorId?: string }
 /** What `retry` and `discard` answered, added up over calls. */
-export interface Outcome { retried: string[]; discarded: string[]; released: string[]; refused: Refusal[] }
+/** `emptied`: discarded in the kernel's failure list; the document stays without its rendering. */
+export interface Outcome { retried: string[]; discarded: string[]; released: string[]; emptied: string[]; refused: Refusal[] }
 
 export function emptyOutcome(): Outcome {
-  return { retried: [], discarded: [], released: [], refused: [] };
+  return { retried: [], discarded: [], released: [], emptied: [], refused: [] };
 }
 
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -179,6 +180,7 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
   if (out.retried.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-retried", { count: out.retried.length })));
   if (out.discarded.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-discarded", { count: out.discarded.length })));
   if (out.released.length) lines.push(el("p", { class: "tpl-released" }, t("tpl-ui-released", { count: out.released.length })));
+  if (out.emptied.length) lines.push(el("p", { class: "tpl-done" }, t("tpl-ui-emptied", { count: out.emptied.length })));
   if (out.refused.length) {
     lines.push(el("p", { class: "tpl-refused" }, t("tpl-ui-refused", { count: out.refused.length })));
     lines.push(el("ul", { class: "tpl-refused-list" }, out.refused.map((r) =>
@@ -186,6 +188,36 @@ export function outcomeView(t: T, out: Outcome, label: (id: string) => string = 
   }
   if (!lines.length) lines.push(el("p", {}, t("tpl-ui-nothing-done")));
   return el("div", { class: "tpl-outcome", role: "status" }, lines);
+}
+
+/**
+ * Retry or discard documents whose failure the kernel holds (`tpl:RenderingFailure`), one call
+ * per document, through the kernel's failure list. It needs `delete` on the failure type at the
+ * root room; a refusal of the kernel stands in `refused` with its error id. A discarded document
+ * stays without its rendering (`emptied`); an empty one has a task for whoever may delete it.
+ */
+export async function resolveFailures(api: Api, op: "retry" | "discard", ids: string[]): Promise<Outcome> {
+  const out = emptyOutcome();
+  for (const id of ids) {
+    try {
+      await api(`/v1/failures/${encodeURIComponent(id)}/tpl%3ARendering/${op}`, { method: "POST" });
+      (op === "retry" ? out.retried : out.emptied).push(id);
+    } catch (e) {
+      out.refused.push({ document: id, errorId: (e as { error_id?: string | null })?.error_id ?? "" });
+    }
+  }
+  return out;
+}
+
+/**
+ * The question before a discard of `count` documents, `kernel` of them through the kernel's
+ * failure list: those are not deleted (they stay without their rendering), the others are.
+ */
+export function discardQuestion(t: T, kernel: number, count: number): string {
+  const parts: string[] = [];
+  if (kernel) parts.push(t("tpl-ui-discard-kernel-question", { count: kernel }));
+  if (count - kernel > 0) parts.push(t("tpl-ui-discard-question", { count: count - kernel }));
+  return parts.join(" ");
 }
 
 /** Split a list into pieces of at most `size`. */

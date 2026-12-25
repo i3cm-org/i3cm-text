@@ -1,50 +1,57 @@
 # Templates in a tenant
 
-This page describes version 0.3.x (kernel 0.12.7 or later, see the top of
+This page describes version 0.5.0-alpha.1 (kernel 0.13.0-alpha.1 or later, see the top of
 [MODULE.md](../../MODULE.md)).
 
-## Templates and assets
+## Series, editions and assets
 
-A template is a `tpl:Template` in the room `tpl`; its content is the template file. Create
-templates there, not in `tpl/active`: a template created directly in `tpl/active` is readable
-by every user whatever its status. Every file the template uses (logo, fonts, Typst includes,
-pictures) is a `tpl:Asset`, linked to the template and named as the template uses it.
-Authors (`tpl:author`) create and change both.
+A template is a **series** (`tpl:Template`) in the room `tpl` or a room below it: its name, its
+kind, what it is for (`purpose`) and the type of object it is offered on (`forType`). The template
+file and everything that decides how a document looks are in its **editions** (`tpl:Edition`):
 
-**In the browser,** the page "Maintain templates" lists every template by status (draft, active,
-retired) with a filter over the name. A row opens the template in the tree. There:
+- the **draft**: the edition being worked on, at most one per series, written by authors
+  (`tpl:author`) with their own rights: the file as its content, `engine`, `output`, `pdfRoute`,
+  `pdfStandard`, `eInvoice`, `locale`, `dataRule`, `titlePattern`, the texts `sample` and
+  `description`, and its assets;
+- **published editions**, numbered 1, 2, 3 …, frozen: they never change again;
+- the **edition in force** (`current`): the one `request` and `startRun` use.
 
-- create a template and change its attributes (also `status` and `engine`) with the frame's
-  "New…" and the object form;
-- **set or replace the template file** in the template's node: the file goes up and becomes the
-  template's content, with its name and format, so a new template gets its first file this way
-  and a template can change from DOCX to Typst. The extension decides the format (`.typ`,
-  `.docx`, `.odt`, `.tex`); another file is not sent. If the file does not fit `engine`, the page
-  says so, also later at the template: change `engine` in the form as well;
-- **replace the sample data and the description** (`sample.json`, checked as JSON, and
-  `description.md`);
-- **add a file** (asset) under its file name; a name the template's assets have already (case
-  matters) and the name `template` are not sent.
+Every file an edition uses (logo, fonts, Typst includes, pictures) is a `tpl:Asset`, a part of the
+edition, named as the template uses it. Names are unique within an edition, and none is called
+`template`.
 
-A file that is there already is replaced only after a question. The page does not edit files in
-the browser, and assets are replaced, deleted and renamed through the API. Every call runs with your
-rights; a refusal of the kernel is shown as it is.
+**In the browser,** the page "Maintain templates" lists the series the author reads, with their
+editions; what it offers in detail is described in
+[../developer/pages.md](../developer/pages.md). Every call runs with your rights.
 
-Through the API:
+### The life of a template
 
-Create a DOCX template with a logo in one order, after uploading the two files (each upload
-answers a ticket `tk_…`):
+| Step | Operation | What happens |
+|---|---|---|
+| Create a series | create `tpl:Template` in `tpl` | `name`, `kind`, `forType`, `purpose` |
+| Start a draft | `tpl:draft {"template", "engine", "output"}` | an empty draft for a new series; for a series with an edition in force, a copy of it with all assets |
+| Work on it | the API, as `tpl:author` | upload the file, set the fields, add assets |
+| Check it | `tpl:check {"edition"}` | lists what keeps it from being published (no file, a technique that cannot be written, asset names, the data rule); placeholders are not checked |
+| Try it | `tpl:proof {"template", "room", "object" \| "data"}` | a frozen proof copy of the draft and a document made from it in `room`, from the object's data, the given data or the draft's `sample` |
+| Publish it | `tpl:publish {"template"}` | the module numbers the draft, freezes it and makes it the edition in force. Waiting documents keep the edition they were asked for with |
+| Throw a draft away | `tpl:discardDraft {"template"}` | deletes the draft and its assets |
+| Stop offering a series | `tpl:retire {"template", "reason"}`, `tpl:revive` | `request` and `startRun` refuse a retired series; documents already waiting are still made |
+| Start a new series from an edition | `tpl:cloneAsNew {"edition", "name", "purpose"?, "room"?}` | a new series whose draft is a copy of the edition |
+
+Only the module publishes: authors cannot freeze an edition, and a published edition cannot be
+changed. A correction is always a new draft and a new edition.
+
+Through the API, a draft of a new DOCX series with a logo (after `tpl:draft` answered the draft
+`E`, and after uploading the two files, each upload answering a ticket `tk_…`):
 
 ```json
 {"ops": [
-  {"op": "create", "ref": "t", "room": "<id of room tpl>", "types": {"tpl:Template": {
-      "name": "Invoice", "kind": "invoice", "engine": "docx", "output": "pdf",
-      "pdfStandard": "a-2b", "locale": "de-DE", "titlePattern": "Rechnung {number}",
-      "forType": "sales:Invoice", "status": "draft"}}},
-  {"op": "content", "id": "t", "ticket": "<ticket of invoice.docx>"},
-  {"op": "create", "ref": "a", "room": "<id of room tpl>", "types": {"tpl:Asset": {"name": "logo.png"}}},
+  {"op": "update", "id": "E", "types": {"tpl:Edition": {
+      "pdfStandard": "a-2b", "locale": "de-DE", "titlePattern": "Rechnung {number}"}}},
+  {"op": "content", "id": "E", "ticket": "<ticket of invoice.docx>"},
+  {"op": "create", "ref": "a", "room": "<id of the series' room>", "types": {"tpl:Asset": {"name": "logo.png"}}},
   {"op": "content", "id": "a", "ticket": "<ticket of logo.png>"},
-  {"op": "link", "reference": "tpl:Asset.template", "from": "a", "to": "t"}
+  {"op": "link", "reference": "tpl:Asset.edition", "from": "a", "to": "E"}
 ]}
 ```
 
@@ -53,24 +60,10 @@ answers a ticket `tk_…`):
 | engine and output | Typst for people who write code; DOCX or ODT from Word or LibreOffice for everyone else; LaTeX only where the operator offers it with an isolating runner |
 | PDF from DOCX or ODT | `pdfRoute` `office` (default, LibreOffice, faithful) or `worker` (built-in, approximate, needs a special worker build) |
 | PDF standard | must fit the route: LibreOffice `a-1b`, `a-2b`, `a-3b`; LaTeX `a-2b`, `a-3b`; Typst also `a-2u`, `a-2a`, `a-3u`, `a-3a`, `a-4`, `ua-1`. Written in lower case |
-| e-invoice | `eInvoice` on a Typst template with PDF output; the data must have the invoice form |
+| e-invoice | `eInvoice` on a Typst edition with PDF output; the data must have the invoice form |
 | data | `dataRule`: default, `follow` or `op`; see [../developer/interfaces.md](../developer/interfaces.md#the-data-model) |
 
 Writing the template itself: [../developer/template-language.md](../developer/template-language.md).
-
-### Status
-
-- `draft`: only authors can use it, for trying it out.
-- `active`: every `tpl:user` can read it and ask for documents. A rule places it in the room
-  `tpl/active` as well, where users read it; with any other status the rule takes back the
-  placement it made (a placement made by hand stays).
-- `retired`: no longer offered; existing documents keep their reference.
-
-Retiring, renaming, or changing the title pattern, data rule, kind, `forType` or texts does not
-affect documents waiting for their rendering. Changing the file, an asset, or `engine`, `output`,
-`pdfRoute`, `pdfStandard`, `locale` or `eInvoice` makes them fail with `tpl.template_changed`; a
-steward retries them with the template as it is now, or discards them and they are asked for
-anew ([0010](../decisions/0010-template-hash.md)).
 
 ### Practical rules for DOCX and ODT templates
 
@@ -78,72 +71,40 @@ anew ([0010](../decisions/0010-template-hash.md)).
 - Remove fields that include files, attached document templates, mail merge settings, macros and
   OLE objects; such templates are refused.
 - Accept all tracked changes before saving a document as a template.
-- Put sample data into the template's text `sample` so that authors can check it.
+- Put sample data into the draft's text `sample`, so that a proof can be made without an object.
 
 ## Asking for documents
 
-- One document: `tpl:request` with the template and the object (or several objects, at most 50).
-- Many documents: `tpl:startRun` with the template, the type and a named filter or an expression;
-  one document per object, 50 per call, continued with `after` and `run`.
-
-**Who may ask:** whoever reads the template (`tpl:user`) and, in the room where the document
-goes, may create a `dms:Document` (from `dms`) and holds `tpl:issuer`. The caller creates the
-document with these rights; it reads no data of other people's documents through them. See
-[README.md, Who may ask for documents](README.md#who-may-ask-for-documents).
-
-**The data rule applies only when the module reads the data.** A caller can give the data
-itself (`data`, for example a module that composes a letter), or a module can create the
-document itself; then the template's `dataRule` is not used and the data are what the caller
-gives. An author who needs the data rule cannot rely on it for such callers.
-
-The `dms:Document` is created at once, in the room `request` names (`room`) or else in the room of the first object, with its title and date
-and the links to the objects it concerns, but without content
-([0009](../decisions/0009-document-in-room-of-source.md),
-[0023](../decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)). Until a drone has
-rendered it, it carries the part `tpl:Rendering`; then the file is set and `tpl:Generated` records
-template hash, data hash, engine and the time (`generatedAt`). So a document shows up in the lists of its room right away,
-first without a file. `tpl:state` tells how far a document is, `tpl:runState` how far a run.
-Clients that may repeat a call send an `Idempotency-Key`.
-
-A request is refused only for rights, target and form (and for a template that cannot be used).
-Limits of the processing do not refuse it: data over 4 MiB, or a followed reference end with more
-than 100 objects, give a document in the state `failed`, with the error and a task for the
-steward, and the answer says `"state": "failed"`.
+`tpl:request {"template", "object"}` makes one document; `tpl:startRun {"template", "room", "type",
+"where"}` makes one per selected object, through the drone for batch runs. Both always take the
+edition in force. Who may do it: [README.md, Who may ask for documents](README.md#who-may-ask-for-documents).
+Parameters: [MODULE.md, Operations for people](../../MODULE.md#operations-for-people).
 
 ## Base templates of other modules
 
-A module that needs documents (invoices, dunning letters) can bring base templates. It marks them
-with `purpose`, `<ns>:<purpose>`, for example `accounting:invoice`, and on activation or upgrade:
-
-1. looks for a `tpl:Template` with that `purpose` in its room;
-2. if one exists, does nothing: an author may have adapted it, and it is never overwritten;
-3. if none exists, creates the template with its content and assets in one order.
-
-Running this again changes nothing, so an upgrade of the module never replaces a template a
-tenant adapted. A new version of a base template comes under a new purpose or is left to an
-author. One template per purpose and room is a convention; nothing enforces it. The module then
-asks for documents with `tpl:request`, naming the template it found by its purpose.
-
-How base templates are brought and kept in the next milestone is **open**; see
-[../next-milestone.md](../next-milestone.md).
+A module that needs documents (for example invoices) can bring a series along and find it again by
+its `purpose` (for example `accounting:invoice`). It creates the series and its first draft only if
+no series of that purpose exists in its room, publishes it, and never overwrites a series that
+exists: an author may have published a new edition. `purpose` is unique per room among series that
+are not retired; a second series with the same purpose is refused (`tpl.purpose_taken`). To adapt a
+base template, make a new draft of its series and publish it. See
+[MODULE.md, Base templates of other modules](../../MODULE.md#base-templates-of-other-modules).
 
 ## Everyday tasks
 
 | Task | How |
 |---|---|
-| See failed documents | the steward: the page "Handle failed documents", the filter `@tpl:failedRenderings`, or the tasks with the role `tpl:steward`; the document's `error.txt` (text `tpl:renderingError`) names the error and the next step. See [README.md](README.md#the-steward) |
-| Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes the template, then the steward calls `tpl:retry` for the failed documents |
-| Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; the drone or its tool container needs attention. Then `tpl:retry` |
-| `tpl.template_changed` | the template changed after the request; `tpl:retry` takes the template as it is now |
-| `tpl.data_too_large`, `tpl.too_many_objects` on a failed document | a limit was reached at the request and no data are kept; narrow the data rule, then discard it; whoever needs it asks for a new one |
-| Documents that stay without a file | no drone runs for that worker in the tenant, or the drone account lacks `tpl:renderer` in `root`; check the drone control panel |
-| A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it; a direct delete is refused for people without `delete` on every type |
-| Move a failed document | fix first, then move: retry or discard it, or assign a steward in the target room |
-| Freeze a document | only once it is made; before that the kernel answers `tpl.rendering_pending` |
-| A document with a file from elsewhere | the drone's report releases it: the module's parts come off, the document stays with its file. One that had failed already: the steward or whoever asked for it calls `tpl:discard` (`released`). Then it can be frozen |
-| Check a document | `tpl:Generated.dataHash` and `templateHash` say what it was made from; the module does not make a finished document again, because its data end with `store` |
+| See failed documents | the steward: the page "Handle failed documents", the filter `@tpl:failedRenderings`, or the tasks with the role `tpl:steward`; `tpl:admin`: the kernel's failure list. See [README.md](README.md#the-steward) |
+| Template error (`template.…`, `docx.…`, `latex.…`, `einvoice.…`) | the author fixes it in a new draft and publishes it; `tpl:admin` retries the failed documents in the failure list (they keep their edition), or the steward discards them and they are asked for again |
+| Tool error or timeout (`office.…`, `latex.timeout`, `latex.tool_error`) | tell the operator; then retry in the failure list |
+| `tpl.template_changed`, `tpl.no_current` on a document from the stock | retry it with the edition in force: `tpl:retry {"document", "edition": "current"}`, before a drone reports it |
+| `tpl.data_too_large`, `tpl.too_many_objects` | a limit was reached at the request and no data are kept; narrow the data rule in a new edition, discard the document, and have it asked for again |
+| Documents that stay without a file | no drone runs for that worker in the tenant, or the drone account lacks `tpl:renderer`; check the drone control panel |
+| A document that is not wanted any more | `tpl:discard`, by the steward or by whoever asked for it |
+| A batch run stopped | `tpl:runState {"run"}` names the missing objects; fix them or the rights, then `tpl:retryRun {"run"}` |
+| Freeze a document | only once it is made; before that the kernel answers `object.no_freeze` |
+| Check a document | `tpl:Generated` names the edition and the data hash it was made from |
 | A new data operation | add its name on the page "Template settings", or to `dataOperations` in `tpl:Config` |
 
-The data of a document are stored on it only until it is made; on a failed document they stay
-until the steward ends it. Earlier versions of the object may still hold them, as every version
-in i3cm does.
+The data of a document are stored on it only until it is made. Earlier versions of the object may
+still hold them, as every version in i3cm does.

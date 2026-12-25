@@ -55,11 +55,16 @@ A LaTeX template is a program, and TeX does not limit reading.
 - Whoever asks for a document creates it with their own rights: `create` on `dms:Document` and,
   through the profile `tpl:issuer`, on `tpl:Rendering` in the target room; the module checks
   the target room with that right before it writes
-  ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). The carrier writes
-  everything else (runs, content, failures, `retry`, `discard`, the stock).
+  ([0031](../decisions/0031-documents-created-with-the-callers-rights.md)). The document names the
+  edition in force ([0034](../decisions/0034-the-requester-names-the-edition.md)). The carrier writes
+  everything else (publication, proofs, runs and their documents, content, tasks, `retry`,
+  `discard`, the stock); the kernel counts failures.
+- **Only the carrier freezes editions.** `tpl:author` has no `freeze`; the hook `checkEdition`
+  refuses a freeze by anyone else (`tpl.publish_only`). Do not give `freeze` on `tpl:Edition` to
+  any other profile; a published edition must never change under a waiting document.
 - Hooks hold a document made past the module to the same rules: `guardRendering` before the part
-  is attached to an existing document, `checkRendering` at the end of the operation, in the
-  identity of the operation's caller. `checkRendering` leaves out documents the carrier created.
+  is attached to an existing document, `checkRendering` at the end of every order (series, edition
+  in force, worker, requester, data). It leaves out what only the carrier wrote.
 - **Never give any profile `delete` on `tpl:Rendering`** (nor `delete` on `*`) except the
   carrier's: with it, the part could be taken off a document the carrier made and attached anew
   past the checks.
@@ -70,6 +75,15 @@ A LaTeX template is a program, and TeX does not limit reading.
   ([0009](../decisions/0009-document-in-room-of-source.md)).
 - A drone account (`tpl:renderer`) reads the data of every document waiting for its rendering or
   failed in the tenant, wherever the document lies. Give the profile to drone accounts only.
+- **What a drone account may write.** `tpl:renderer` holds `write` on `tpl:Rendering` and
+  `tpl:producer` on `tpl:RunPending`, in `root`, only because the kernel's `fail` asks for it. The
+  hook `guardRenderingWrite` refuses every update, text and link of these parts by an account that
+  holds that right (`tpl.rendering_readonly`); only the carrier changes them. Do not give `write` on
+  `tpl:Rendering` or `tpl:RunPending` to people.
+- The operations drone (`tpl:producer`) reads the selected objects of a run with its own rights;
+  give it read rights only where runs select objects.
+- `tpl:admin` reads the failures of every document in the tenant (the kernel's failure list,
+  including messages) and can discard them. Assign it to module administrators only.
 - Drone tokens belong in the drone's environment, never in templates, images or tool containers.
 
 ## Reporting

@@ -1,5 +1,91 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-alpha.1 (2026-12-25)
+
+A template is a series with numbered, frozen editions; failed attempts are counted by the kernel;
+batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (`minKernel`
+`0.13.0`), `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. See "Upgrading from 0.4" in
+[MODULE.md](MODULE.md).
+
+**Breaking:**
+
+- **Kernel 0.13.0-alpha.1** or later.
+- **`upgradeStock` must run before anyone can ask for a document.** Until a template of 0.4 is
+  brought over, `request` and `startRun` answer `tpl.not_converted`; waiting documents stay.
+- **`tpl:user` is no longer bound to the room `tpl/active`.** The room is gone; the profile's right
+  names the room `tpl`. Assigned at the root without a room (as in 0.4) it acts at `tpl` and below;
+  assigned at `tpl` or a room below it, it acts there. An assignment made at `tpl/active` itself
+  acts nowhere: assign it again at `tpl` or below.
+- **The drones change with the module.** `tpl:fail` is gone: a drone reports failed attempts to the
+  kernel (`POST /v1/objects/{id}/fail`). The filters are now `@tpl:toRender`, `@tpl:toRenderOffice`,
+  `@tpl:toRenderLatex` (the old names stay as aliases in this version only). A renderer configured
+  for 0.4 does not work against 0.5.
+- **Batch runs through the operations drone.** `startRun` has a new form and no longer creates
+  documents in the call; runs of 0.4 cannot be continued (`tpl.bad_run`). Finish them before the
+  update.
+
+Changes:
+
+- **Failed documents and runs are resolved in the kernel's failure list** (by `tpl:admin`); the
+  page "Handle failed documents" calls it. A discard there leaves the empty document with a task
+  that says who deletes it; the module deletes nothing inside the kernel's order, whose hooks of
+  other modules still read the document. The kernel detaches the rendering alone: when it notes
+  the discard, the module ends the rendering's links and texts first (else the kernel refused the
+  discard with `integrity.violated`).
+- **A run with a mark** asks whether the carrier may create the document together with the mark
+  in the target room (a mark requires its document, so asking for the mark alone was always
+  refused with `tpl.mark_denied`).
+- **The guard on renderings looks at what is written:** writes to other parts of a document (a
+  title, a mark, a task, the failure the kernel notes) pass, and whoever asks for a document
+  writes its rendering in that order, a tenant administrator as well.
+- `publish` also publishes the draft of a retired series, which stays retired.
+- `stepRun` checks every object of a run before it fails the run for what is missing.
+- `upgradeStock` marks a template whose technique no edition may have (`tpl.broken_template`)
+  instead of failing the whole call; the other templates are brought over.
+- A continued `startRun` whose selection cannot be completed deletes the run and answers
+  `deleted: true` with the reason; other errors leave the run as it is.
+- Series with more than 100 editions (proofs count) are read in full.
+- **A template is a series with numbered, frozen editions** (`tpl:Template`, new type
+  `tpl:Edition`; assets are parts of their edition). New operations `draft`, `check`, `publish`,
+  `discardDraft`, `retire`, `revive`. Only the module's carrier freezes an edition, in `publish`:
+  hold, number, freeze, `current`. `tpl:author` has no `freeze` right. The status attribute and the
+  room `tpl/active` are gone; a retired series carries the new part type `tpl:Retired`
+  ([decision 0033](docs/decisions/0033-a-template-is-a-series-with-frozen-editions.md)).
+- **Documents point to the edition they are made from.** Whoever asks names the edition in force;
+  the new transaction hook `checkRendering` checks it (`tpl.edition_not_current`). A new edition
+  never breaks a waiting document; `tpl.template_changed` remains only for the stock of 0.4. The
+  template hash is gone; `tpl:Generated` names the edition
+  ([decision 0034](docs/decisions/0034-the-requester-names-the-edition.md)).
+- **Failed attempts are counted by the kernel.** `tpl:Rendering` is a processing type with three
+  attempts; the kernel keeps a waiting time between them and attaches `tpl:RenderingFailure`, the
+  module's hook attaches the task. Failures are resolved in the kernel's failure list, which
+  `tpl:admin` may now use. Errors of `renderInput` carry `params.final`
+  ([decision 0035](docs/decisions/0035-failures-counted-by-the-kernel.md)).
+- **`request` at a limit answers `state: "rejected"`.** The document carries `rejectedWith` and waits
+  until a drone reports it as final.
+- **`retry` takes `edition`** (`same`, `current` or a published edition of the series); `discard`
+  works for whoever asked for the document as well; both refuse a document with the kernel's failure
+  (`tpl.kernel_resolves`).
+- **Batch runs** are written by the carrier and worked off by the operations drone `templates-run`:
+  `startRun`, `stepRun`, `failRun`, `cancelRun`, `retryRun`, new profiles `tpl:runner` and
+  `tpl:producer`, new part types `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`,
+  `tpl:RunCancel`. A run lies in its target room and holds at most 20 000 objects
+  ([decision 0036](docs/decisions/0036-batch-runs-created-by-the-carrier.md)).
+- **`proof`** makes a document from a draft (a frozen proof edition); **`cloneAsNew`** starts a new
+  series from an edition.
+- **`upgradeStock`:** new steps `templates` (one order per template, edition 1 with `legacyHash`),
+  `documents`, `openRuns`, `activeRoom`; a report on how far the stock is (`stock`); `next` carries
+  `"v": 3` ([decision 0037](docs/decisions/0037-the-stock-moves-per-template.md)).
+- **Hooks:** new `guardRenderingWrite`, `checkEdition`, `checkTemplate`, `checkRun`,
+  `guardRunDelete`, `guardRunCancel`, `onFailure`, `onResolve`; `checkRendering` runs at the end of
+  the transaction; `guardFreeze` is gone (`tpl:Rendering` is `@noFreeze`, freezing a waiting
+  document fails with the kernel's `object.no_freeze`).
+- `tpl:renderer` and `tpl:producer` hold `write` on the part they work on, only for the kernel's
+  `fail`; the hook `guardRenderingWrite` refuses every other write.
+- The pages carry no icons (the kernel's page declaration has none).
+- Error ids gone: `tpl.template_inactive`, `tpl.rendering_pending`, `tpl.run_cursor`,
+  `tpl.requester_reserved`.
+
 ## 0.4.0-alpha.1 (2026-12-24)
 
 Documents are created with the caller's own rights. Same kernel (0.12.7 or later, module interface
@@ -127,8 +213,8 @@ For kernel 0.12.7 or later (`minKernel`; the component still uses the module int
 kernel 0.12.8 with `dms` 0.6.0-alpha.4 and `tasks` 0.7.0-alpha.11, with simulated drones (no
 real rendering). After the upgrade, stop the drones, call
 `tpl:upgradeStock` in each tenant until an answer has no `more`, assign `tpl:steward`, check the
-assignment of `tpl:renderer` and start the drones with their new configuration ([MODULE.md,
-Upgrading from 0.2.x](MODULE.md#upgrading-from-02x)).
+assignment of `tpl:renderer` and start the drones with their new configuration (MODULE.md of that version,
+"Upgrading from 0.2.x").
 
 **A part type on the document instead of a job queue**
 ([decision 0023](docs/decisions/0023-part-type-on-the-document-instead-of-a-job-queue.md)).
@@ -246,7 +332,7 @@ on kernel 0.12.5 or later (accept `tpl:user`, which the kernel's `upgrade-012` l
 For kernel 0.12.4 or later (`minKernel`, module interface `i3cm:module@0.11.0`); requires `dms`
 0.5.1 or later. A kernel from 0.12 on no longer loads 0.1.9, whose profiles carry conditions.
 After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no `more`
-([MODULE.md, Upgrading from 0.1.x](MODULE.md#upgrading-from-01x)).
+(MODULE.md of that version, "Upgrading from 0.1.x").
 
 - Rights through rooms instead of conditions
   ([decision 0021](docs/decisions/0021-rights-through-rooms-without-conditions.md)). New rooms
@@ -275,7 +361,7 @@ After the upgrade, call `tpl:upgradeStock` in each tenant until an answer has no
 - `tpl.no_module_room` now covers all three rooms and names the missing one in `params.room`.
 - Module interface `i3cm:module@0.11.0`: files travel as tickets (`tk_…`); `store` takes the
   drone's ticket and attaches the document's content with a ticket of its own.
-- Behaviour changes against 0.1.9: [MODULE.md, Upgrading from 0.1.x](MODULE.md#upgrading-from-01x).
+- Behaviour changes against 0.1.9: MODULE.md of that version, "Upgrading from 0.1.x".
 - Tests: a stateful model of the kernel (`World`) with the catalog the kernel's `typecat` writes.
 - CI against kernel `v0.12.4`, with `typecat check`; a tag `v<x.y.z>` packs the module, and the
   release job signs and publishes the package.

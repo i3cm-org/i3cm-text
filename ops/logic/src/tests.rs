@@ -1,9 +1,10 @@
 mod catalog;
+mod editions;
 mod failure_state;
-mod fake;
 mod flow;
 mod own_rights;
 mod rooms;
+mod runs;
 mod spec;
 mod upgrade;
 mod world;

@@ -9,7 +9,8 @@ use super::catalog::Catalog;
 use super::rooms::{Setup, err, ok, setup, the_room};
 use super::world::World;
 use crate::{
-    ASSET, CONFIG, DOCUMENT, Host, JOB, RENDERING, RUN, SETTINGS, TASK, TEMPLATE, UPGRADE_FAILURE,
+    ASSET, CONFIG, DOCUMENT, EDITION, GENERATED, Host, JOB, RENDERING, RENDERING_FAILURE, RETIRED,
+    RUN, RUN_REPORT, SETTINGS, TASK, TEMPLATE, UPGRADE_FAILURE,
 };
 
 fn marks(w: &World) -> Vec<(String, String, Option<String>)> {
@@ -154,6 +155,8 @@ fn a_missing_module_room() {
 pub(super) fn u01(cat: &Catalog) {
     let s = setup(cat);
     let w = &s.w;
+    // the template hash of the job is that of edition 1 as the step `templates` recorded it
+    w.set_attr(&s.e, EDITION, "legacyHash", json!("sha256:t"));
     let j = job(&s, "open", "N");
     w.set_text(&j, "tpl:error", "worker.budget: too slow");
     let answers = upgrade_all(w, json!({}));
@@ -169,13 +172,17 @@ pub(super) fn u01(cat: &Catalog) {
             .unwrap()
             .clone()
     );
+    // the step `documents` brought it on to its edition: the fields of 0.4 are gone, the
+    // attempts start anew with the kernel
     let r = &d.parts[RENDERING];
-    assert_eq!(r["state"], "open");
-    assert_eq!(r["templateHash"], "sha256:t");
+    for k in ["state", "templateHash", "attempts", "errorId"] {
+        assert!(r.get(k).is_none_or(Value::is_null), "{k}");
+    }
     assert_eq!(r["dataHash"], "sha256:d");
-    assert_eq!(r["attempts"], 1);
+    assert_eq!(d.ends("edition"), vec![s.e.clone()]);
     assert_eq!(d.texts["tpl:renderingData"], r#"{"number":"1"}"#);
-    assert_eq!(d.texts["tpl:renderingError"], "worker.budget: too slow");
+    assert!(!d.texts.contains_key("tpl:renderingError"));
+    assert_eq!(total(&answers, "documents.linked"), 1);
     assert_eq!(d.ends("concerns"), vec![s.doc.clone()]);
     assert_eq!(d.ends("template"), vec![s.t.clone()]);
     assert_eq!(d.ends("requestedBy"), vec!["N".to_string()]);
@@ -183,7 +190,7 @@ pub(super) fn u01(cat: &Catalog) {
     // a drone takes it like a new one
     assert!(
         w.handle("tpl:system")
-            .query(RENDERING, &json!({ "where": "@tpl:openRenderings" }))
+            .query(RENDERING, &json!({ "where": "@tpl:toRender" }))
             .unwrap()["items"]
             .as_array()
             .unwrap()
@@ -292,9 +299,11 @@ fn the_report_reads_in_a_call_of_its_own() {
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[0]["next"]["step"], "report");
     assert_eq!(answers[1]["jobs"]["finished"], 0);
-    // with nothing to do, one call does it all
+    // with nothing to do: the series are read, nothing is written
+    s.w.clear_calls();
     let answers = upgrade_all(&s.w, json!({}));
-    assert_eq!(answers.len(), 1);
+    assert!(answers.len() <= 2, "{}", answers.len());
+    assert!(!s.w.calls().iter().any(|c| c.contains(" order ")));
 }
 
 /// U05, U06: a failing write, its mark with its task, passing over in later runs and
@@ -819,81 +828,6 @@ fn seen_stays_within_one_page_over_many_stops() {
     assert!(w.in_room(&w.room("tpl"), RUN).is_empty());
 }
 
-/// The stock of 0.1.9 as the kernel's rules run finds it after the upgrade: templates in every
-/// status, some frozen, with assets, all only in `tpl`.
-fn old_templates(w: &World) -> Vec<(String, String, &'static str)> {
-    let tpl = w.room("tpl");
-    let mut out = vec![];
-    for (i, status) in ["draft", "active", "retired", "active", "active"]
-        .into_iter()
-        .enumerate()
-    {
-        let t = w.object(
-            &[(
-                TEMPLATE,
-                json!({ "name": format!("T{i}"), "status": status }),
-            )],
-            &[&tpl],
-        );
-        let a = w.part_of(&t, "assets", &[(ASSET, json!({ "name": "logo.png" }))]);
-        if i >= 3 {
-            w.freeze(&t);
-        }
-        out.push((t, a, status));
-    }
-    out
-}
-
-#[test]
-fn the_rules_run_places_the_active_templates_of_the_old_stock() {
-    let w = World::with_catalog(Catalog::load());
-    let old = old_templates(&w);
-    w.rules_run().expect("the rules run goes through");
-    let active = w.room("tpl/active");
-    for (t, a, status) in &old {
-        let there = w.in_room(&active, TEMPLATE).contains(t);
-        assert_eq!(there, *status == "active", "{t} {status}");
-        // assets follow their template as parts
-        assert_eq!(w.in_room(&active, ASSET).contains(a), there);
-        assert!(w.obj(t).unwrap().rooms.contains(&w.room("tpl")));
-    }
-    // a user reads the active ones, also the frozen ones
-    w.account("U");
-    w.assign("U", "tpl:user", None);
-    for (t, _, status) in &old {
-        assert_eq!(w.handle("U").get(t).is_ok(), *status == "active");
-    }
-    // the rule takes its placement back without `remove`
-    let (t, _, _) = &old[1];
-    w.set_attr(t, TEMPLATE, "status", json!("retired"));
-    w.rules_run().unwrap();
-    assert!(!w.in_room(&active, TEMPLATE).contains(t));
-    // a second run changes nothing
-    let before = w.snapshot_ids();
-    w.rules_run().unwrap();
-    assert_eq!(w.snapshot_ids(), before);
-}
-
-#[test]
-fn an_active_template_with_a_type_of_another_module_holds_the_rules_run() {
-    let w = World::with_catalog(Catalog::load());
-    old_templates(&w);
-    let tpl = w.room("tpl");
-    // a template that carries a second explicit type: the carrier has `place` in `tpl/active`
-    // for `tpl:Template` only
-    w.object(
-        &[
-            (TEMPLATE, json!({ "name": "Tagged", "status": "active" })),
-            ("x:Tag", json!({})),
-        ],
-        &[&tpl],
-    );
-    let e: Value = serde_json::from_str(&w.rules_run().unwrap_err()).unwrap();
-    assert_eq!(e["error_id"], "placement.denied");
-    // nothing of the run is kept
-    assert!(w.in_room(&w.room("tpl/active"), TEMPLATE).is_empty());
-}
-
 // ----- what is left of the stock, request rooms, the form of `next` -----
 
 /// `upgradeStock` until the answer has no `more`, passing every failing object over with the
@@ -909,13 +843,13 @@ fn upgrade_through(w: &World, first: Value) -> Vec<Value> {
                 if r.get("more").is_none() {
                     return answers;
                 }
-                assert_eq!(r["next"]["v"], 2, "every next carries its form");
+                assert_eq!(r["next"]["v"], 3, "every next carries its form");
                 params = json!({ "next": r["next"] });
             }
             Err(e) => {
                 let e: Value = serde_json::from_str(&e).unwrap();
                 assert_eq!(e["error_id"], "tpl.upgrade_object_failed", "{e}");
-                assert_eq!(e["params"]["next"]["v"], 2);
+                assert_eq!(e["params"]["next"]["v"], 3);
                 answers.push(e.clone());
                 params = json!({ "next": e["params"]["next"] });
             }
@@ -931,7 +865,7 @@ fn last(answers: &[Value]) -> &Value {
 fn report_only(w: &World) -> Value {
     let r = ok(call(
         w,
-        json!({ "next": { "v": 2, "step": "report", "after": null } }),
+        json!({ "next": { "v": 3, "step": "report", "after": null } }),
     ));
     assert!(r.get("more").is_none(), "{r}");
     r
@@ -1028,12 +962,16 @@ fn empty_request_room(s: &Setup, account: &str) -> (String, String) {
     (room, a)
 }
 
-#[test]
-fn an_empty_request_room_goes_with_its_assignment() {
-    let s = setup(&Catalog::load());
+pub(super) fn request_rooms_case(cat: &Catalog) {
+    let s = setup(cat);
     let w = &s.w;
-    ok(super::rooms::run(&s, "N", "b"));
-    let kept = the_room(w, "N");
+    // a request room of 0.4 that still holds a run stays
+    let (kept, _) = empty_request_room(&s, "N");
+    let r = w.object(
+        &[(RUN, json!({ "filter": "@x:all", "total": 1 }))],
+        &[&kept],
+    );
+    w.link(&r, "requestedBy", "N");
     let (room, assignment) = empty_request_room(&s, "M");
     let answers = upgrade_through(w, json!({}));
     assert_eq!(total(&answers, "requestRooms.removed"), 1);
@@ -1042,12 +980,6 @@ fn an_empty_request_room_goes_with_its_assignment() {
     assert!(w.obj(&assignment).is_none());
     assert_eq!(the_room(w, "N"), kept);
     assert!(room != kept);
-    // a run of that account makes room and assignment again
-    let r = ok(super::rooms::run(&s, "M", "b"));
-    assert!(r["run"].is_string());
-    let again = the_room(w, "M");
-    assert_eq!(w.in_room(&again, RUN).len(), 1);
-    assert_eq!(super::rooms::requester_count(w, "M"), 1);
     // a second run over all of it writes nothing
     w.clear_calls();
     upgrade_through(w, json!({}));
@@ -1060,13 +992,27 @@ fn an_empty_request_room_goes_with_its_assignment() {
 }
 
 #[test]
+fn an_empty_request_room_goes_with_its_assignment() {
+    request_rooms_case(&Catalog::load());
+}
+
+#[test]
 fn without_the_carriers_rows_on_rooms_no_request_room_goes() {
     let cat = Catalog::load();
-    for row in [
-        super::rooms::keeper_row(&cat, &["create", "delete"], "base:Room"),
+    // the row on rooms below `tpl/requests` and the one on rooms below `tpl` (for `tpl/active`)
+    // both let the carrier delete a request room: only without both does none go
+    let requests = super::rooms::keeper_row(&cat, &["create", "delete"], "base:Room");
+    let tpl = super::rooms::keeper_row(&cat, &["delete"], "base:Room");
+    let (hi, lo) = (requests.max(tpl), requests.min(tpl));
+    let without_rooms = cat
+        .without_row(super::rooms::KEEPER, hi)
+        .without_row(super::rooms::KEEPER, lo);
+    let without_grant = cat.without_row(
+        super::rooms::KEEPER,
         super::rooms::keeper_row(&cat, &["grant"], "base:Assignment"),
-    ] {
-        let s = setup(&cat.without_row(super::rooms::KEEPER, row));
+    );
+    for c in [without_rooms, without_grant] {
+        let s = setup(&c);
         let w = &s.w;
         let (room, assignment) = empty_request_room(&s, "M");
         let e = err(call(w, json!({})));
@@ -1086,7 +1032,8 @@ fn a_next_of_an_earlier_form_is_refused() {
     for next in [
         json!({ "step": "jobs", "after": null }),
         json!({ "v": 1, "step": "jobs", "after": null }),
-        json!({ "v": "2", "step": "jobs", "after": null }),
+        json!({ "v": 2, "step": "jobs", "after": null }),
+        json!({ "v": "3", "step": "jobs", "after": null }),
     ] {
         let e = err(call(w, json!({ "next": next })));
         assert_eq!(e["error_id"], "tpl.bad_params", "{next}");
@@ -1115,7 +1062,14 @@ fn the_report_names_the_rooms_where_documents_wait() {
     let other = w.add_room("other", super::world::ROOT);
     super::spec::ask(&s, "N", &s.doc);
     let failed = super::spec::ask(&s, "N", &s.doc);
-    ok(super::spec::fail(w, &failed, "failed"));
+    ok(w.fail(
+        super::spec::DRONE,
+        &failed,
+        RENDERING,
+        "template.compile_failed: unknown variable",
+        true,
+    ));
+    assert!(w.obj(&failed).unwrap().carries(RENDERING_FAILURE));
     ok(w.call(
         "N",
         "request",
@@ -1163,4 +1117,609 @@ fn a_request_room_that_cannot_go_is_passed_over_and_kept() {
     assert_eq!(total(&answers, "requestRooms.removed"), 0);
     assert!(marks(w).is_empty(), "no mark for a room");
     assert_eq!(w.rooms_named("M").len(), 1);
+}
+
+// ----- series, editions, documents, runs and the room `tpl/active` of 0.4 -----
+
+/// The room `tpl/active` of 0.4: no longer declared, it lies below `tpl` by its name.
+fn active_room(w: &World) -> String {
+    w.add_room("active", &w.room("tpl"))
+}
+
+/// A template of 0.4 with its file and two assets, in `tpl` (and, when given, `active`): as the
+/// kernel's rules run leaves it after the update (the placement of the dropped rule stays as an
+/// ordinary one where it was the last).
+fn old_template(
+    w: &World,
+    name: &str,
+    status: &str,
+    active: Option<&str>,
+) -> (String, Vec<String>) {
+    let tpl = w.room("tpl");
+    let mut rooms = vec![tpl.as_str()];
+    if let Some(a) = active {
+        rooms.push(a);
+    }
+    let t = w.object(
+        &[(
+            TEMPLATE,
+            json!({ "name": name, "kind": "letter", "status": status, "engine": "typst",
+                "output": "pdf", "titlePattern": format!("{name} {{number}}") }),
+        )],
+        &rooms,
+    );
+    w.set_content(
+        &t,
+        json!({ "mediaType": "text/x-typst", "filename": "letter.typ", "sha256": format!("sha-{t}") }),
+    );
+    let assets = ["logo.png", "fonts/Brand.otf"]
+        .iter()
+        .map(|n| {
+            let a = w.object(&[(ASSET, json!({ "name": n }))], &[]);
+            w.link(&a, "tpl:Asset.template", &t);
+            w.set_whole(&a, &t);
+            w.set_content(
+                &a,
+                json!({ "mediaType": "image/png", "filename": n, "sha256": format!("sha-{a}") }),
+            );
+            a
+        })
+        .collect();
+    (t, assets)
+}
+
+/// The template hash of 0.4 of a template as the carrier reads it now.
+fn hash_of(w: &World, t: &str) -> String {
+    let sys = w.handle("tpl:system");
+    crate::legacy::template_hash(&sys, &sys.get(t).unwrap()).unwrap()
+}
+
+/// The editions of a series, as the carrier reads them.
+fn editions(w: &World, t: &str) -> Vec<String> {
+    crate::view::refs(&w.handle("tpl:system").get(t).unwrap(), "editions")
+}
+
+/// A document of 0.4 waiting for its rendering from `t`, made with the template hash `hash`.
+fn old_waiting(s: &Setup, t: &str, hash: &str, state: &str) -> String {
+    let w = &s.w;
+    let d = w.object(
+        &[
+            (
+                DOCUMENT,
+                json!({ "title": "Old", "documentDate": "2026-11-02" }),
+            ),
+            (
+                RENDERING,
+                json!({ "worker": "templates", "requestedAt": "2026-11-01T09:00:00Z",
+                    "state": state, "attempts": if state == "failed" { 3 } else { 1 },
+                    "templateHash": hash, "dataHash": "sha256:d" }),
+            ),
+        ],
+        &[&s.docs],
+    );
+    w.link(&d, "tpl:Rendering.template", t);
+    w.link(&d, "tpl:Rendering.requestedBy", "N");
+    w.set_text(&d, "tpl:renderingData", r#"{"number":"1"}"#);
+    d
+}
+
+/// A document of 0.4 made from `t` with the template hash `hash`.
+fn old_made(s: &Setup, t: &str, hash: &str, frozen: bool) -> String {
+    let w = &s.w;
+    let d = w.object(
+        &[
+            (DOCUMENT, json!({ "title": "Made" })),
+            (
+                GENERATED,
+                json!({ "templateHash": hash, "dataHash": "sha256:d", "engine": "typst",
+                    "generatedAt": "2026-11-01T10:00:00Z" }),
+            ),
+        ],
+        &[&s.docs],
+    );
+    w.link(&d, "tpl:Generated.template", t);
+    w.set_content(
+        &d,
+        json!({ "mediaType": "application/pdf", "filename": "Made.pdf" }),
+    );
+    if frozen {
+        w.freeze(&d);
+    }
+    d
+}
+
+/// A run of 0.4 in a request room of `by`, over `t`, with its documents and, when it was not
+/// through, its cursor.
+fn old_run_of(s: &Setup, by: &str, t: &str, documents: &[&str], cursor: Option<&str>) -> String {
+    let w = &s.w;
+    let (room, _) = empty_request_room(s, by);
+    let mut values = json!({ "filter": "@x:all", "total": documents.len() });
+    if let Some(c) = cursor {
+        values["cursor"] = json!(c);
+    }
+    let r = w.object(&[(RUN, values)], &[&room]);
+    w.link(&r, "tpl:Run.requestedBy", by);
+    w.link(&r, "tpl:Run.template", t);
+    for d in documents {
+        w.link(&r, "tpl:Run.renderedDocuments", d);
+    }
+    r
+}
+
+/// The whole stock of 0.4: templates in every status, documents in every state, runs and the
+/// room `tpl/active`, brought over in one run, and a second run that writes nothing. Exercises
+/// the carrier's rows on editions, assets, series, `tpl:Retired`, documents, runs and rooms.
+pub(super) fn stock_case(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let active = active_room(w);
+    let (t_active, assets) = old_template(w, "Active", "active", Some(&active));
+    let (t_retired, _) = old_template(w, "Retired", "retired", None);
+    let (t_draft, _) = old_template(w, "Draft", "draft", None);
+    let hash = hash_of(w, &t_active);
+    let content_before = w.obj(&t_active).unwrap().content.clone();
+    let waiting = old_waiting(&s, &t_active, &hash, "open");
+    let made = old_made(&s, &t_active, &hash, false);
+    let run = old_run_of(&s, "M", &t_active, &[&made], None);
+    let answers = upgrade_through(w, json!({}));
+    let last = last(&answers);
+    assert_eq!(total(&answers, "templates.converted"), 3, "{answers:?}");
+    // the active template: edition 1, frozen, in force, with the file and the assets
+    let e = editions(w, &t_active);
+    assert_eq!(e.len(), 1);
+    let ed = w.obj(&e[0]).unwrap();
+    assert_eq!(ed.parts[EDITION]["number"], 1);
+    assert_eq!(ed.parts[EDITION]["legacyHash"], json!(hash));
+    assert!(ed.frozen);
+    assert_eq!(ed.content["sha256"], content_before["sha256"]);
+    assert_eq!(w.obj(&t_active).unwrap().ends("current"), e);
+    for a in &assets {
+        let o = w.obj(a).unwrap();
+        assert_eq!(o.ends("edition"), e);
+        assert!(o.ends("template").is_empty());
+        assert!(o.frozen, "the parts freeze along");
+    }
+    assert!(w.obj(&t_retired).unwrap().carries(RETIRED));
+    assert_eq!(w.obj(&t_retired).unwrap().ends("current").len(), 1);
+    // the draft: an edition without a number, not in force
+    let d = editions(w, &t_draft);
+    assert_eq!(d.len(), 1);
+    assert!(w.obj(&d[0]).unwrap().parts[EDITION].get("number").is_none());
+    assert!(!w.obj(&d[0]).unwrap().frozen);
+    assert!(w.obj(&t_draft).unwrap().ends("current").is_empty());
+    // documents and runs name their edition; the room tpl/active is gone
+    assert_eq!(w.obj(&waiting).unwrap().ends("edition"), e);
+    assert_eq!(w.obj(&made).unwrap().ends("edition"), e);
+    let r = w.obj(&run).unwrap();
+    assert!(r.carries(RUN_REPORT));
+    assert_eq!(r.ends("edition"), e);
+    assert!(w.rooms_named("active").is_empty());
+    assert_eq!(last["activeRoom"], json!({ "removed": true }));
+    assert_eq!(last["stock"], "converted", "{last}");
+    // a second run over all of it writes nothing
+    w.clear_calls();
+    upgrade_through(w, json!({}));
+    let ordered: Vec<String> = w
+        .calls()
+        .into_iter()
+        .filter(|l| l.contains(" order "))
+        .collect();
+    assert!(ordered.is_empty(), "{ordered:?}");
+}
+
+#[test]
+fn templates_become_series_with_edition_one_and_a_second_run_writes_nothing() {
+    stock_case(&Catalog::load());
+}
+
+#[test]
+fn a_template_held_by_a_lock_is_marked_and_refused_until_it_is_brought_over() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (locked, _) = old_template(w, "Locked", "active", None);
+    let (other, _) = old_template(w, "Other", "active", None);
+    w.fail_write(&locked, Some("lock.held"));
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(locked.clone(), "templates".into(), Some("lock.held".into()))]
+    );
+    let mark = w.in_room(&w.room("tpl"), UPGRADE_FAILURE)[0].clone();
+    assert_eq!(w.obj(&mark).unwrap().parts[TASK]["role"], "tpl:admin");
+    assert!(editions(w, &locked).is_empty());
+    assert_eq!(editions(w, &other).len(), 1);
+    let e = err(w.call(
+        "N",
+        "request",
+        json!({ "template": locked, "object": s.doc }),
+    ));
+    assert_eq!(e["error_id"], "tpl.not_converted");
+    // the lock is gone: retryFailed brings it over
+    w.fail_write(&locked, None);
+    upgrade_through(w, json!({ "retryFailed": true }));
+    assert!(marks(w).is_empty());
+    assert_eq!(editions(w, &locked).len(), 1);
+    ok(w.call(
+        "N",
+        "request",
+        json!({ "template": locked, "object": s.doc }),
+    ));
+}
+
+#[test]
+fn a_template_whose_order_fails_midway_keeps_its_assets_and_gets_no_edition() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, assets) = old_template(w, "Broken", "active", None);
+    w.fail_write(&assets[1], Some("object.frozen"));
+    let e = err(call(w, json!({})));
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["id"], t);
+    assert_eq!(e["params"]["step"], "templates");
+    assert!(editions(w, &t).is_empty());
+    assert!(
+        w.in_room(&w.room("tpl"), EDITION).len() == 1,
+        "only the series of the setup"
+    );
+    for a in &assets {
+        assert_eq!(w.obj(a).unwrap().ends("template"), vec![t.clone()]);
+    }
+}
+
+#[test]
+fn documents_of_0_4_name_their_edition_or_get_their_rejection() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Letter4", "active", None);
+    let hash = hash_of(w, &t);
+    let matching = old_waiting(&s, &t, &hash, "open");
+    let changed = old_waiting(&s, &t, "sha256:other", "open");
+    let failed = old_waiting(&s, &t, &hash, "failed");
+    w.set_attr(
+        &failed,
+        RENDERING,
+        "errorId",
+        json!("template.compile_failed"),
+    );
+    w.set_text(
+        &failed,
+        "tpl:renderingError",
+        "template.compile_failed: line 3",
+    );
+    w.attach_raw(&failed, TASK);
+    w.set_attr(
+        &failed,
+        TASK,
+        "subject",
+        json!("Letter4: template.compile_failed"),
+    );
+    w.set_attr(&failed, TASK, "status", json!("open"));
+    w.set_attr(&failed, TASK, "role", json!("tpl:steward"));
+    let made_open = old_made(&s, &t, &hash, false);
+    let made_frozen = old_made(&s, &t, &hash, true);
+    let made_other = old_made(&s, &t, "sha256:other", false);
+    let answers = upgrade_through(w, json!({}));
+    let e = editions(w, &t);
+    // waiting, the hash fits: linked, the fields of 0.4 gone
+    let o = w.obj(&matching).unwrap();
+    assert_eq!(o.ends("edition"), e);
+    assert!(
+        o.parts[RENDERING]
+            .get("templateHash")
+            .is_none_or(Value::is_null)
+    );
+    assert!(
+        o.parts[RENDERING]
+            .get("rejectedWith")
+            .is_none_or(Value::is_null)
+    );
+    // waiting, another hash: rejected with a fixed text, no edition
+    let o = w.obj(&changed).unwrap();
+    assert_eq!(o.parts[RENDERING]["rejectedWith"], "tpl.template_changed");
+    assert_eq!(o.texts["tpl:rejectedDetail"], crate::upgrade::TEXT_CHANGED);
+    assert!(o.ends("edition").is_empty());
+    // failed in 0.4: the old id, the old text with the attempts, its task stays
+    let o = w.obj(&failed).unwrap();
+    assert_eq!(
+        o.parts[RENDERING]["rejectedWith"],
+        "template.compile_failed"
+    );
+    assert_eq!(
+        o.texts["tpl:rejectedDetail"],
+        "template.compile_failed: line 3 (attempts before the update: 3)"
+    );
+    assert!(!o.texts.contains_key("tpl:renderingError"));
+    assert_eq!(o.ends("edition"), e);
+    assert_eq!(o.parts[TASK]["role"], "tpl:steward");
+    // made: linked when open and fitting; frozen or another hash untouched
+    assert_eq!(w.obj(&made_open).unwrap().ends("edition"), e);
+    for d in [&made_frozen, &made_other] {
+        let o = w.obj(d).unwrap();
+        assert!(o.ends("edition").is_empty());
+        assert!(o.parts[GENERATED]["templateHash"].is_string());
+    }
+    assert_eq!(total(&answers, "documents.linked"), 3);
+    assert_eq!(total(&answers, "documents.rejected"), 1);
+    assert_eq!(total(&answers, "documents.kept"), 1);
+    assert_eq!(total(&answers, "documents.frozen"), 1);
+    assert_eq!(last(&answers)["stock"], "converted");
+}
+
+/// The kernel freezes at the end of the operation: edition 1, made by the step `templates` of a
+/// call, reads unfrozen to the step `documents` of the same call. A waiting document whose
+/// template was active still names edition 1, and one of a template that was a draft is rejected.
+#[test]
+fn documents_brought_over_in_the_call_that_made_edition_one_name_it() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Same call", "active", None);
+    let (t_draft, _) = old_template(w, "Same call draft", "draft", None);
+    let hash = hash_of(w, &t);
+    let waiting = old_waiting(&s, &t, &hash, "open");
+    let draft_hash = hash_of(w, &t_draft);
+    let waiting_draft = old_waiting(&s, &t_draft, &draft_hash, "open");
+    let first = ok(call(w, json!({})));
+    assert_eq!(first["templates"]["converted"], 2, "{first}");
+    assert_eq!(first["documents"]["linked"], 1, "{first}");
+    let e = editions(w, &t);
+    assert!(w.obj(&e[0]).unwrap().frozen);
+    let o = w.obj(&waiting).unwrap();
+    assert_eq!(o.ends("edition"), e);
+    assert!(
+        o.parts[RENDERING]
+            .get("rejectedWith")
+            .is_none_or(Value::is_null)
+    );
+    let o = w.obj(&waiting_draft).unwrap();
+    assert_eq!(o.parts[RENDERING]["rejectedWith"], "tpl.no_current");
+    assert!(o.ends("edition").is_empty());
+}
+
+/// `tpl:user` of 0.4 was assigned at the root with the profile's rooms (it named `tpl/active`);
+/// such an assignment still reads the series in `tpl`: before the upgrade `request` says the
+/// template is not brought over, after it the document is made.
+#[test]
+fn a_user_assigned_at_the_root_with_the_profiles_rooms_uses_the_series_of_tpl() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    w.account("U4");
+    w.assign("U4", "tpl:user", None);
+    w.assign("U4", "dms:clerk", None);
+    w.assign("U4", "tpl:issuer", Some(super::world::ROOT));
+    let (t, _) = old_template(w, "Root user", "active", None);
+    let e = err(w.call("U4", "request", json!({ "template": t, "object": s.doc })));
+    assert_eq!(e["error_id"], "tpl.not_converted", "{e}");
+    upgrade_through(w, json!({}));
+    ok(w.call("U4", "request", json!({ "template": t, "object": s.doc })));
+    // the series of the set-up, in `tpl` as well
+    ok(w.call(
+        "U4",
+        "request",
+        json!({ "template": s.t, "object": s.doc2 }),
+    ));
+}
+
+#[test]
+fn a_document_failed_in_0_4_fails_for_good_with_its_old_error() {
+    let s = super::spec::world(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Letter4", "active", None);
+    let hash = hash_of(w, &t);
+    let failed = old_waiting(&s, &t, &hash, "failed");
+    w.set_attr(
+        &failed,
+        RENDERING,
+        "errorId",
+        json!("template.compile_failed"),
+    );
+    w.set_text(
+        &failed,
+        "tpl:renderingError",
+        "template.compile_failed: line 3",
+    );
+    upgrade_through(w, json!({}));
+    let e = err(w.call(super::spec::DRONE, "renderInput", json!({ "id": failed })));
+    assert_eq!(e["error_id"], "tpl.rejected");
+    assert_eq!(e["params"]["final"], true);
+    let message = format!("tpl.rejected: {}", e["description"].as_str().unwrap());
+    ok(w.fail(super::spec::DRONE, &failed, RENDERING, &message, true));
+    let view = w.handle("tpl:system").get(&failed).unwrap();
+    let f = crate::parts::failure(&view, RENDERING_FAILURE).expect("the kernel's failure");
+    assert_eq!(f.error_id, "template.compile_failed", "{message}");
+}
+
+#[test]
+fn a_document_of_a_draft_template_waits_for_the_edition_in_force() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Drafted", "draft", None);
+    let hash = hash_of(w, &t);
+    let d = old_waiting(&s, &t, &hash, "open");
+    let answers = upgrade_through(w, json!({}));
+    let o = w.obj(&d).unwrap();
+    assert_eq!(o.parts[RENDERING]["rejectedWith"], "tpl.no_current");
+    assert_eq!(
+        o.texts["tpl:rejectedDetail"],
+        crate::upgrade::TEXT_WAS_DRAFT
+    );
+    assert!(o.ends("edition").is_empty());
+    assert_eq!(total(&answers, "documents.rejected"), 1);
+}
+
+#[test]
+fn the_room_tpl_active_goes_when_empty_and_stays_with_an_assignment() {
+    // empty: deleted
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    active_room(w);
+    let last_answer = upgrade_through(w, json!({}));
+    assert!(w.rooms_named("active").is_empty());
+    assert_eq!(last(&last_answer)["activeRoom"], json!({ "removed": true }));
+    // with an assignment: kept, the assignment too
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let a = w.assign("U", "tpl:user", Some(&active));
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(w.rooms_named("active").len(), 1);
+    assert!(w.obj(&a).is_some());
+    let kept = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
+        .expect("a call names the kept room");
+    assert_eq!(kept["assignments"], 1);
+}
+
+#[test]
+fn open_runs_of_0_4_get_their_report() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Runs", "active", None);
+    let hash = hash_of(w, &t);
+    let d1 = old_made(&s, &t, &hash, false);
+    let d2 = old_made(&s, &t, &hash, false);
+    let open = old_run_of(&s, "M", &t, &[&d1, &d2], Some("x000100"));
+    let done = old_run_of(&s, "N", &t, &[&d1], None);
+    let answers = upgrade_through(w, json!({}));
+    let o = w.obj(&open).unwrap();
+    assert_eq!(o.parts[RUN_REPORT]["outcome"], "closed");
+    assert_eq!(o.parts[RUN_REPORT]["created"], 2);
+    assert!(o.parts[RUN].get("cursor").is_none_or(Value::is_null));
+    assert_eq!(o.ends("edition"), editions(w, &t));
+    assert_eq!(
+        w.obj(&done).unwrap().parts[RUN_REPORT]["outcome"],
+        "created"
+    );
+    assert_eq!(total(&answers, "openRuns.closed"), 1);
+    let last = last(&answers);
+    assert_eq!(last["runs"]["closed"]["count"], 1);
+    assert_eq!(last["runs"]["closed"]["ids"], json!([open]));
+}
+
+#[test]
+fn the_report_counts_documents_left_before_and_after_the_documents_step() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Count", "active", None);
+    let hash = hash_of(w, &t);
+    let frozen = old_made(&s, &t, &hash, true);
+    let other = old_made(&s, &t, "sha256:other", false);
+    old_made(&s, &t, &hash, false);
+    old_waiting(&s, &t, &hash, "open");
+    // the templates only: the series of the setup and the template of 0.4
+    ok(call(
+        w,
+        json!({ "next": { "v": 3, "step": "templates", "after": null }, "limit": 2 }),
+    ));
+    assert_eq!(editions(w, &t).len(), 1);
+    let before = report_only(w);
+    assert_eq!(before["documents"]["left"], 2, "{before}");
+    assert_eq!(before["stock"], "open");
+    let answers = upgrade_through(w, json!({}));
+    let after = last(&answers);
+    assert_eq!(after["documents"]["left"], 0);
+    assert_eq!(after["documents"]["converted"], 4);
+    assert_eq!(after["stock"], "converted");
+    for d in [&frozen, &other] {
+        let o = w.obj(d).unwrap();
+        assert!(o.ends("edition").is_empty());
+        assert_eq!(o.ends("template"), vec![t.clone()]);
+    }
+}
+
+#[test]
+fn templates_go_on_after_the_deadline_and_a_shared_purpose_is_marked() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let ts: Vec<String> = (0..6)
+        .map(|i| old_template(w, &format!("T{i}"), "active", None).0)
+        .collect();
+    w.set_attr(&ts[0], TEMPLATE, "purpose", json!("invoice"));
+    w.set_attr(&ts[1], TEMPLATE, "purpose", json!("invoice"));
+    // an active template without a file
+    w.set_content(&ts[2], Value::Null);
+    w.tick_ms(1_000);
+    let answers = upgrade_through(w, json!({}));
+    assert!(answers.len() > 3);
+    for t in &ts[2..] {
+        assert_eq!(editions(w, t).len(), 1, "{t} once");
+    }
+    assert_eq!(editions(w, &ts[0]).len(), 1);
+    assert!(editions(w, &ts[1]).is_empty());
+    assert_eq!(
+        marks(w),
+        vec![(
+            ts[1].clone(),
+            "templates".into(),
+            Some("tpl.purpose_taken".into())
+        )]
+    );
+    let dup = last(&answers)["templates"]["duplicatePurpose"].clone();
+    for t in &ts[..2] {
+        assert!(dup.as_array().unwrap().contains(&json!(t)), "{dup}");
+    }
+    let e = w.obj(&editions(w, &ts[2])[0]).unwrap();
+    assert!(e.content.is_null());
+    assert!(e.frozen);
+}
+
+#[test]
+fn a_template_changed_before_its_order_is_brought_over_from_its_new_state() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = old_template(w, "Moving", "active", None);
+    w.fail_write(&t, Some("version.changed"));
+    let e = err(call(w, json!({})));
+    assert_eq!(e["error_id"], "tpl.upgrade_object_failed");
+    assert_eq!(e["params"]["cause"]["error_id"], "version.changed");
+    assert!(editions(w, &t).is_empty());
+    // someone changed it in between; a new run reads and hashes the new state
+    w.fail_write(&t, None);
+    w.set_attr(&t, TEMPLATE, "titlePattern", json!("Moved {number}"));
+    let hash = hash_of(w, &t);
+    upgrade_through(w, json!({}));
+    let e = editions(w, &t);
+    assert_eq!(
+        w.obj(&e[0]).unwrap().parts[EDITION]["legacyHash"],
+        json!(hash)
+    );
+}
+
+#[test]
+fn a_template_with_two_assets_of_one_name_is_marked() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, assets) = old_template(w, "Twice", "active", None);
+    w.set_attr(&assets[1], ASSET, "name", json!("logo.png"));
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(t.clone(), "templates".into(), Some("tpl.asset_name".into()))]
+    );
+    assert!(editions(w, &t).is_empty());
+}
+
+#[test]
+fn a_template_with_a_technique_no_edition_may_have_is_marked_and_the_others_go_on() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (bad, _) = old_template(w, "Typst to Word", "draft", None);
+    w.set_attr(&bad, TEMPLATE, "output", json!("docx"));
+    let (good, _) = old_template(w, "Letter", "active", None);
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(
+            bad.clone(),
+            "templates".into(),
+            Some("tpl.broken_template".into())
+        )]
+    );
+    assert!(editions(w, &bad).is_empty());
+    assert_eq!(editions(w, &good).len(), 1);
+    // a second run writes nothing new
+    upgrade_through(w, json!({}));
+    assert_eq!(editions(w, &good).len(), 1);
+    assert!(editions(w, &bad).is_empty());
 }

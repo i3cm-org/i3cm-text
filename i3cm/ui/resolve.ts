@@ -1,11 +1,12 @@
 import { I3cmElement, el } from "@i3cm/ui";
-import { addAnswer, emptyOutcome, errorView, operation, outcomeView, question, redraw } from "./common.ts";
+import { addAnswer, discardQuestion, emptyOutcome, errorView, operation, outcomeView, question, redraw, resolveFailures } from "./common.ts";
 
 /**
  * `<tpl-resolve>`: ends one failed or waiting document. "Retry" only for `failed`, "Discard"
  * for `open` and `failed`, after a question. The document is the node's object, or the attribute
- * `document` (with `state`) in a row of the steward's list. A refusal in the answer is shown as a
- * refusal, not as a success.
+ * `document` (with `state`) in a row of the steward's list. A document whose failure the kernel
+ * holds (attribute `kernel`) is resolved through the kernel's failure list. A refusal in the
+ * answer is shown as a refusal, not as a success.
  */
 export class ResolveElement extends I3cmElement {
   busy = false;
@@ -35,9 +36,11 @@ export class ResolveElement extends I3cmElement {
     this.result = null;
     this.draw();
     try {
-      const out = addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
+      const out = this.getAttribute("kernel") !== null
+        ? await resolveFailures(this.api, op, [id])
+        : addAnswer(emptyOutcome(), await operation(this.api, op, { document: id }));
       this.result = outcomeView(this.t, out);
-      if (out.retried.length || out.discarded.length || out.released.length) this.changed({ documents: [id] });
+      if (out.retried.length || out.discarded.length || out.released.length || out.emptied.length) this.changed({ documents: [id] });
     } catch (e) {
       this.result = errorView(e);
     } finally {
@@ -64,7 +67,7 @@ export class ResolveElement extends I3cmElement {
     const discard = el("button", { type: "button", class: "tpl-discard", "data-focus": `discard:${id}`, disabled: this.busy,
       onclick: () => { if (!this.busy) { this.asking = true; this.focusNext = `ask:${id}:no`; this.draw(); } } }, this.t("tpl-ui-discard"));
     const ask = this.asking
-      ? question(this.t, this.t("tpl-ui-discard-question", { count: 1 }),
+      ? question(this.t, discardQuestion(this.t, this.getAttribute("kernel") !== null ? 1 : 0, 1),
         () => { this.focusNext = `discard:${id}`; void this.run("discard"); },
         () => { this.asking = false; this.focusNext = `discard:${id}`; this.draw(); }, `ask:${id}`)
       : null;

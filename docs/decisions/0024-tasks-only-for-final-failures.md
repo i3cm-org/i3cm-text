@@ -1,6 +1,6 @@
 # 0024 — Tasks only for final failures
 
-- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1)
+- Status: accepted (`tpl` 0.3.0-alpha.1; points 2 and 4 changed in 0.4.0-alpha.1; points 1, 2, 3 and 4 changed in 0.5.0-alpha.1, see the note at the end)
 - Date: 2026-12-20
 
 ## Context
@@ -74,3 +74,16 @@ may not read otherwise.
   discarded. Stewards and the drone read them.
 - The module's carrier holds create, write and delete on `tasks:Task` and delete on
   `tasks:Deadline` in every room. It uses them only inside the operations.
+
+## Since 0.5
+
+The kernel counts failed attempts ([0035](0035-failures-counted-by-the-kernel.md)).
+
+- Points 1 and 2: the task is attached by the hook `onFailure` when the kernel attaches
+  `tpl:RenderingFailure`, with the subject `<series name>: <errorId>`. A document rejected at the
+  request gets its task only once a drone has reported it. A failed run gets a task as well: for
+  its requester, for `tpl:admin` or for `tpl:steward`, by the cause.
+- Point 3: the details are in the failure's message, read by the steward and `tpl:admin`.
+- Point 4: the task ends when the failure is resolved in the kernel's failure list (the hook
+  `onResolve` takes it off), or by the module's `retry` and `discard` for documents without the
+  kernel's failure.

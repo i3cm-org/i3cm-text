@@ -2,8 +2,8 @@
 
 This repository makes documents from data with templates. It holds a Rust library with four
 engines (Typst, DOCX, ODT, LaTeX), three worker components that run the library in drones, and
-the i3cm module `tpl`, which keeps templates as objects, creates each document in the tenant at
-the request and has a drone fill in its content.
+the i3cm module `tpl`, which keeps templates as series of frozen editions, creates each document in
+the tenant at the request and has a drone fill in its content.
 
 The pages here are the reference. Four files at the top of the repository go deeper into single
 subjects and are linked where they matter:
@@ -35,11 +35,12 @@ subjects and are linked where they matter:
 docs/
   README.md                       this page
   architecture.md                 library, module, workers, drones, boundaries
-  next-milestone.md               the planned mandatory module `text` and its open questions
+  next-milestone.md               what comes next (planned, not built)
   developer/
     types.md                      the types of the module
-    operations.md                 request, startRun, state, runState, retry, discard,
-                                  renderInput, store, fail, upgradeStock; hooks
+    operations.md                 editions (draft, publish, proof …), request, startRun,
+                                  runs, state, retry, discard, renderInput, store,
+                                  stepRun, upgradeStock; hooks
     interfaces.md                 worker interface, contract for callers, contract for
                                   drones, data model, Idempotency-Key, error ids
     template-language.md          Typst, DOCX/ODT tags, LaTeX tags, formatting
@@ -52,17 +53,16 @@ docs/
     security.md                   the duties of the deployment
   tenant-admin/
     README.md                     activate, profiles, configuration, drone accounts
-    templates.md                  templates, assets, base templates, everyday tasks
+    templates.md                  series, editions, assets, base templates, everyday tasks
   decisions/                      decision records (context, decision, consequences)
 ```
 
 ## State of this documentation
 
-The documentation describes what is built: the module `tpl` 0.4.0-alpha.1, built against the
-kernel tag `v0.12.7` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) (module interface
-`i3cm:module@0.11.0`) and the modules `dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. The next
-milestone, the mandatory module `text` for kernel 0.12, is specified but not built; it is
-described only in [next-milestone.md](next-milestone.md) and always marked as planned.
+The documentation describes what is built: the module `tpl` 0.5.0-alpha.1, built against the
+kernel tag `v0.13.0-alpha.1` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) and the modules
+`dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. What comes next is described only in
+[next-milestone.md](next-milestone.md) and always marked as planned.
 
 i3cm is young. Interfaces, data formats and module contracts will change until 1.0. Pin exact
 versions.

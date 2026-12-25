@@ -1,4 +1,6 @@
-// Copy of wit/module.wit from i3cm-base v0.12.4; only this line added.
+// Copy of wit/module.wit from i3cm-base v0.12.4 (i3cm:module@0.11.0) with `content-ticket`,
+// which the kernel offers to module code of this version as well; this comment and that
+// function are the only changes.
 package i3cm:module@0.11.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.
