@@ -136,6 +136,19 @@ test("without the folder on any page: no drop", async () => {
   await pick(e, "asset", file("logo.png"));
   assert.equal(api.calls.filter((c) => c.path.includes("/children?")).length, 1);
   assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /missing in the view/);
+});
+
+test("a listing that never ends is read up to its cap, then refused on its own error", async () => {
+  // every page names a further one: after the cap the component stops, without a drop
+  let n = 0;
+  const api = server({ children: () => ({ body: [{ node: `c${n}`, file: true, name: "x.typ" }], headers: { "I3cm-Next": `k:${++n}` } }) });
+  const e = await mount("tpl-template-files", { api, context: ctx() });
+  await pick(e, "asset", file("logo.png"));
+  assert.equal(api.calls.filter((c) => c.path.includes("/children?")).length, 20);
+  assert.equal(writes(api).length, 0);
+  assert.match(textOf(e), /not found within 20 pages/);
+  assert.doesNotMatch(textOf(e), /missing in the view/);
 });
 
 test("asset names follow the rule of request: exact, case matters, never template", async () => {

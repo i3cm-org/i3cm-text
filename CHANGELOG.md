@@ -14,7 +14,11 @@ locks by filter through a marker type). Built and checked against the kernel tag
   was never released with images.
 - **Deleting a published edition or a proof is refused past the carrier** (new hook
   `guardEditionDelete`, `tpl.edition_frozen`, 409): the kernel now lets a frozen object be deleted
-  as a whole, which until now kept editions.
+  as a whole, which until now kept editions. An edition the carrier cannot read is refused with the
+  kernel's error.
+- **Deleting a series with a published edition or a proof is refused past the carrier** (new hook
+  `guardTemplateDelete`, `tpl.series_published`, 409): a frozen edition no longer holds the series
+  it needs, so the delete would have left published editions without their series.
 - **The drone accounts hold no write right.** `tpl:renderer` loses `write` on `tpl:Rendering`,
   `tpl:producer` loses `write` on `tpl:RunPending` and gains `create` on the new marker type
   `tpl:RunAttempt`. A drone reports failed attempts to the kernel under its own lock by filter, one
@@ -88,9 +92,15 @@ Changes:
 - **The end of a transaction with many documents no longer grows quadratically**: `checkRendering`
   reads each series and edition once per call instead of once per document.
 - **`upgradeStock` repeats an end of a series' transaction that ran into a lock** (`order.retry`,
-  the transaction stays open in this kernel) instead of marking the series.
+  `tenant.busy`, `server.busy`: the transaction stays open in this kernel) instead of marking the
+  series, the third time in a row it marks it; a dry run ends the same way. `lock.held` and
+  `value.reserved` at the end abort the transaction and mark the series at once. An end that finds
+  the transaction expired begins the series again.
+- **The page "Maintain templates" stops after 20 pages of a template's children** with its own
+  message instead of saying the folder is missing.
 - **A frozen job of 0.2 no longer holds the type `tpl:Job`**: the kernel deletes frozen objects,
-  so `upgradeStock` removes it like any other.
+  so `upgradeStock` removes it like any other; its mark no longer names the type, and
+  `jobs.frozen` is only a part of `jobs.left`.
 - **The pages "Maintain templates" and "Handle failed documents" have icons**
   (`i3cm/ui/icons/`); the kernel's `typecat` refuses a `work` page without one.
 - **E-invoices take the VAT booked from gross prices.** The data may give `totals.taxes`, one

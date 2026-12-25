@@ -27,7 +27,7 @@ interface Pending { kind: Kind; file: Picked }
 const ASPECT = "tpl:templates";
 const A = encodeURIComponent(ASPECT);
 /** Pages of a template's children read at most to find its folder `assets`. */
-const MAX_CHILD_PAGES = 20;
+export const MAX_CHILD_PAGES = 20;
 
 /** The engine a template file name stands for, by its extension; undefined for another one. */
 export const engineOf = (name: string): string | undefined => TEMPLATE_FILES[ext(name)]?.engine;
@@ -241,9 +241,13 @@ export class TemplateFilesElement extends I3cmElement {
       const f = Array.isArray(kids) ? kids.find((k) => k && k.file === false && !k.id && typeof k.node === "string") : undefined;
       if (f?.node) return f.node;
       after = r.headers.get("I3cm-Next");
-      if (!after) break;
+      // the folder is not there: the listing ended without it
+      if (!after) throw new ApiError(404, { error_id: "aspect.no_folder", description: this.t("tpl-ui-no-assets-folder") });
+      // the kernel may skip or repeat an entry between two pages when the children change
+      // meanwhile; the folder `assets` is made with the template and stays, so it is not missed
     }
-    throw new ApiError(404, { error_id: "aspect.no_folder", description: this.t("tpl-ui-no-assets-folder") });
+    // not found within the pages read: stop instead of reading without end
+    throw new ApiError(409, { error_id: "tpl.ui_too_many_children", description: this.t("tpl-ui-too-many-children", { pages: MAX_CHILD_PAGES }) });
   }
 
   /**

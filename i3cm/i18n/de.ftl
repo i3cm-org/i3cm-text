@@ -108,6 +108,7 @@ tpl-ui-file-unknown-extension = { $name } wird nicht gesendet: Eine Vorlagendate
 tpl-ui-engine-mismatch = Die Datei ist für die Engine { $file }, die Vorlage nennt { $engine }: Passen Sie engine im Formular der Vorlage an.
 tpl-ui-sample-invalid = Die Beispieldaten sind kein gültiges JSON und wurden nicht gesendet.
 tpl-ui-no-assets-folder = Der Ordner der Dateien fehlt in der Sicht.
+tpl-ui-too-many-children = Der Ordner der Dateien fand sich nicht in { $pages } Seiten der Sicht; später noch einmal versuchen.
 tpl-ui-asset-exists = Im Ordner gibt es schon eine Datei { $name }; ersetzen oder löschen Sie sie über die API.
 tpl-ui-asset-reserved = Ein Asset darf nicht template heißen.
 tpl-ui-failed-empty = Keine gescheiterten Dokumente in Ihren Räumen.
