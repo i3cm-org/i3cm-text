@@ -64,7 +64,7 @@ failure is resolved. See [MODULE.md, Failures](../../MODULE.md#failures).
 
 | Profile | For |
 |---|---|
-| `tpl:user` | Using series: reads series, editions, assets, `tpl:Retired`; no room, assigned at `tpl` or a room below |
+| `tpl:user` | Using series: reads series, editions, assets, `tpl:Retired` in `tpl`; acts at the room it is assigned at (`tpl` or below), or at `tpl` when assigned at the root without a room |
 | `tpl:issuer` | Asking for documents: creates `tpl:Rendering`; assigned at the target rooms |
 | `tpl:generatedReader` | A module's drone that finds its finished documents: reads `tpl:Generated` |
 | `tpl:runner` | Starting and stopping batch runs in the target rooms |

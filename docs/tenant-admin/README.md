@@ -73,7 +73,7 @@ The order of the whole update, with the operator's steps, is in
 
 | Profile | Assign to | Allows |
 |---|---|---|
-| `tpl:user` | everyone who uses templates, **at `tpl` or at a room below it** | read the series of that room, their editions and assets; `request` and `startRun` use the edition in force |
+| `tpl:user` | everyone who uses templates, **at `tpl` or at a room below it** (an assignment at the root without a room acts at `tpl` and below) | read the series of that room, their editions and assets; `request` and `startRun` use the edition in force |
 | `tpl:issuer` | persons and accounts who ask for documents, **at the rooms where documents are made** | create `tpl:Rendering`, the part a requested document carries |
 | `tpl:runner` | people who start batch runs, at the target rooms | start runs, read them, cancel their own |
 | `tpl:generatedReader` | the drone account of a module that looks for its finished documents, at the rooms where they lie | read `tpl:Generated` |

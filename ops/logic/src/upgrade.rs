@@ -2279,8 +2279,14 @@ fn purpose_free(system: &dyn Host, id: &str, view: &Value) -> Result<(), String>
 /// The edition of a series whose `legacyHash` is `hash`, with its view.
 /// The published edition of `series` whose `legacyHash` is `hash`: frozen and numbered.
 fn published_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
-    edition_by_hash(system, series, hash)
-        .filter(|(_, v)| frozen(v) && crate::series::attr_number(v).is_some())
+    edition_by_hash(system, series, hash).filter(|(_, v)| published(v))
+}
+
+/// Whether an edition is published: numbered (a draft never carries a number). Not read from
+/// `frozen`: the kernel freezes at the end of the operation, so edition 1 made earlier in the
+/// same call reads unfrozen.
+fn published(edition: &Value) -> bool {
+    crate::series::attr_number(edition).is_some()
 }
 
 fn edition_by_hash(system: &dyn Host, series: &Value, hash: &str) -> Option<(String, Value)> {
@@ -2315,7 +2321,7 @@ fn handle_rendering(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), St
         return Ok(());
     }
     let hash = legacy::rendering_hash(&view).unwrap_or("");
-    let edition = edition_by_hash(system, &series, hash).map(|(e, v)| (e, frozen(&v)));
+    let edition = edition_by_hash(system, &series, hash).map(|(e, v)| (e, published(&v)));
     let (ops, linked) = rendering_ops(system, &view, id, edition)?;
     system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
     if linked {
