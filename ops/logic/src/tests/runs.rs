@@ -1371,14 +1371,15 @@ fn a_selection_that_cannot_complete_deletes_the_run_with_its_task_taken_off_firs
     ));
     assert!(w.obj(&run).unwrap().carries("tasks:Open"));
     w.set_attr(&s.t, crate::TEMPLATE, "forType", json!("fibu:Invoice"));
-    let e = err(start(
+    let r = ok(start(
         &s,
         "N",
         json!({ "objects": list, "run": run, "after": r["next"] }),
     ));
+    assert_eq!(r["deleted"], true, "{r}");
     assert!(
-        ["tpl.not_readable", "tpl.wrong_type"].contains(&eid(&e)),
-        "{e}"
+        ["tpl.not_readable", "tpl.wrong_type"].contains(&r["error"]["errorId"].as_str().unwrap()),
+        "{r}"
     );
     assert!(w.obj(&run).is_none(), "the run is deleted");
 }
