@@ -480,10 +480,11 @@ pub fn start_run(
             json!({ "room": room, "hint": "a run needs tpl:runner and the right to create documents with tpl:Rendering (tpl:issuer) there" }),
         ));
     }
+    // the mark needs its host: asked alone on a room, a type with `@requires` is never
+    // creatable there, so the carrier is asked for the whole document it makes
     if let Some(m) = &mark
-        && !system
-            .may(room, &format!("create@{}", m.type_))
-            .unwrap_or(false)
+        && system.may(room, &create_art()).unwrap_or(false)
+        && !system.may(room, &art).unwrap_or(false)
     {
         return Err(error(
             "tpl.mark_denied",
@@ -795,9 +796,10 @@ pub fn step_run(
             if !system.may(&room, &create_art()).unwrap_or(false) {
                 problems.push(json!({ "id": room, "reason": "no_target_rights" }));
             }
-            if let Some(m) = &mark
+            // with the document it is attached to: a mark requires its host
+            else if let Some(m) = &mark
                 && !system
-                    .may(&room, &format!("create@{}", m.type_))
+                    .may(&room, &format!("{}+{}", create_art(), m.type_))
                     .unwrap_or(false)
             {
                 problems.push(json!({ "id": room, "reason": "mark_denied" }));

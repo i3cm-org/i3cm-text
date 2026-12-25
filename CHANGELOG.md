@@ -96,7 +96,12 @@ Changes:
 
 - **Failed documents and runs are resolved in the kernel's failure list** (by `tpl:admin`); the
   page "Handle failed documents" calls it. A discard there deletes the empty document, or leaves
-  it with a task that says who deletes it.
+  it with a task that says who deletes it. The kernel detaches the rendering alone: when it notes
+  the discard, the module ends the rendering's links and texts first (else the kernel refused the
+  discard with `integrity.violated`).
+- **A run with a mark** asks whether the carrier may create the document together with the mark
+  in the target room (a mark requires its document, so asking for the mark alone was always
+  refused with `tpl.mark_denied`).
 - **The guard on renderings looks at what is written:** writes to other parts of a document (a
   title, a mark, a task, the failure the kernel notes) pass, and whoever asks for a document
   writes its rendering in that order, a tenant administrator as well.

@@ -650,8 +650,23 @@ fn failure_list(cat: &Catalog) {
     let o = w.obj(&d).unwrap();
     assert!(!o.carries(RENDERING) && !o.carries(RENDERING_FAILURE));
     assert_eq!(o.parts[TASK]["subject"], crate::hooks::EMPTY_DOCUMENT);
-    // the kernel's discard where it does not take the rendering along: nothing more to do
-    assert!(o.texts.is_empty() || !o.texts.contains_key(TEXT_DATA));
+    // the kernel detaches the rendering alone: its links and texts ended before (a link left
+    // would fail the end state with reference.type_lost)
+    assert!(
+        !o.texts.contains_key(TEXT_DATA),
+        "the rendering's data ended"
+    );
+    // the same with the data checked before: the text ends with the discard
+    let d = ask(&s, "N", &s.doc);
+    ok(w.order_as(
+        GUARD,
+        json!([{ "op": "attach", "id": d, "type": "x:Tag", "values": {} }]),
+    ));
+    ok(fail(w, &d, "failed"));
+    assert!(w.obj(&d).unwrap().texts.contains_key(TEXT_DATA));
+    ok(w.resolve(ADMIN, &d, RENDERING_FAILURE, "discard"));
+    let o = w.obj(&d).unwrap();
+    assert!(!o.carries(RENDERING) && o.carries(TASK));
 }
 
 /// A tenant administrator (a guardian, who passes every right) asks for a document and changes

@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 
 use crate::parts::{
     failure, failure_subject, failure_task, failure_task_for, own_task, release_task,
+    rendering_ties,
 };
 use crate::request::content_present;
 use crate::series::{self, attr_number, converted, current, is_proof, series_of, worker_of};
@@ -1030,15 +1031,21 @@ pub fn on_resolve(
         return Ok(json!({}));
     };
     // The kernel's discard notes its resolution in the failure first, while the rendering still
-    // hangs on the document: an empty document the carrier may not delete gets its task now (a
-    // task's role needs a type of the module on the object).
+    // hangs on the document; then it takes the failure off and detaches the rendering as it is,
+    // without its links. So the rendering's links, texts and marker types end now, else the
+    // detach would leave links of a type the document no longer carries and the kernel refuses
+    // the whole order. An empty document the carrier may not delete gets its task now as well (a
+    // task's role needs a type of the module on the object). Only the kernel's update of the
+    // failure names its resolution, so writes of this hook do not come back here.
     if update {
-        if carries(&view, RENDERING)
-            && !has_content(&view)
-            && !carries(&view, GENERATED)
-            && !system.may(id, "delete").unwrap_or(false)
-        {
-            let ops = failure_task(&view, id, EMPTY_DOCUMENT);
+        if carries(&view, RENDERING) {
+            let mut ops = rendering_ties(&view, id);
+            if !has_content(&view)
+                && !carries(&view, GENERATED)
+                && !system.may(id, "delete").unwrap_or(false)
+            {
+                ops.extend(failure_task(&view, id, EMPTY_DOCUMENT));
+            }
             if !ops.is_empty() {
                 system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
             }

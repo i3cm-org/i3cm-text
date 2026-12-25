@@ -135,6 +135,14 @@ pub(crate) fn detach_markers(view: &Value, id: &str) -> Vec<Value> {
 
 /// Takes `tpl:Rendering` off: its texts, its links, the marker types, the type.
 pub(crate) fn detach_rendering(view: &Value, id: &str) -> Vec<Value> {
+    let mut ops = rendering_ties(view, id);
+    ops.push(json!({ "op": "detach", "id": id, "type": RENDERING }));
+    ops
+}
+
+/// What hangs at `tpl:Rendering` and must go before the type: its texts, its links, the marker
+/// types. The kernel's discard detaches the type alone; a link left of it fails the order.
+pub(crate) fn rendering_ties(view: &Value, id: &str) -> Vec<Value> {
     let mut ops: Vec<Value> = [TEXT_DATA, TEXT_REJECTED]
         .into_iter()
         .chain(crate::legacy::rendering_texts())
@@ -149,7 +157,6 @@ pub(crate) fn detach_rendering(view: &Value, id: &str) -> Vec<Value> {
         ops.push(unlink_all(id, link));
     }
     ops.extend(detach_markers(view, id));
-    ops.push(json!({ "op": "detach", "id": id, "type": RENDERING }));
     ops
 }
 

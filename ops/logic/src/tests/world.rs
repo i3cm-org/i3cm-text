@@ -22,7 +22,8 @@
 //! * An assignment names its profile in the attribute `profile`, carries no other type
 //!   (`assignment.alone`), is linked to its holder in the order that creates it, and the granting
 //!   identity holds every right of the profile at the assignment's room (`grant.beyond_own`).
-//! * `may` on a room answers `create@…` without a right on the room object.
+//! * `may` on a room answers `create@…` without a right on the room object; a type with
+//!   `@requires` only together with what it requires, as the kernel asks it.
 //! * A frozen object refuses writes with `object.frozen` (after its rights); placing and
 //!   removing stay free.
 //! * On `delete` the `before` hooks run before the rights of the delete are checked. A caller
@@ -1233,7 +1234,14 @@ impl World {
             // create@ on a room answers as an order creating there would, without a right on
             // the room object
             if let Some(t) = art.strip_prefix("create@") {
-                return t.split('+').all(|t| self.grants(&st, who, "create", t, id));
+                // as the kernel: a type with `@requires` is created on a room only together with
+                // what it requires (`create@<Mark>` alone on a room is false)
+                let set: Vec<&str> = t.split('+').collect();
+                let hostless = set.iter().any(|x| {
+                    let req = self.cat.borrow().requires(x);
+                    !req.is_empty() && !req.iter().any(|r| set.contains(&r.as_str()))
+                });
+                return !hostless && set.iter().all(|t| self.grants(&st, who, "create", t, id));
             }
             if !self.room_readable(&st, who, id) {
                 return false;
@@ -2815,7 +2823,10 @@ impl World {
     /// Resolving a failure in the kernel's failure list (`retry` or `discard`): `by` needs
     /// `delete` on the failure type at the root room. `retry` takes the failure off and resets
     /// the attempts; `discard` takes the processing type off as well. The `after` hooks on
-    /// `detach` run in the kernel's identity.
+    /// `detach` run in the kernel's identity. As the kernel does it: one fixed list of
+    /// operations, so a hook that deleted the object or took the processing type off fails the
+    /// detach after it (`object.not_found`, `type.not_attached`); the detach takes the type alone
+    /// (its links and texts stay), and the end state is checked (`reference.type_lost`).
     pub fn resolve(&self, by: &str, id: &str, ftype: &str, action: &str) -> Result<Value, String> {
         self.changes.borrow_mut().clear();
         self.transaction(|| {
@@ -2827,7 +2838,7 @@ impl World {
                 .find(|t| t.failure_type.as_deref() == Some(ftype))
                 .map(|t| t.name.clone())
                 .ok_or_else(|| kerr("failure.unknown_type", ftype))?;
-            let owned: Vec<String> = {
+            {
                 let st = self.st.borrow();
                 if !self.grants(&st, by, "delete", ftype, ROOT) {
                     return Err(denied(&format!("delete {ftype} at the root room")));
@@ -2836,13 +2847,7 @@ impl World {
                 if !o.carries(ftype) {
                     return Err(kerr("failure.not_found", "no open failure"));
                 }
-                let cat = self.cat.borrow();
-                o.texts
-                    .keys()
-                    .filter(|x| cat.text_owners(x).contains(&processing))
-                    .cloned()
-                    .collect()
-            };
+            }
             let resolution = if action == "discard" {
                 "discarded"
             } else {
@@ -2883,26 +2888,27 @@ impl World {
             );
             self.outer.set(prev);
             r?;
-            let carries = self
-                .st
-                .borrow()
-                .objects
-                .get(id)
-                .is_some_and(|o| o.carries(&processing));
-            if action == "discard" && carries {
+            let mut detached = vec![(id.to_string(), ftype.to_string())];
+            if action == "discard" {
+                {
+                    let st = self.st.borrow();
+                    let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
+                    if !o.carries(&processing) {
+                        return Err(kerr("type.not_attached", "type is not attached"));
+                    }
+                }
                 let detach = json!({ "op": "detach", "id": id, "type": processing });
                 self.type_hooks_before(KERNEL, "detach", id, &processing, &detach)?;
                 {
                     let mut st = self.st.borrow_mut();
-                    let o = st.objects.get_mut(id).unwrap();
+                    let o = st.objects.get_mut(id).ok_or_else(|| not_found(id))?;
+                    if !o.carries(&processing) {
+                        return Err(kerr("type.not_attached", "type is not attached"));
+                    }
                     o.types.retain(|t| *t != processing);
                     o.parts.remove(&processing);
-                    for x in owned {
-                        o.texts.remove(&x);
-                    }
-                    o.refs
-                        .retain(|k, _| type_of_key(k) != Some(processing.as_str()));
                 }
+                detached.push((id.to_string(), processing.clone()));
                 self.record(&self.st.borrow(), id, "detach", KERNEL, Some(&processing));
                 let prev = self.outer.replace(true);
                 let r = self.after_hooks(
@@ -2912,6 +2918,7 @@ impl World {
                 self.outer.set(prev);
                 r?;
             }
+            self.end_state(&BTreeSet::from([id.to_string()]), &detached)?;
             self.run_transaction_hooks()?;
             Ok(json!({}))
         })
