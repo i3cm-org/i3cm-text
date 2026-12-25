@@ -2676,7 +2676,8 @@ impl World {
     /// The count of one failed attempt, as `POST /v1/objects/{id}/fail` and `fail` of module code
     /// make it: `by` needs read on the object and `write` on the processing type, or a valid lock
     /// of its own by a filter on that type (see [`World::lock`]); one lock covers one counted
-    /// attempt, a repeat under it answers `counted: false`. A valid write lock of another
+    /// attempt, a repeat under it answers `counted: false` (`failure.open` once the failure hangs,
+    /// after a final report or at the limit). A valid write lock of another
     /// (another's filter lock, or an open transaction that wrote the object) refuses it
     /// (`lock.held`).
     pub(super) fn count_failure(
@@ -2733,6 +2734,10 @@ impl World {
                     return Err(denied(&format!("write {type_}")));
                 }
                 self.foreign_lock(by, id)?;
+                // as the kernel: an open failure first, the repeat under one lock after it
+                if o.carries(&ftype) {
+                    return Err(kerr("failure.open", "the object has an open failure"));
+                }
                 if let Some(l) = &lock
                     && self.lock_counted(l, id)
                 {
@@ -2741,10 +2746,7 @@ impl World {
                         .get(&(id.to_string(), type_.to_string()))
                         .map_or(0, |a| a.0);
                     return Ok(json!({ "attempts": attempts, "retries": retries,
-                        "failed": o.carries(&ftype), "counted": false, "failureType": ftype }));
-                }
-                if o.carries(&ftype) {
-                    return Err(kerr("failure.open", "the object has an open failure"));
+                        "failed": false, "counted": false, "failureType": ftype }));
                 }
 
                 let e = st
@@ -3087,6 +3089,7 @@ impl World {
             "guardMarker" => crate::guard_marker(params),
             "guardRendering" => crate::guard_rendering(&caller, &system(), params),
             "guardRunWrite" => crate::guard_run_write(&caller, &system(), params),
+            "guardRenderingFields" => crate::guard_rendering_fields(&caller, &system(), params),
             "guardRunDelete" => crate::guard_run_delete(&caller, &system(), params),
             "guardRunCancel" => crate::guard_run_cancel(&caller, &system(), params),
             "checkRendering" => crate::check_rendering(&system(), params),

@@ -271,6 +271,14 @@ pub const REJECTED_MS: u64 = 5_000;
 /// The message for a document rejected with `id`: `<id>: <fixed text>`, at most
 /// [`MAX_MESSAGE`] characters.
 pub fn rejected_message(id: &str) -> String {
+    // only a value in the form of an error id goes to the kernel; anything else an account with
+    // write on the part may have set is reported as the module's rejection
+    let id_form = !id.is_empty()
+        && id.len() <= 80
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
+    let id = if id_form { id } else { "tpl.rejected" };
     let text = REJECTED_TEXTS
         .iter()
         .find(|(i, _)| *i == id)
@@ -365,8 +373,8 @@ pub fn fail_rejected_op(
     if orphans > 0 {
         out["rolledBack"] = json!(orphans);
     }
-    // a second state of upgradeStock (two first calls at once): the oldest counts, the others go
-    // once they are empty
+    // a second state of upgradeStock (two first calls at once): the oldest of each kind (the state
+    // of runs that write, the one of dry runs) counts, the others go once they are empty
     let mut states: Vec<String> = system
         .query(UPGRADE_STATE, &json!({ "where": "", "limit": 10 }))?
         .get("items")
@@ -377,10 +385,15 @@ pub fn fail_rejected_op(
         .collect();
     states.sort();
     let mut ops = vec![];
-    for id in states.iter().skip(1) {
-        if let Ok(v) = system.get(id)
-            && attr(&v, UPGRADE_STATE, "tx").is_none_or(str::is_empty)
-        {
+    let mut seen = [false, false];
+    for id in &states {
+        let Ok(v) = system.get(id) else { continue };
+        let kind = usize::from(crate::upgrade::state_is_dry(&v));
+        if !seen[kind] {
+            seen[kind] = true;
+            continue;
+        }
+        if attr(&v, UPGRADE_STATE, "tx").is_none_or(str::is_empty) {
             ops.push(json!({ "op": "delete", "id": id }));
         }
     }

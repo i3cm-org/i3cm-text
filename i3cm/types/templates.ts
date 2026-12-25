@@ -307,11 +307,12 @@ export class Generated {
  */
 /**
  * The state of `upgradeStock` at the server: the open transaction in which it brings one series
- * over (`tx`), the series and since when. One object in the room `tpl`; only the module's carrier
- * writes it, and a module administrator reads it.
+ * over (`tx`), the series and since when. One object in the room `tpl`, and one more with `dry`
+ * for a dry run; only the module's carrier writes them, and a module administrator reads them.
  */
 @ns("tpl") @noFreeze
 export class UpgradeState {
+  dry?: boolean;
   tx?: string;
   template?: string;
   startedAt?: string;

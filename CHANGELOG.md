@@ -29,8 +29,8 @@ locks by filter through a marker type).
 Changes:
 
 - **`legacyHash` stays only on edition 1 as `upgradeStock` made it**: `publish` clears it, an
-  author who changes such a draft clears it in the same order (`checkEdition` refuses otherwise),
-  and only a published edition stands for documents of 0.4. `state` looks for it only in the
+  author who changes such a draft clears it in the same order (`checkEdition` refuses otherwise;
+  a link to the edition, and a published edition, are left alone), and only a published edition stands for documents of 0.4. `state` looks for it only in the
   document's series.
 - **`discardDraft` on a series of 0.4** clears its field `status`: the series stays brought over.
 - **`proof`** refuses an object not of the series' `forType` (`tpl.wrong_type`) and answers the
@@ -41,14 +41,22 @@ Changes:
   `next` has the form `"v": 4` (earlier forms are refused). New parameter `dryRun`, new answer
   keys `waiting`, `largeSeries`, `wouldFail`, new mark cause `tpl.upgrade_tx_lost`. Edition 1 lies
   in every room of its template. The module's own findings no longer count towards
-  `tpl.upgrade_systemic`. Transactions of the carrier left behind are rolled back after a minute.
+  `tpl.upgrade_systemic`. Transactions of the carrier left behind are rolled back after a minute;
+  a call that fails after its begin rolls its transaction back itself. A request applied whose
+  answer was lost is found by the growth of the transaction's count of objects over all pages it
+  sent; an end still running (`ending`) is waited for (`waiting.errorId` `tx.ending`). A dry run
+  keeps its state in a second `tpl:UpgradeState` (`dry: true`).
 - **The hook `guardRenderingWrite` and the error `tpl.rendering_readonly` are gone.** An account the
   tenant gives `write` on `tpl:Rendering` may attach the part by hand to a document that exists;
-  `checkRendering` checks it in full.
+  `checkRendering` checks it in full. **New hook `guardRenderingFields`** (error
+  `tpl.rendering_by_module_only`): past the carrier, no change of `proof` or `rejectedWith` of a
+  document that exists, no document linked to a run or taken off it, no change of a requester
+  once named. A `rejectedWith` not in the form of an error id goes to the kernel as `tpl.rejected`.
 - **New hook `guardRunWrite`** at `tpl:Run`: past the carrier, no write to the parts of a run.
-  Other parts of a run are free, so people can work on the task at a run. `checkRun` checks only
-  that a run is created by the carrier and that `tpl:RunPending` comes off past it only with the
-  kernel's failure type.
+  Other parts of a run are free, so people can work on the task at a run. `checkRun` checks that a
+  run is created by the carrier, that past it a run changes only by attach, detach, update, text,
+  link and unlink, and that `tpl:RunPending` comes off past it only with the kernel's failure
+  type.
 - **New marker type `tpl:RunAttempt`**, never attached (`guardMarker`).
 - **New schedule `failRejected`** (every minute, as the carrier) and filter `@tpl:rejected`: the
   module reports documents with `rejectedWith` to the kernel as failed, with a fixed text and

@@ -147,3 +147,26 @@ fn state_finds_the_edition_of_a_made_document_only_in_its_own_series() {
     let r = ok(w.call("W", "state", json!({ "document": own })));
     assert_eq!(r["edition"], json!(s.e));
 }
+
+#[test]
+fn a_person_asks_for_a_document_from_an_edition_that_keeps_its_hash_of_0_4() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    // the published edition 1 of a series brought over keeps the hash of 0.4
+    w.set_attr(&s.e, EDITION, "legacyHash", json!("sha256:h"));
+    let d = super::spec::ask(&s, "N", &s.doc);
+    assert_eq!(w.obj(&d).unwrap().ends("edition"), vec![s.e.clone()]);
+}
+
+#[test]
+fn a_rejection_reported_to_the_kernel_names_only_an_error_id() {
+    for (given, id) in [
+        ("tpl.no_data", "tpl.no_data"),
+        ("Customer Miller owes 1200", "tpl.rejected"),
+        ("", "tpl.rejected"),
+        (&"a".repeat(81), "tpl.rejected"),
+    ] {
+        let m = crate::parts::rejected_message(given);
+        assert!(m.starts_with(&format!("{id}: ")), "{given} -> {m}");
+    }
+}

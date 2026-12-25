@@ -85,6 +85,11 @@ impl Tx {
         self.state == "open"
     }
 
+    /// Open or ending: its locks hold.
+    fn holds(&self) -> bool {
+        self.open() || self.state == "ending"
+    }
+
     fn objects(&self) -> usize {
         self.objs
             .keys()
@@ -176,10 +181,31 @@ impl World {
     }
 
     /// The next end runs into the deadline of the calling code: the operation fails with
-    /// `module.timeout`, and the transaction is left `open`, `aborted` or `committed`.
+    /// `module.timeout`, and the transaction is left `open`, `aborted`, `committed` or `ending`
+    /// (its end goes on: [`World::settle_tx`] brings it to `committed` or `aborted`).
     pub fn end_runs_late(&self, outcome: &str) {
-        assert!(["open", "aborted", "committed"].contains(&outcome));
+        assert!(["open", "aborted", "committed", "ending"].contains(&outcome));
         self.txw.borrow_mut().end_late = Some(outcome.into());
+    }
+
+    /// The end of transaction `id`, left `ending`, comes to `committed` (`true`) or `aborted`.
+    pub fn settle_tx(&self, id: &str, commit: bool) {
+        let now = self.clock.get();
+        let i = self
+            .txw
+            .borrow()
+            .list
+            .iter()
+            .position(|x| x.id == id && x.state == "ending");
+        let Some(i) = i else {
+            panic!("{id} is not ending")
+        };
+        if commit {
+            self.txw.borrow_mut().list[i].state = "open".into();
+            self.commit(i, now);
+        } else {
+            self.txw.borrow_mut().list[i].abort("rejected", None, now);
+        }
     }
 
     /// Someone broke the lock of transaction `id`: it is aborted (`cause` `broken`).
@@ -254,7 +280,7 @@ impl World {
         let mine = self.in_tx.borrow().clone();
         let t = self.txw.borrow();
         let held = t.list.iter().find(|x| {
-            x.open() && x.deadline > now && Some(&x.id) != mine.as_ref() && x.written.contains(id)
+            x.holds() && x.deadline > now && Some(&x.id) != mine.as_ref() && x.written.contains(id)
         });
         match held {
             Some(tx) => Err(kerr_p(
@@ -444,7 +470,7 @@ impl World {
         if let Some(tx) = t
             .list
             .iter()
-            .find(|x| x.open() && x.deadline > now && x.owner != by && x.written.contains(id))
+            .find(|x| x.holds() && x.deadline > now && x.owner != by && x.written.contains(id))
         {
             return Err(kerr_p(
                 "lock.held",
@@ -800,6 +826,7 @@ impl World {
             Some("aborted") => {
                 self.txw.borrow_mut().list[i].abort("rejected", Some(&timeout()), now);
             }
+            Some("ending") => self.txw.borrow_mut().list[i].state = "ending".into(),
             _ => self.commit(i, now),
         }
         if late.is_some() {

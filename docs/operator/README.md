@@ -98,14 +98,12 @@ document until `upgradeStock` has run** in the tenant. The order:
 |---|---|---|
 | `failed`, `failedIds` | objects passed over, each marked with a task for `tpl:admin` | clear the cause, then run with `{"retryFailed": true}` |
 | `templates.left`, `templates.marked`, `templates.duplicatePurpose` | templates not yet brought over, marked (duplicate asset names, a taken purpose), series sharing a purpose in a room | fix and run again |
-| `documents.left`, `documents.rejected` | documents not yet brought over; waiting documents rejected (template changed, template was a draft) | the stewards retry them with the edition in force before the drones run, or discard them |
-| `runs.closed` | runs of 0.4 that were not through, closed | have them started again |
+| `documents.left`, `documents.rejected` | documents not yet brought over; waiting documents rejected (template changed, template was a draft) | the stewards retry them with the edition in force, or discard them; once reported as failed, `tpl:admin` retries them in the kernel's failure list |
+| `runs.closed`, `runs.ids` | the count of runs of 0.4 that were not through, closed, and their ids | have them started again |
 | `activeRoom` | `removed`, or `kept` with its assignments and objects | have `tpl:user` assigned again at `tpl` or below, empty the room, run again |
 | `stock` | `"converted"` once nothing is left | — |
 
-**The report counts at most 1 000 objects of each type per call** (series, waiting documents, made
-documents, runs). In a large tenant `stock` stays `"open"` and `series.more` is `true` even when
-everything is brought over; rely on `templates.left` and `documents.left` there, and expect many
+**The report counts the whole stock** in sections, over as many calls as it needs; expect many
 calls of `upgradeStock` for a large stock. Details:
 [MODULE.md, Upgrading from 0.4](../../MODULE.md#upgrading-from-04).
 

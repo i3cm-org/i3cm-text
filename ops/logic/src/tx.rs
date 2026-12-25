@@ -157,6 +157,23 @@ pub fn roll_back_orphans(system: &dyn Host, keep: &[String], now: &str) -> Resul
     Ok(n)
 }
 
+/// Whether the carrier has an open transaction younger than [`ORPHAN_SECS`] that `keep` does not
+/// name: one a failed call left before it noted it.
+pub fn young_unnamed(system: &dyn Host, keep: &[String], now: &str) -> Result<bool, String> {
+    let Some(now) = secs(now) else {
+        return Ok(false);
+    };
+    Ok(open(system)?.iter().any(|t| {
+        t.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !keep.iter().any(|k| k == id))
+            && t.get("created")
+                .and_then(Value::as_str)
+                .and_then(secs)
+                .is_some_and(|c| now - c <= ORPHAN_SECS)
+    }))
+}
+
 /// Rolls back `id`, passing over that it is not open any more.
 pub fn roll_back(system: &dyn Host, id: &str) -> Result<(), String> {
     match system.rollback_transaction(id) {

@@ -26,7 +26,9 @@ it.
    template hash, or gives it `rejectedWith` (`tpl.template_changed`, `tpl.no_current`, the error
    of a failure of 0.4); `openRuns` gives runs of 0.4 a report; `activeRoom` deletes the empty room
    `tpl/active`.
-5. The cursor `next` carries `"v": 3`; an earlier one is refused.
+5. The cursor `next` carries `"v": 3`; an earlier one is refused. (Since
+   [decision 0040](0040-one-transaction-per-series-in-the-upgrade.md) the step `templates` runs
+   in one transaction per series, and `next` carries `"v": 4`.)
 
 ## Alternatives considered
 

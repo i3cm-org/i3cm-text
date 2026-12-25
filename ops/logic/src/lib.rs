@@ -44,7 +44,8 @@ pub use drone::{render_input, store};
 pub use edition::{check, clone_as_new, discard_draft, draft, proof, publish, retire, revive};
 pub use hooks::{
     check_edition, check_rendering, check_run, check_template, guard_marker, guard_rendering,
-    guard_run_cancel, guard_run_delete, guard_run_write, on_failure, on_resolve,
+    guard_rendering_fields, guard_run_cancel, guard_run_delete, guard_run_write, on_failure,
+    on_resolve,
 };
 pub use manage::{discard, retry, state};
 pub use parts::fail_rejected_op as fail_rejected;
@@ -267,6 +268,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.not_retryable"
         | "tpl.kernel_resolves"
         | "tpl.run_by_module_only"
+        | "tpl.rendering_by_module_only"
         | "tpl.not_readable"
         | "tpl.mark_denied"
         | "tpl.bad_run"

@@ -1913,6 +1913,178 @@ fn a_request_applied_without_its_note_is_found_by_the_count_of_objects() {
     }
 }
 
+/// Calls `upgradeStock` from the start, following `next`, until a call fails; its error.
+fn call_until_err(w: &World) -> String {
+    let mut next = Value::Null;
+    for _ in 0..50 {
+        let p = if next.is_null() {
+            json!({})
+        } else {
+            json!({ "next": next })
+        };
+        match call(w, p) {
+            Ok(r) if r.get("more").is_some() => next = r["next"].clone(),
+            Ok(r) => panic!("no call failed: {r}"),
+            Err(e) => return e,
+        }
+    }
+    panic!("no call failed")
+}
+
+/// The orders of the carrier in a transaction, among the calls of the world.
+fn tx_requests(w: &World) -> usize {
+    w.calls()
+        .iter()
+        .filter(|c| c.starts_with("tpl:system order") && c.contains("transaction"))
+        .count()
+}
+
+#[test]
+fn two_applied_pages_behind_an_old_next_are_not_sent_again() {
+    // the same series without a lost answer: how many requests it takes
+    let control = {
+        let s = setup(&Catalog::load());
+        series_waiting(&s, "Pages", 450);
+        upgrade_all(&s.w, json!({}));
+        tx_requests(&s.w)
+    };
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Pages", 450);
+    let first = call_until_first_request(w, json!({}));
+    // two calls send a page each; their answers are lost
+    w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
+    let second = ok(call(w, json!({ "next": first["next"] })));
+    let third = ok(call(w, json!({ "next": second["next"] })));
+    assert_eq!(third["next"]["step"], "templates", "{third}");
+    assert!(
+        third["next"]["tx"]["part"].as_u64() >= first["next"]["tx"]["part"].as_u64().map(|p| p + 2),
+        "{first} {third}"
+    );
+    w.tick_ms(0);
+    // the caller goes on with the first next
+    upgrade_all(w, json!({ "next": first["next"] }));
+    assert_eq!(tx_requests(w), control, "a page went twice");
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    assert!(docs.iter().all(|d| w.obj(d).unwrap().ends("edition") == e));
+}
+
+#[test]
+fn a_dry_run_over_more_than_a_minute_keeps_its_transaction() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    series_waiting(&s, "Slow", 300);
+    w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
+    let mut r = ok(call(w, json!({ "dryRun": true })));
+    let tx = w.open_txs("tpl:system");
+    assert_eq!(tx.len(), 1, "{r}");
+    // the dry run notes its transaction
+    assert_eq!(upgrade_states(w), vec![Some(tx[0].clone())]);
+    let mut calls = 1;
+    while r["next"]["step"] == "templates" {
+        w.advance_ms(40_000);
+        ok(w.call(super::world::SYSTEM, "failRejected", json!({})));
+        r = ok(call(w, json!({ "next": r["next"] })));
+        calls += 1;
+        assert!(calls < 40, "{r}");
+    }
+    w.tick_ms(0);
+    assert!(calls > 3, "{calls}");
+    assert_eq!(r["wouldFail"], json!([]), "{r}");
+    assert_eq!(r["count"], 0, "{r}");
+    assert!(
+        w.calls()
+            .iter()
+            .any(|c| c == &format!("tpl:system end_transaction {} dry_run", tx[0])),
+        "the dry run ended its own transaction"
+    );
+    assert!(w.open_txs("tpl:system").is_empty());
+}
+
+#[test]
+fn a_call_that_fails_after_its_begin_leaves_no_transaction_open() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Fails", 2);
+    // noting the state at the server fails after the transaction began
+    w.fail_create(crate::UPGRADE_STATE, Some("server.busy"));
+    w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
+    let e = call_until_err(w);
+    w.tick_ms(0);
+    assert!(e.contains("server.busy"), "{e}");
+    assert!(
+        w.open_txs("tpl:system").is_empty(),
+        "{:?}",
+        w.open_txs("tpl:system")
+    );
+    w.fail_create(crate::UPGRADE_STATE, None);
+    // the next call begins the series again at once and is not held by its own orphan
+    upgrade_all(w, json!({}));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    assert!(docs.iter().all(|d| w.obj(d).unwrap().ends("edition") == e));
+}
+
+#[test]
+fn a_young_orphan_holding_the_template_makes_the_series_wait_without_a_mark() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Orphan", 2);
+    // a crash between the begin and the note of the state: a transaction nothing names writes
+    // the template
+    let h = w.handle(super::world::SYSTEM);
+    let tx = crate::tx::begin(&h).unwrap();
+    h.order(
+        &json!({ "ops": [{ "op": "update", "id": t, "types": { crate::TEMPLATE: {} } }],
+        "transaction": tx }),
+    )
+    .unwrap();
+    let mut r = ok(call(w, json!({})));
+    for _ in 0..crate::upgrade::TX_STALLS + 2 {
+        if r.get("more").is_none() {
+            break;
+        }
+        r = ok(call(w, json!({ "next": r["next"] })));
+    }
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(r["waiting"]["errorId"], "lock.held", "{r}");
+    // after a minute the orphan goes, and the series comes over
+    w.advance_ms(61_000);
+    upgrade_all(w, json!({ "next": r["next"] }));
+    assert_ne!(w.tx_info(&tx).unwrap()["state"], "open");
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(editions(w, &t).len(), 1);
+}
+
+#[test]
+fn an_end_still_running_is_waited_for_without_a_restart_or_a_mark() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, docs) = series_waiting(&s, "Ending", 2);
+    let first = call_until_first_request(w, json!({}));
+    let tx = w.open_txs("tpl:system");
+    // the end runs past the deadline of the call: its answer is lost, it goes on
+    w.end_runs_late("ending");
+    assert!(call(w, json!({ "next": first["next"] })).is_err());
+    assert_eq!(w.tx_info(&tx[0]).unwrap()["state"], "ending");
+    for _ in 0..crate::upgrade::TX_RESTARTS + 1 {
+        let r = ok(call(w, json!({ "next": first["next"] })));
+        assert_eq!(r["waiting"]["errorId"], "tx.ending", "{r}");
+        assert_eq!(w.open_txs("tpl:system"), Vec::<String>::new());
+    }
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    w.settle_tx(&tx[0], true);
+    upgrade_all(w, json!({ "next": first["next"] }));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    let e = editions(w, &t);
+    assert_eq!(e.len(), 1);
+    assert!(docs.iter().all(|d| w.obj(d).unwrap().ends("edition") == e));
+    assert_eq!(upgrade_states(w), vec![None]);
+}
+
 #[test]
 fn a_lost_next_rolls_back_the_transaction_the_state_names() {
     let s = setup(&Catalog::load());
@@ -1971,11 +2143,18 @@ fn a_dry_run_writes_nothing_and_names_what_would_fail() {
     assert_eq!(r["count"], 1, "{r}");
     assert_eq!(r["wouldFail"][0]["id"], json!(bad));
     assert_eq!(r["wouldFail"][0]["errorId"], "object.frozen");
-    assert_eq!(w.snapshot_ids(), before);
+    // only the state of dry runs is new, and empty again
+    let states = w.in_room(&w.room("tpl"), crate::UPGRADE_STATE);
+    let (rooms, objects) = w.snapshot_ids();
+    let objects: Vec<String> = objects
+        .into_iter()
+        .filter(|o| !states.contains(o))
+        .collect();
+    assert_eq!((rooms, objects), before);
     assert!(marks(w).is_empty());
     assert!(editions(w, &good).is_empty());
     assert!(w.open_txs("tpl:system").is_empty());
-    assert!(upgrade_states(w).is_empty());
+    assert!(upgrade_states(w).iter().all(Option::is_none));
     // with retryFailed: refused
     let e = err(call(w, json!({ "dryRun": true, "retryFailed": true })));
     assert_eq!(e["error_id"], "tpl.bad_params");

@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::rooms::{Setup, err, ok, setup};
+use super::rooms::{Setup, document, err, ok, setup};
 use super::world::{NOW, ROOT, SYSTEM, World};
 use crate::run::{FINAL_IDS, PASSING_IDS, StepError, step_error};
 use crate::{
@@ -404,6 +404,26 @@ fn runs_and_their_parts_are_written_only_by_the_module() {
         let e = err(w.order_as("E", ops.clone()));
         assert_eq!(eid(&e), "tpl.run_by_module_only", "{ops}");
     }
+    // no document goes to a run past the module, and a document keeps its proof and requester
+    let doc = w.object(
+        &[
+            (DOCUMENT, json!({ "title": "By hand" })),
+            (RENDERING, json!({ "status": "pending", "proof": false })),
+        ],
+        &[&s.docs],
+    );
+    w.link(&doc, "tpl:Rendering.requestedBy", "N");
+    for ops in [
+        json!([{ "op": "link", "reference": crate::LINK_RENDERING_RUN, "from": doc, "to": run }]),
+        json!([{ "op": "update", "id": doc, "types": { RENDERING: { "proof": true } } }]),
+        json!([{ "op": "update", "id": doc, "types": { RENDERING: { "rejectedWith": "x" } } }]),
+        json!([{ "op": "unlink", "id": doc, "end": "requestedBy" }]),
+        json!([{ "op": "link", "reference": "tpl:Rendering.requestedBy", "from": doc, "to": "E" }]),
+    ] {
+        let e = err(w.order_as("E", ops.clone()));
+        assert_eq!(eid(&e), "tpl.rendering_by_module_only", "{ops}");
+    }
+    assert!(w.obj(&doc).unwrap().ends("run").is_empty());
     // the other parts of a run are free: a person works on the task the module wrote at the run
     ok(w.order_as(
         SYSTEM,
@@ -690,9 +710,9 @@ fn the_step_reports_the_failure_under_the_drones_lock() {
     let (lock, taken) = w.lock(PRODUCER, "tpl:runPending");
     assert_eq!(taken, vec![run.clone()]);
     fails_for_good(w, &run, "tpl.not_readable");
-    // the attempt of this lock is counted: a report of the drone would not count again
-    let f = ok(w.fail(PRODUCER, &run, RUN_PENDING, "tpl.not_readable: x", true));
-    assert_eq!(f["counted"], false);
+    // the failure hangs: a report of the drone under the same lock meets it, as at the kernel
+    let f = err(w.fail(PRODUCER, &run, RUN_PENDING, "tpl.not_readable: x", true));
+    assert_eq!(eid(&f), "failure.open");
     assert_eq!(part(w, &run, RUN_PENDING_FAILURE)["attempts"], 1);
     w.unlock(&lock);
     // a further step finds the failure and answers so
@@ -1332,4 +1352,45 @@ fn the_create_phase_starts_at_created_and_a_retry_checks_again_from_there() {
     let answers = drive(w, &run);
     assert!(answers.iter().all(Result::is_ok), "{answers:?}");
     assert_eq!(run_documents(w, &run).len(), 120);
+}
+
+#[test]
+fn a_run_and_a_document_asked_for_by_another_modules_carrier_go_to_the_steward() {
+    let s = world();
+    let w = &s.w;
+    // the carrier of a domain module, an account without a person
+    super::rooms::user(w, "FC");
+    w.assign("FC", "tpl:runner", Some(&s.docs));
+    objects(&s, "fc", 2);
+    let run = run_id(&ok(start(&s, "FC", by_batch("fc"))));
+    w.order_as(
+        SYSTEM,
+        json!([
+            { "op": "attach", "id": run, "type": RUN_MISSING, "values": { "count": 1 } },
+            { "op": "text", "id": run, "textType": "tpl:missing",
+              "content": json!([{ "id": "o1", "reason": "missing_data", "errorId": "tpl.missing_data" }]).to_string() }
+        ]),
+    )
+    .unwrap();
+    assert_eq!(ok(step(w, &run))["more"], true);
+    fails_for_good(w, &run, "tpl.missing_data");
+    // the task always names the role, so a person sees it
+    assert_eq!(part(w, &run, TASK)["role"], "tpl:steward");
+    // a person who is not the requester and no steward ends neither the run nor the document
+    assert_eq!(
+        eid(&err(w.call("M", "cancelRun", json!({ "run": run })))),
+        "tpl.not_requester"
+    );
+    let d = document(&ok(w.call(
+        "FC",
+        "request",
+        json!({ "template": s.t, "object": s.doc, "room": s.docs }),
+    )));
+    // discard says no more than that there is no such document for the caller
+    let r = ok(w.call("M", "discard", json!({ "document": d })));
+    assert_eq!(r["refused"][0]["errorId"], "tpl.not_found", "{r}");
+    assert!(w.obj(&d).is_some());
+    // the carrier that asked for it discards it
+    let r = ok(w.call("FC", "discard", json!({ "document": d })));
+    assert_eq!(r["discarded"], json!([d]), "{r}");
 }

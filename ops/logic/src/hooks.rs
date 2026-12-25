@@ -175,6 +175,76 @@ pub fn guard_run_write(
     Ok(json!({}))
 }
 
+/// Before hook at `tpl:Rendering` (`update`, and `link`/`unlink` at the ends `run` and
+/// `requestedBy`): past the carrier, a rendering keeps its `proof`, `rejectedWith` and requester
+/// once written, and no document is linked to a run or taken off it. Whoever creates a document
+/// writes them in that order (the object has a local name there); whoever attaches the part by
+/// hand to a document that exists may name its first requester. `checkRendering` checks the rest.
+pub fn guard_rendering_fields(
+    caller: &dyn Host,
+    system: &dyn Host,
+    params: &Value,
+) -> Result<Value, String> {
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+    let op = params.get("op").unwrap_or(&Value::Null);
+    let by_id = ["id", "from"]
+        .iter()
+        .filter_map(|k| op.get(*k).and_then(Value::as_str))
+        .next()
+        .is_some_and(is_uuid);
+    let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+    let refused = match params.get("on").and_then(Value::as_str) {
+        Some("update") => {
+            by_id
+                && op
+                    .pointer(&format!("/types/{RENDERING}"))
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| m.keys().any(|k| k == "proof" || k == "rejectedWith"))
+        }
+        Some("link") | Some("unlink") if end == "run" => true,
+        Some("link") => {
+            by_id
+                && system
+                    .get(id)
+                    .is_ok_and(|v| !refs(&v, "requestedBy").is_empty())
+        }
+        Some("unlink") => by_id,
+        _ => false,
+    };
+    if refused {
+        return Err(error(
+            "tpl.rendering_by_module_only",
+            "proof, rejectedWith, the run and the requester of a document are set only when it is asked for",
+            json!({ "document": id, "hint": "ask for a new document with tpl:request, or retry or discard this one" }),
+        ));
+    }
+    Ok(json!({}))
+}
+
+/// Whether `s` is an object id in one of the forms the kernel reads (36 characters with hyphens,
+/// 32 hex digits, in braces, after `urn:uuid:`), and not the local name of an object the order
+/// creates.
+fn is_uuid(s: &str) -> bool {
+    let hyphenated = |h: &[u8]| {
+        h.len() == 36
+            && h.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let b = s.as_bytes();
+    match b.len() {
+        32 => b.iter().all(u8::is_ascii_hexdigit),
+        36 => hyphenated(b),
+        38 => b[0] == b'{' && b[37] == b'}' && hyphenated(&b[1..37]),
+        45 => b[..9].eq_ignore_ascii_case(b"urn:uuid:") && hyphenated(&b[9..]),
+        _ => false,
+    }
+}
+
 pub fn guard_run_delete(
     caller: &dyn Host,
     system: &dyn Host,
@@ -570,8 +640,12 @@ pub fn check_edition(system: &dyn Host, params: &Value) -> Result<Value, String>
         }
         series::assets(system, &view)?;
         // the template hash of 0.4 stays only on edition 1 as upgradeStock made it: whoever else
-        // writes the edition clears it in the same order
+        // writes the draft clears it in the same order (a link to the edition, or a published
+        // edition, which the kernel keeps frozen, are no write of it)
+        let own_write = c.kinds.iter().any(|k| !matches!(*k, "link" | "unlink"));
         if !c.carrier_only(&carrier)
+            && own_write
+            && !frozen(&view)
             && attr(&view, EDITION, "legacyHash").is_some_and(|h| !h.is_empty())
         {
             return Err(broken_template(
@@ -749,6 +823,16 @@ pub fn check_run(system: &dyn Host, params: &Value) -> Result<Value, String> {
         // a run is created only by `startRun`, as the carrier; every other write to the parts of
         // a run past the carrier `guardRunWrite` refused before it was made
         if c.kinds.contains("create") {
+            return Err(run_by_module_only(c.id));
+        }
+        // past the carrier a run is worked on (its task, a cancel, the kernel's failure), never
+        // moved, placed, hidden, given content, or linked to: as in the version before
+        if c.kinds.iter().any(|k| {
+            !matches!(
+                *k,
+                "attach" | "detach" | "update" | "text" | "link" | "unlink"
+            )
+        }) {
             return Err(run_by_module_only(c.id));
         }
         // `tpl:RunPending` comes off past the carrier only together with the kernel's failure

@@ -20,25 +20,30 @@
 //!    room. `startRun` makes it again when its account starts a run. A room whose deletion fails
 //!    for a reason of its own is passed over by the next call (`skip`) and kept, without a mark.
 //! 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-//! 7. `templates`: every template of 0.4 becomes a series with edition 1, in one order of its
-//!    own: the edition with the template's technique, texts and file (by a content ticket),
-//!    `legacyHash` (the template hash of 0.4, from the state read), the assets moved over to it;
-//!    an active template's edition is numbered, frozen and in force, a retired one is retired as
-//!    well, a draft stays a draft. The template leaves the room `tpl/active`.
-//! 8. `documents`: documents waiting for their rendering with fields of 0.4 name their edition
+//! 7. `templates`: every template of 0.4 becomes a series with edition 1, together with the
+//!    documents waiting for it, in one transaction of its own (begun, its requests over one or
+//!    more calls, ended; see `tpl:UpgradeState`): the edition with the template's technique, texts
+//!    and file (by a content ticket), `legacyHash` (the template hash of 0.4), the assets moved
+//!    over to it; an active template's edition is numbered, frozen and in force, a retired one is
+//!    retired as well, a draft stays a draft; edition 1 lies in every room of its template but
+//!    `tpl/active`. A refused end marks the series in the same call. A series with more waiting
+//!    documents than [`TX_DOCUMENTS`] takes only the template into its transaction; its
+//!    documents follow in the step `documents`. With `dryRun` every end is a dry run.
+//! 8. `documents`: documents left waiting for their rendering with fields of 0.4 (those of a
+//!    large series) name their edition
 //!    (template hash equal to `legacyHash` of a published edition) or get `rejectedWith`
 //!    (`tpl.template_changed`, `tpl.no_current` for a template that was a draft, the error of a
 //!    rendering failed in 0.4); made documents that are not frozen name their edition.
 //! 9. `openRuns`: every run of 0.4 without a report gets `tpl:RunReport` (`created`, or `closed`
 //!    for a run that was not through) and names edition 1 of its series.
 //! 10. `activeRoom`: the room `tpl/active`, empty and without assignments, is deleted.
-//! 11. `report`: counts the failure marks; only reads, in a call of its own. Its last call also
-//!     counts the jobs left (`jobs.left`, `jobs.frozen`, `jobs.marked`, up to 1000 each, with
-//!     `jobType`: `"free"` when all three are 0, else `"held"`), names the rooms where documents
-//!     wait for their rendering (`renderingRooms`), and tells how far the series are brought
-//!     over (`templates`, `documents`, `runs`, `activeRoom`, `stock`).
+//! 11. `report`: only reads, in sections over as many calls as it needs (failure marks, jobs,
+//!     waiting documents, series, made documents, runs), without an upper limit. Its last call
+//!     tells the jobs left (`jobType`: `"free"` or `"held"`), the rooms where documents wait for
+//!     their rendering (`renderingRooms`), and how far the stock is brought over (`templates`,
+//!     `documents`, `runs`, `activeRoom`, `stock`).
 //!
-//! `next` carries the version of its form (`"v": 3`); a `next` of an earlier version is refused.
+//! `next` carries the version of its form (`"v": 4`); a `next` of an earlier version is refused.
 //!
 //! A run from the beginning over a stock brought over writes nothing.
 //!
@@ -643,6 +648,13 @@ struct Run {
     large_series: Vec<String>,
     /// A held lock the step `templates` waits for: `{id, errorId}`.
     waiting: Option<Value>,
+    /// The call is a dry run: its state is the second `tpl:UpgradeState`.
+    dry: bool,
+    /// The transaction the state of the other kind names (of a dry run, or of one that writes).
+    rival: Option<String>,
+    /// The transaction the step `templates` opened last in this call: rolled back when the call
+    /// fails after it.
+    open_tx: Option<String>,
     /// What a dry run found, when it ended in this call.
     would_fail: Vec<Value>,
     would_count: u64,
@@ -730,6 +742,7 @@ pub fn upgrade_stock(
     };
     let mut run = Run {
         limit,
+        dry: cursor.dry,
         began: system.clock_ms(),
         now: now.to_string(),
         ..Run::default()
@@ -751,10 +764,16 @@ pub fn upgrade_stock(
     let dry = cursor.dry;
     let next = section(system, &rooms, &mut run, cursor)?;
     // the state at the server, as the last step of the call
+    // a dry run notes its transaction as well, so that nothing takes it for an orphan
     if let Some((tx, template)) = run.state_write.take()
-        && !dry
+        && let Err(e) = write_state(system, &rooms, &run, &tx, &template)
     {
-        write_state(system, &rooms, &run, &tx, &template)?;
+        // a transaction nothing names would hold its template for a minute: it goes now, and
+        // the next call begins the series again
+        if !tx.is_empty() {
+            let _ = crate::tx::roll_back(system, &tx);
+        }
+        return Err(e);
     }
     let mut out = run.report.to_json();
     if !run.large_series.is_empty() {
@@ -918,7 +937,7 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     if count >= SYSTEMIC_AFTER {
         return error(
             "tpl.upgrade_systemic",
-            "several objects failed with the same error in this run; the run stops and nothing of this call was written",
+            "several objects failed with the same error in this run; the run stops, and nothing this call wrote outside a transaction stays (series whose transaction ended in it stay brought over)",
             json!({ "cause": cause, "count": count,
                 "hint": "the cause is likely not one object: fix the cause, then run again without next and without retryFailed; marked objects are passed over, the rest is tried. Use retryFailed only to retry the marked objects" }),
         );
@@ -933,7 +952,7 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     }
     error(
         "tpl.upgrade_object_failed",
-        "bringing one object over failed; nothing of this call was written",
+        "bringing one object over failed; nothing this call wrote outside a transaction stays (series whose transaction ended in it stay brought over, uncounted)",
         json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(),
             "hint": "call upgradeStock again with this next: it passes the object over, marks it as failed and goes on; a run with retryFailed tries it again" }),
     )
@@ -1427,21 +1446,36 @@ enum Progress {
 
 /// The state of `upgradeStock` at the server: the oldest `tpl:UpgradeState` and the transaction
 /// it names.
-fn read_state(system: &dyn Host) -> Result<Option<(String, Option<String>)>, String> {
+fn read_state(system: &dyn Host, dry: bool) -> Result<Option<(String, Option<String>)>, String> {
     let mut ids: Vec<String> =
         items(&system.query(UPGRADE_STATE, &json!({ "where": "", "limit": 10 }))?)
             .iter()
             .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
             .collect();
     ids.sort();
-    let Some(id) = ids.into_iter().next() else {
+    let mut found = None;
+    for id in ids {
+        let view = system.get(&id)?;
+        if state_is_dry(&view) == dry {
+            found = Some((id, view));
+            break;
+        }
+    }
+    let Some((id, view)) = found else {
         return Ok(None);
     };
-    let view = system.get(&id)?;
     let tx = attr(&view, UPGRADE_STATE, "tx")
         .filter(|t| !t.is_empty())
         .map(String::from);
     Ok(Some((id, tx)))
+}
+
+/// Whether a `tpl:UpgradeState` is the one of dry runs.
+pub(crate) fn state_is_dry(view: &Value) -> bool {
+    part(view, UPGRADE_STATE)
+        .and_then(|p| p.get("dry"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Writes the state at the server: `tx` and `template` (empty clears them), unless it holds that
@@ -1464,12 +1498,17 @@ fn write_state(
             .order(&json!([{ "op": "update", "id": id, "types": { UPGRADE_STATE: values } }]))
             .map(|_| ()),
         None if tx.is_empty() => Ok(()),
-        None => system
-            .order(
+        None => {
+            let mut values = values;
+            if run.dry {
+                values["dry"] = json!(true);
+            }
+            system.order(
                 &json!([{ "op": "create", "ref": "tpl-upgrade-state", "room": rooms_.tpl,
                 "types": { UPGRADE_STATE: values } }]),
             )
-            .map(|_| ()),
+        }
+        .map(|_| ()),
     }
 }
 
@@ -1580,13 +1619,20 @@ fn templates_step(
 ) -> Result<bool, String> {
     if !run.orphans_done {
         run.orphans_done = true;
-        run.state = read_state(system)?;
-        crate::tx::roll_back_orphans(system, &kept_transactions(system)?, &run.now)?;
+        run.state = read_state(system, cursor.dry)?;
+        run.rival = read_state(system, !cursor.dry)?.and_then(|(_, t)| t);
+        let mut keep = kept_transactions(system)?;
+        keep.extend(cursor.tx.iter().map(|t| t.id.clone()));
+        crate::tx::roll_back_orphans(system, &keep, &run.now)?;
     }
     if let Some(t) = cursor.tx.clone() {
-        match go_on(system, rooms_, run, cursor, start, t)? {
+        let template = t.template.clone();
+        let r = go_on(system, rooms_, run, cursor, start, t);
+        match abandon_on_error(system, run, cursor, r)? {
             Progress::Stop => return Ok(true),
             Progress::Done => {
+                // past it: a dry run leaves it as it was, and would find it again
+                cursor.after = Some(template);
                 *used += 1;
                 *handled += 1;
             }
@@ -1628,7 +1674,8 @@ fn templates_step(
             } else if is_marked {
                 run.report.fail(id);
             } else {
-                match begin_series(system, rooms_, run, cursor, start, id, 0, 0) {
+                let r = begin_series(system, rooms_, run, cursor, start, id, 0, 0);
+                match abandon_on_error(system, run, cursor, r) {
                     Ok(Progress::Done) => {}
                     Ok(Progress::Stop) => return Ok(true),
                     Err(e) if systemic(&e) => return Err(e),
@@ -1683,8 +1730,12 @@ fn begin_series(
     let is_large = large(system, id)?;
     // one transaction of upgradeStock per tenant: one the state names (a lost next, a second
     // caller) goes first
+    // (a dry run and one that writes count alike)
     if let Some((_, Some(other))) = &run.state {
         crate::tx::roll_back(system, other)?;
+    }
+    if let Some(other) = run.rival.take() {
+        crate::tx::roll_back(system, &other)?;
     }
     let tx = match crate::tx::begin(system) {
         Ok(t) => t,
@@ -1695,6 +1746,7 @@ fn begin_series(
         Err(e) => return Err(e),
     };
     run.state_write = Some((tx.clone(), id.to_string()));
+    run.open_tx = Some(tx.clone());
     let answer = system.order(
         &json!({ "ops": ops, "expectVersions": { id: version(&view) },
         "transaction": tx }),
@@ -1747,6 +1799,30 @@ fn begin_series(
     go_on(system, rooms_, run, cursor, start, t)
 }
 
+/// A call of the step `templates` that fails after it opened a transaction leaves nothing open:
+/// the transaction is rolled back before the error goes on (the next call begins the series
+/// again).
+fn abandon_on_error(
+    system: &dyn Host,
+    run: &mut Run,
+    cursor: &mut Cursor,
+    r: Result<Progress, String>,
+) -> Result<Progress, String> {
+    if r.is_err() {
+        let open = cursor.tx.take();
+        let ids = run
+            .open_tx
+            .take()
+            .into_iter()
+            .chain(open.map(|t| t.id))
+            .filter(|i| !i.is_empty());
+        for id in ids {
+            let _ = crate::tx::roll_back(system, &id);
+        }
+    }
+    r
+}
+
 /// A held lock at a request of the transaction of template `id`: the call stops and the next
 /// one tries again; after [`TX_STALLS`] calls in a row the template is marked and the step goes
 /// on.
@@ -1761,7 +1837,14 @@ fn stall(
     e: &str,
     stalls: u64,
 ) -> Result<Progress, String> {
-    let stalls = stalls + 1;
+    // a transaction of the carrier younger than the orphan rule that nothing names (a call that
+    // failed before it noted it) holds the template until it is rolled back: wait without counting
+    let mut keep = kept_transactions(system)?;
+    keep.extend(cursor.tx.iter().map(|t| t.id.clone()));
+    keep.extend(run.open_tx.iter().cloned());
+    let held_by_orphan = crate::error_id(e).as_deref() == Some("lock.held")
+        && crate::tx::young_unnamed(system, &keep, &run.now)?;
+    let stalls = if held_by_orphan { stalls } else { stalls + 1 };
     if stalls >= TX_STALLS {
         if let Some(t) = cursor.tx.take().filter(|t| !t.id.is_empty()) {
             crate::tx::roll_back(system, &t.id)?;
@@ -1809,6 +1892,7 @@ fn go_on(
         .as_ref()
         .is_some_and(|s| s.get("state").and_then(Value::as_str) == Some("open"));
     if !open {
+        let tx_id = t.id.clone();
         cursor.tx = None;
         let st = state
             .as_ref()
@@ -1817,6 +1901,13 @@ fn go_on(
         let rejected = state
             .as_ref()
             .is_some_and(|s| s.get("cause").and_then(Value::as_str) == Some("rejected"));
+        if st == "ending" {
+            // the end runs still, its answer was lost: wait for its outcome, counting nothing
+            cursor.tx = Some(t);
+            run.state_write = Some((tx_id, id.clone()));
+            run.waiting = Some(json!({ "id": id, "errorId": "tx.ending" }));
+            return Ok(Progress::Stop);
+        }
         if st == "committed" {
             // the end went through, only its answer was lost
             run.state_write = Some((String::new(), String::new()));
@@ -1854,10 +1945,38 @@ fn go_on(
         .and_then(|s| s.get("objects").and_then(Value::as_u64))
         .unwrap_or(0);
     if objects > t.objects {
+        // every applied request wrote one object per document it brought over (edition 1 is
+        // counted since the first request): walk the pages from the noted position until the
+        // growth is used up, and go on behind them
+        let mut grown = objects - t.objects;
         t.objects = objects;
-        t.part += 1;
-        t.offset += TX_PAGE as u64;
         t.stalls = 0;
+        while grown > 0 {
+            let page = waiting_page(system, &id, t.offset, TX_PAGE)?;
+            if page.is_empty() {
+                break;
+            }
+            let work = page
+                .iter()
+                .filter(|d| {
+                    system
+                        .get(d)
+                        .ok()
+                        .is_some_and(|v| crate::legacy::rendering_has_legacy(&v))
+                })
+                .count() as u64;
+            if work > grown {
+                break;
+            }
+            grown -= work;
+            t.offset += page.len() as u64;
+            if work > 0 {
+                t.part += 1;
+            }
+            if page.len() < TX_PAGE as usize {
+                break;
+            }
+        }
     }
     // the waiting documents, page by page
     while !t.large {

@@ -88,7 +88,8 @@ transaction's id lies in `tpl:UpgradeState`), `documents`, `openRuns`, `activeRo
 `next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
 for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
 again; `dryRun` tries every template in a transaction that is rolled back and names those that
-would fail. Until a
+would fail (its state is a second `tpl:UpgradeState` with `dry: true`). An end still running
+(`ending`) is waited for with `waiting.errorId` `tx.ending`. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See
 [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).
 
@@ -104,7 +105,8 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |
 | `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |
 | `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy` |
-| `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; `tpl:RunPending` comes off past the carrier only with the kernel's failure type |
+| `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; past the carrier a run changes only by attach, detach, update, text, link and unlink (no content, no part), and `tpl:RunPending` comes off only with the kernel's failure type |
+| `guardRenderingFields` | before | update of `tpl:Rendering`, links `run` and `requestedBy` of `tpl:Rendering` | refuses, past the carrier, a change of `proof` or `rejectedWith` of a rendering addressed by its id, any link of a document to a run or off it, and a change of a requester once named (`tpl.rendering_by_module_only`); whoever creates a document writes them in that order |
 | `onFailure` | after | attach on `tpl:Rendering`, `tpl:Run` | attaches the task when the kernel attaches a failure type |
 | `onResolve` | after | detach on `tpl:Rendering`, `tpl:Run` | takes the task off; deletes the empty document after the kernel's discard; lets a run go on after the kernel's retry, closes it after its discard |
 
