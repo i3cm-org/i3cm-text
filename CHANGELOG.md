@@ -6,7 +6,9 @@ Changes:
 
 - **E-invoices take the VAT booked from gross prices.** The data may give `totals.taxes`, one
   entry per VAT category and rate; each amount may lie at most 0.01 from base times rate, and the
-  invoice carries it (15.00 at 19 % as 12.61 and 2.39). Without it nothing changes. See
+  invoice carries it (15.00 at 19 % as 12.61 and 2.39). Without it nothing changes. Data that
+  already carried `totals.taxes` (ignored until now) are now checked: an entry needs `rate` and
+  `amount`, and the list must match the lines; an empty list still gives nothing. See
   "E-invoices" in the README.
 
 ## 0.5.0-alpha.1 (2026-12-25)

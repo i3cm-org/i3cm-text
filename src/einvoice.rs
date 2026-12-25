@@ -678,11 +678,13 @@ fn read(data: &Value) -> Result<Invoice> {
 /// How far a VAT amount the data give may lie from the computed one: one cent.
 const TAX_SPREAD: i128 = SCALE / 100;
 
-fn tax_mismatch(field: &str, what: String) -> Error {
-    Error::new("einvoice.amount_mismatch", format!("{field}: {what}")).hint(
-        "Give one entry per VAT category and rate of the lines; the base as computed from the lines, the amount at most 0.01 from base times rate.",
-    )
+fn tax_mismatch(field: &str, what: String, hint: &str) -> Error {
+    Error::new("einvoice.amount_mismatch", format!("{field}: {what}")).hint(hint)
 }
+
+const HINT_SET: &str = "Give one entry for each VAT category and rate of the lines, and no other.";
+const HINT_BASE: &str = "Give the base as computed from the lines, or leave it out.";
+const HINT_AMOUNT: &str = "For category S the amount lies at most 0.01 from base times rate, with the sign of the base; a category without VAT, or a base of 0, has the amount 0.";
 
 /// The VAT amounts the data give in `totals.taxes`, one per entry of the breakdown and in its
 /// order; `None` when the data give none.
@@ -691,7 +693,9 @@ fn tax_mismatch(field: &str, what: String) -> Error {
 /// amount may lie one cent from base times rate (15.00 at 19 % books 12.61 and 2.39, base
 /// times rate gives 2.40). The validators of EN 16931 accept that (BR-CO-17, BR-S-09), so a
 /// given amount stands when it lies at most 0.01 from the computed one. A category without
-/// tax keeps the amount 0. A given base must agree exactly.
+/// tax keeps the amount 0, and so does a base of 0; an amount never has the opposite sign of
+/// its base. A given base must agree exactly. `category` defaults to `S`, like
+/// `lines[i].vatCategory`; an empty list gives nothing.
 fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Option<Vec<Dec>>> {
     let Some(totals) = data.get("totals").filter(|t| !t.is_null()) else {
         return Ok(None);
@@ -699,13 +703,14 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
     let totals = Reader::of(totals, "totals")?;
     let items = match totals.obj.get("taxes") {
         None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) if items.is_empty() => return Ok(None),
         Some(Value::Array(items)) => items,
         Some(_) => return Err(bad("totals.taxes", "must be a list")),
     };
     let mut given: Vec<Option<Dec>> = vec![None; breakdown.len()];
     for (i, item) in items.iter().enumerate() {
         let r = Reader::of(item, &format!("totals.taxes[{i}]"))?;
-        let category = r.req("category")?;
+        let category = r.text("category")?.unwrap_or_else(|| "S".into());
         let rate = r.number("rate")?.ok_or_else(|| missing(&r.field("rate")))?;
         let Some(k) = breakdown
             .iter()
@@ -714,6 +719,7 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
             return Err(tax_mismatch(
                 &r.path,
                 format!("no line has VAT category {category} at {} %", rate.plain()),
+                HINT_SET,
             ));
         };
         if given[k].is_some() {
@@ -726,13 +732,17 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
             ));
         }
         let (_, _, base, computed) = &breakdown[k];
-        if let Some(b) = r.number("base")?
-            && b.round(2) != *base
-        {
-            return Err(tax_mismatch(
-                &r.field("base"),
-                format!("{} given, {} computed", b.fixed(2), base.fixed(2)),
-            ));
+        if let Some(b) = r.number("base")? {
+            if b.round(2) != b {
+                return Err(bad(&r.field("base"), "at most two decimals"));
+            }
+            if b != *base {
+                return Err(tax_mismatch(
+                    &r.field("base"),
+                    format!("{} given, {} computed", b.fixed(2), base.fixed(2)),
+                    HINT_BASE,
+                ));
+            }
         }
         let amount = r
             .number("amount")?
@@ -740,8 +750,8 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
         if amount.round(2) != amount {
             return Err(bad(&r.field("amount"), "at most two decimals"));
         }
-        let fits = if category == "S" {
-            (amount.0 - computed.0).abs() <= TAX_SPREAD
+        let fits = if category == "S" && base.0 != 0 {
+            (amount.0 - computed.0).abs() <= TAX_SPREAD && amount.0.signum() * base.0.signum() >= 0
         } else {
             amount.0 == 0
         };
@@ -752,12 +762,13 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
                     "{} given, {} computed{}",
                     amount.fixed(2),
                     computed.fixed(2),
-                    if category == "S" {
-                        " (at most 0.01 apart)"
+                    if category == "S" && base.0 != 0 {
+                        " (at most 0.01 apart, with the sign of the base)"
                     } else {
-                        ""
+                        " (must be 0)"
                     }
                 ),
+                HINT_AMOUNT,
             ));
         }
         given[k] = Some(amount);
@@ -767,6 +778,7 @@ fn given_taxes(data: &Value, breakdown: &[(String, Dec, Dec, Dec)]) -> Result<Op
         return Err(tax_mismatch(
             "totals.taxes",
             format!("VAT category {c} at {} % is missing", rate.plain()),
+            HINT_SET,
         ));
     }
     Ok(Some(given.into_iter().flatten().collect()))

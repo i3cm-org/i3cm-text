@@ -817,8 +817,8 @@ on its list is `einvoice.bad_data`.
 
 ### What the engine computes
 
-The amounts are computed, not taken from the data. The engine adds them to the data the
-template sees, all as numbers:
+The amounts are computed, not taken from the data; the one exception is the VAT booked from
+gross prices (below). The engine adds them to the data the template sees, all as numbers:
 
 - `lines[i].total`: quantity times unit price;
 - `totals.net`: the sum of the line totals;
@@ -831,7 +831,8 @@ template sees, all as numbers:
 The same values go into the XML. If the data already give `lines[i].total`, or `totals`
 with `net`, `tax`, `gross` or `due`, each given amount must agree with the computed one
 after rounding to two decimals. Otherwise the error is `einvoice.amount_mismatch`, which
-names the field, the given and the computed amount. Leave the amounts out of the data.
+names the field, the given and the computed amount. Leave the amounts out of the data,
+except for the VAT booked from gross prices.
 
 **VAT booked from gross prices.** A seller who prices gross takes the VAT out of the gross
 sum of each rate, and that amount may lie one cent from base times rate: 15.00 at 19 % is
@@ -844,13 +845,20 @@ the booked VAT in `totals.taxes`:
 ] }
 ```
 
-- one entry for each VAT category and rate of the lines, none twice and none other;
-  otherwise `einvoice.amount_mismatch` (a pair twice: `einvoice.bad_data`);
-- `base`, if given, must agree with the computed base;
-- `amount`, at most two decimals, may lie at most 0.01 from base times rate for the
-  standard rate `S`; a category without VAT keeps 0. Otherwise `einvoice.amount_mismatch`;
+- one entry for each VAT category and rate of the lines, in any order, none twice and none
+  other; otherwise `einvoice.amount_mismatch` (a pair of the lines twice: `einvoice.bad_data`);
+- `rate` and `amount` are required in each entry; `category` defaults to `S`, as at the
+  lines; an empty list gives nothing;
+- `base`, if given, has at most two decimals and must agree with the computed base;
+- `amount`, at most two decimals: for the standard-rated category `S` it may lie at most
+  0.01 from base times rate and never has the opposite sign of the base (a returned line
+  makes a negative base); a category without VAT, and a base of 0, keep 0. Otherwise
+  `einvoice.amount_mismatch`;
 - the invoice then carries these amounts, in the XML as well, and `totals.tax`,
-  `totals.gross` and `totals.due` follow from them (15.00 in the example).
+  `totals.gross` and `totals.due` follow from them (12.61 + 2.39 = 15.00 in the example).
+
+The bound fits VAT taken out of the gross sum of each rate. VAT taken out of each line and
+summed can lie further off on many lines; such data are refused.
 
 The validation rules of EN 16931 (BR-CO-17, BR-S-09) and XRechnung accept such an amount.
 Numbers may be given as JSON numbers or as texts (`"2.39"`); texts avoid floating point.
@@ -860,8 +868,9 @@ Arithmetic is decimal, in whole millionths, never in floating point. Each amount
 rounded once, from the exact product, to two decimals, half away from zero:
 
 - a line total from quantity times price;
-- the VAT of a category and rate from its base times the rate. VAT is computed per
-  category and rate on the summed base, not per line.
+- the VAT of a category and rate from its base times the rate, unless the data give it in
+  `totals.taxes` (see above). VAT is computed per category and rate on the summed base, not
+  per line.
 
 Sums add rounded amounts and are not rounded again. Example: 1216.00 at 19 % gives 231.04;
 3 times 0.333333 gives 1.00.
