@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.2, for kernel 0.13.0-alpha.3 or later and the modules
+> **This file describes 0.5.0-alpha.3, for kernel 0.13.0-alpha.3 or later and the modules
 > `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -93,7 +93,7 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.2`, for kernel 0.13.0-alpha.3 or later
+The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 or later
 (`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
 kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
 the package). It requires the modules
@@ -117,7 +117,7 @@ its editions are.
 | Attribute | Meaning |
 |---|---|
 | `name` | Name, required; shown to people, used as the default title |
-| `kind` | `letter`, `invoice`, `dunning`, `minutes`, `report` or `other` |
+| `kind` | `letter`, `letterhead`, `invoice`, `dunning`, `minutes`, `report` or `other` |
 | `purpose` | What the series is for, set by a module that brings it, for example `accounting:invoice`. Unique per room among series that are not retired (hook `checkTemplate`, `tpl.purpose_taken`) |
 | `forType` | The type of object the series is offered on; `request` and `startRun` refuse other objects (`tpl.wrong_type`) |
 | `current` | Reference to the edition in force; none while the series has only a draft |
@@ -1868,7 +1868,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-alpha.2 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-alpha.3 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

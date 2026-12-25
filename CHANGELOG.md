@@ -2,6 +2,8 @@
 
 ## 0.5.0-alpha.3 (in progress)
 
+- **New kind `letterhead`** for `tpl:Template` (`kind`), for a letterhead series. Additive:
+  existing series keep their kind; a series of this kind is drafted and published like any other.
 - **`upgradeStock` is `humanOnly`**: only a person's account starts it, with a request of its own.
   An agent a person invited never gets the rights its steps hand out (`grant.reserved`) and failed
   midway; agent accounts, drones, module code, hooks and schedules now get the kernel's

@@ -18,7 +18,7 @@ import { Document } from "@i3cm/dms";
 @texts("description:text/markdown", "sample:application/json")
 export class Template {
   @indexed name!: string;
-  @indexed kind!: Enum<"letter" | "invoice" | "dunning" | "minutes" | "report" | "other">;
+  @indexed kind!: Enum<"letter" | "letterhead" | "invoice" | "dunning" | "minutes" | "report" | "other">;
   @indexed purpose?: string;
   @indexed forType?: string;
   /** the edition in force; none while the series has only a draft */

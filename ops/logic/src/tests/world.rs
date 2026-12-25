@@ -980,6 +980,33 @@ impl World {
         self.all_types(st, who, o, "read")
     }
 
+    /// As the kernel: a value of an `Enum` attribute is one of its values (`value.invalid`).
+    fn enum_rule(&self, op: &Value) -> Result<(), String> {
+        let mut written: Vec<(String, &Value)> = vec![];
+        if let Some(m) = op["types"].as_object() {
+            written.extend(m.iter().map(|(t, v)| (t.clone(), v)));
+        }
+        if let Some(t) = op["type"].as_str() {
+            written.push((t.to_string(), &op["values"]));
+        }
+        let cat = self.cat.borrow();
+        for (t, values) in written {
+            for (a, v) in values.as_object().into_iter().flatten() {
+                let (Some(allowed), Some(x)) = (cat.enum_values(&t, a), v.as_str()) else {
+                    continue;
+                };
+                if !allowed.iter().any(|e| e == x) {
+                    return Err(json!({ "error_id": "value.invalid",
+                        "description": "value does not match the attribute type",
+                        "params": { "attribute": a, "reason": "value not in enum",
+                            "allowed": allowed.join(", ") } })
+                    .to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// As the kernel: `hide` on one of the object's types in one of its rooms.
     fn may_hide(&self, st: &State, who: &str, o: &Obj) -> bool {
         st.guardians.contains(who) || o.types.iter().any(|t| self.type_art(st, who, o, "hide", t))
@@ -1472,6 +1499,7 @@ impl World {
                 task_checked.insert(id);
             }
             let kind = op["op"].as_str().unwrap_or("");
+            self.enum_rule(op)?;
             match kind {
                 "create" => {
                     let names: Vec<String> = op["types"]
