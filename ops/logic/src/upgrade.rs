@@ -1708,8 +1708,11 @@ fn templates_step(
             Some(n) if ids.is_empty() => cursor.after = Some(n.to_string()),
             Some(_) => {}
             None => {
-                // the tickets of templates that were not brought over (marked, passed over) go
-                drop_tickets(system, None)?;
+                // the tickets of templates that were not brought over (marked, passed over) go;
+                // a dry run keeps them for the real run (or the next dry run), which sends them
+                if !cursor.dry {
+                    drop_tickets(system, None)?;
+                }
                 return Ok(false);
             }
         }
@@ -2018,8 +2021,8 @@ fn take_tickets(
 }
 
 /// Deletes the kept ticket of template `template` (all of them without one): once the end of its
-/// transaction committed (the commit used the ticket up), and when the step ends. Until then the
-/// module uses the kept ticket again after a rollback, an abort or a dry run (the kernel gives a
+/// transaction committed (the commit used the ticket up), and when the step of a real run ends.
+/// Until then the module uses the kept ticket again after a rollback, an abort or a dry run (the kernel gives a
 /// held ticket back then); one refused after all is taken anew (`tries`).
 fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String> {
     let q = match template {

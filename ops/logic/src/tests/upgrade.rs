@@ -2325,16 +2325,75 @@ fn a_marked_template_ahead_gets_no_ticket_and_none_is_left() {
 }
 
 #[test]
-fn a_dry_run_through_the_step_leaves_no_ticket_kept() {
+fn a_dry_run_keeps_its_tickets_for_the_real_run() {
+    // a dry run rolls back: the tickets are valid again, and the real run sends them
     let s = setup(&Catalog::load());
     let w = &s.w;
-    series_waiting(&s, "Dry file", 2);
-    old_template(w, "Dry file 2", "active", None);
+    let (a, _) = series_waiting(&s, "Dry file", 2);
+    let (b, _) = old_template(w, "Dry file 2", "active", None);
     let answers = upgrade_all(w, json!({ "dryRun": true }));
     assert_eq!(last(&answers)["count"], 0, "{answers:?}");
-    assert!(tickets_taken(w) >= 2);
-    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+    assert_eq!(tickets_taken(w), 2);
+    assert_eq!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).len(), 2);
     assert!(w.open_txs("tpl:system").is_empty());
+    upgrade_all(w, json!({}));
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    assert_eq!(editions(w, &a).len(), 1);
+    assert_eq!(editions(w, &b).len(), 1);
+    assert_eq!(tickets_taken(w), 2, "the real run takes no new ticket");
+    assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn an_end_committed_whose_answer_was_lost_deletes_its_ticket() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "Lost answer", 2);
+    let (u, _) = old_template(w, "Held next", "active", None);
+    let first = call_until_first_request(w, json!({}));
+    assert_eq!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).len(), 2);
+    let tx = w.open_txs("tpl:system");
+    w.end_runs_late("ending");
+    assert!(call(w, json!({ "next": first["next"] })).is_err());
+    w.settle_tx(&tx[0], true);
+    // the next template waits for a lock: the step does not end in this call
+    w.fail_write(&u, Some("lock.held"));
+    let r = ok(call(w, json!({ "next": first["next"] })));
+    assert_eq!(r["waiting"]["id"], json!(u), "{r}");
+    assert_eq!(editions(w, &t).len(), 1);
+    let kept = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(kept.len(), 1, "the committed template's record went");
+    assert_eq!(
+        w.obj(&kept[0]).unwrap().parts[crate::UPGRADE_TICKET]["template"],
+        json!(u)
+    );
+}
+
+#[test]
+fn taking_tickets_ahead_stops_at_the_deadline_of_the_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let ts: Vec<String> = (0..3)
+        .map(|i| old_template(w, &format!("Late {i}"), "active", None).0)
+        .collect();
+    // the first reading of the clock after the begin passes, the next one is past the deadline
+    w.tick_ms(crate::upgrade::DEADLINE_MS / 2 + 1);
+    let r = ok(call(
+        w,
+        json!({ "next": { "v": 4, "step": "templates", "after": null } }),
+    ));
+    w.tick_ms(0);
+    assert_eq!(r["next"]["tx"]["id"], "", "{r}");
+    let kept = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(kept.len(), 1, "only the first ticket");
+    assert_eq!(
+        w.obj(&kept[0]).unwrap().parts[crate::UPGRADE_TICKET]["template"],
+        json!(ts[0])
+    );
+    upgrade_all(w, json!({}));
+    for t in &ts {
+        assert_eq!(editions(w, t).len(), 1);
+    }
 }
 
 #[test]
@@ -2647,8 +2706,12 @@ fn a_dry_run_writes_nothing_and_names_what_would_fail() {
     assert_eq!(r["count"], 1, "{r}");
     assert_eq!(r["wouldFail"][0]["id"], json!(bad));
     assert_eq!(r["wouldFail"][0]["errorId"], "object.frozen");
-    // only the state of dry runs is new, and empty again
-    let states = w.in_room(&w.room("tpl"), crate::UPGRADE_STATE);
+    // only the state of dry runs is new, and empty again, and the tickets it keeps for the real
+    // run
+    let mut states = w.in_room(&w.room("tpl"), crate::UPGRADE_STATE);
+    let tickets = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(tickets.len(), 2);
+    states.extend(tickets);
     let (rooms, objects) = w.snapshot_ids();
     let objects: Vec<String> = objects
         .into_iter()

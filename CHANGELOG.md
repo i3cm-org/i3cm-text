@@ -107,8 +107,12 @@ Changes:
   (`ticket.invalid` for every such template, in real and dry runs). A call now takes the tickets
   of up to 50 templates ahead (new type `tpl:UpgradeTicket`, read and written by the carrier only)
   and the following calls use them. A ticket is kept until the end of its transaction commits and
-  is sent again after a rollback, an abort or a dry run; a refused ticket is taken again, the third
-  refusal marks the template; `ticket.too_many` makes the call wait. No profile of the module
+  is sent again after a rollback, an abort or a dry run (a dry run keeps its tickets for the real
+  run); a refused ticket is taken again, the third refusal marks the template; `ticket.too_many`
+  makes the call wait, which never marks a template and ends when tickets are used up or lapse.
+  The ticket of a marked or passed-over template, one replaced after a version change, and those
+  of two administrators calling at the same time stay valid but unrecorded for up to 24 hours and
+  count against the kernel's limit of tickets per account. No profile of the module
   reads the tickets; an account with `read` on every type in `tpl` or with `history` there can see
   them, valid for at most 24 hours.
 - **The page "Maintain templates" stops after 20 pages of a template's children** with its own
