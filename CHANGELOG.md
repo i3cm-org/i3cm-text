@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.5.0-alpha.1 (unreleased)
+## 0.5.0-alpha.1 (2026-12-25)
 
 A template is a series with numbered, frozen editions; failed attempts are counted by the kernel;
 batch runs are made by an operations drone. For kernel 0.13.0-alpha.1 or later (`minKernel`
