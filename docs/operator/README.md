@@ -88,7 +88,8 @@ document until `upgradeStock` has run** in the tenant. The order:
    the new kernel.
 3. **In each tenant, at once,** an account with `tpl:admin` (or a tenant administrator) calls
    `POST /v1/modules/tpl/ops/upgradeStock` with `{}`, then with `{"next": …}` from each answer,
-   **until an answer has no `more`**. Until then `request` and `startRun` answer
+   **until an answer has no `more`**. Only a person's account may call it: an agent account gets
+   `operation.human_only` (409). Until then `request` and `startRun` answer
    `tpl.not_converted`; waiting documents stay. A `next` kept from 0.4 is refused: start without it.
    An `upgradeStock` started before this version and resumed after the update may answer
    `query.bad_after` on its stored cursor: start it again with `{}`; what it brought over stays.

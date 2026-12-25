@@ -81,6 +81,8 @@ test("issuer and generatedReader: one row each, without a room; only the keeper 
   const code = stripComments(moduleTs);
   assert.ok(code.includes(`{ type: "tpl:Rendering", on: "create", phase: "before", op: "guardRendering" }`), "hook guardRendering");
   assert.ok(code.includes(`{ name: "guardRendering", hookOnly: true, impersonates: ["system"] }`), "operation guardRendering");
+  // upgradeStock: a person's account only, refused at once for an invited agent
+  assert.ok(code.includes(`{ name: "upgradeStock", impersonates: ["system"], humanOnly: true }`), "upgradeStock is humanOnly");
 });
 
 test("every titleKey, the module title and the name of tpl:Rendering are in en.ftl and de.ftl", () => {

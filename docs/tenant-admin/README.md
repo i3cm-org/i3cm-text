@@ -30,7 +30,8 @@ reports them as `red`; that is expected ([0002](../decisions/0002-carrier-reads-
 ## After the update from 0.4
 
 **Nobody can ask for a document until `upgradeStock` has run** (`tpl.not_converted`). Call it at
-once, as an account with `tpl:admin` (or as tenant administrator):
+once, as an account with `tpl:admin` (or as tenant administrator). It must be a person's account:
+an agent account gets `operation.human_only` (409).
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

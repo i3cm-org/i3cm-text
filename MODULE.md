@@ -795,7 +795,9 @@ carrier `tpl:system`. It needs no lifecycle hook and holds nothing back in the t
 a series is brought over, nobody can ask for a document from it.
 
 Who may call it: whoever may create `tpl:Config` in the room `tpl`, that is `tpl:admin` at `tpl` (or
-above) and tenant administrators. Others get `rights.denied` (404) and nothing is written.
+above) and tenant administrators. Others get `rights.denied` (404) and nothing is written. Only a
+person's account may start it, with a request of its own (`humanOnly`): agent accounts, drones,
+module code, hooks and schedules get the kernel's `operation.human_only` (409) before it runs.
 
 | Parameter | Type | Meaning |
 |---|---|---|

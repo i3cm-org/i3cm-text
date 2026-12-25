@@ -1,5 +1,15 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-alpha.3 (in progress)
+
+- **`upgradeStock` is `humanOnly`**: only a person's account starts it, with a request of its own.
+  An agent a person invited never gets the rights its steps hand out (`grant.reserved`) and failed
+  midway; agent accounts, drones, module code, hooks and schedules now get the kernel's
+  `operation.human_only` (409) before it runs.
+- **Docs:** MODULE.md, "Base templates of other modules": `tpl:publish` is called in a later
+  order than the one that created the edition; in the same order an edition another account wrote
+  is refused with `tpl.publish_only`.
+
 ## 0.5.0-alpha.2 (2026-12-25)
 
 For kernel 0.13.0-alpha.3 or later (`minKernel` `0.13.0-alpha.3`, `kernelFeatures` `failures` and

@@ -219,7 +219,9 @@ export const operations: OperationDef[] = [
   { name: "revive", impersonates: ["system"] },
   { name: "proof", impersonates: ["system"] },
   { name: "cloneAsNew", impersonates: ["system"] },
-  { name: "upgradeStock", impersonates: ["system"] },
+  // a person's account only: an agent a person invited never gets the rights the steps hand out
+  // (grant.reserved), so it is refused at once (operation.human_only) instead of midway
+  { name: "upgradeStock", impersonates: ["system"], humanOnly: true },
   { name: "failRejected", impersonates: ["system"] },
   { name: "guardMarker", hookOnly: true, impersonates: ["system"] },
   { name: "guardRendering", hookOnly: true, impersonates: ["system"] },
