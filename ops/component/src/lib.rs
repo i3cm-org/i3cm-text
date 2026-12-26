@@ -19,7 +19,8 @@ impl tpl_logic::Host for Kernel<'_> {
         self.0.me()
     }
     fn get(&self, id: &str) -> Result<Value, String> {
-        parse(self.0.get(id)?)
+        // an object the running order deleted reads as not found (kernel 0.13.0-beta.2 and later)
+        tpl_logic::live(parse(self.0.get(id)?)?)
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         parse(self.0.ends(id, end, offset, limit)?)

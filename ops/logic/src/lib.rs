@@ -403,6 +403,22 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
         })
 }
 
+/// A view the kernel's `get` returned, as the module reads it: since kernel 0.13.0-beta.2 `get`
+/// answers for an object the running order deleted with its state before the order and
+/// `"deleted": true`. The module never needs that state, so such a view counts as
+/// `object.not_found`, as before; every other view passes unchanged.
+pub fn live(view: Value) -> Result<Value, String> {
+    if view.get("deleted").and_then(Value::as_bool) == Some(true) {
+        let id = view.get("id").cloned().unwrap_or(Value::Null);
+        return Err(error(
+            "object.not_found",
+            "the object was deleted in this order",
+            json!({ "id": id }),
+        ));
+    }
+    Ok(view)
+}
+
 /// The `error_id` of an error string, if it is a JSON error object.
 pub(crate) fn error_id(e: &str) -> Option<String> {
     serde_json::from_str::<Value>(e)

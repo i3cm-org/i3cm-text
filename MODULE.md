@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-beta.1, for kernel 0.13.0-beta.1 or later
+> **This file describes 0.5.0-beta.2, for kernel 0.13.0-beta.1 or later
 > (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
 > and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
@@ -94,7 +94,7 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-beta.1`, for kernel 0.13.0-beta.1 or later
+The module is called `tpl`, version `0.5.0-beta.2`, for kernel 0.13.0-beta.1 or later
 (`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
 `blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
 imports the host function `blockers`, and copies of editions use the order operation `clone`. It
@@ -1994,7 +1994,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-beta.1 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.2 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**
