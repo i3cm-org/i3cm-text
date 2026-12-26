@@ -154,7 +154,9 @@ fn without_live_the_hook_would_write_to_the_deleted_document() {
 }
 
 /// `retry` and `discard` called in an order that deleted the document before: refused as not
-/// found, as on kernels before 0.13.0-beta.2, and nothing written.
+/// found, as on kernels before 0.13.0-beta.2, and nothing written. A behaviour test: the refusal
+/// also follows from `may`, which answers no for a deleted object on every kernel, so this case
+/// holds with or without `Live`.
 #[test]
 fn retry_and_discard_of_a_document_deleted_earlier_in_the_order_are_refused() {
     let s = world(&Catalog::load());

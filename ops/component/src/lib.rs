@@ -107,7 +107,7 @@ fn now() -> String {
 impl Guest for Tpl {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
-        // an object the running order deleted reads as not found (kernel 0.13.0-beta.2 and later)
+        // an object the running order deleted reads as not found (kernel 0.13.0-beta.2)
         let caller = Live(Kernel(conn));
         // every operation impersonates the carrier; a hook's handles are read-only, except those
         // of an `after` hook

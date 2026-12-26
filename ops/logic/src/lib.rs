@@ -404,8 +404,8 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
         })
 }
 
-/// A view the kernel's `get` returned, as the module reads it: since kernel 0.13.0-beta.2 `get`
-/// answers for an object the running order deleted with its state before the order and
+/// A view the kernel's `get` returned, as the module reads it: kernel 0.13.0-beta.2 (later kernels
+/// only for a `minKernel` of at least that version) answers `get` for an object the running order deleted with its state before the order and
 /// `"deleted": true`. The module never needs that state, so such a view counts as
 /// `object.not_found`, as before; every other view passes unchanged.
 pub fn live(view: Value) -> Result<Value, String> {
@@ -423,7 +423,9 @@ pub fn live(view: Value) -> Result<Value, String> {
 /// A host as the module reads it: every call goes to the inner host unchanged, except that `get`
 /// passes its view through [`live`], so an object the running order deleted reads as not found.
 /// The component wraps the kernel's connections in it; the test host's handles go through it the
-/// same way.
+/// same way. Only `get` is mapped: `ends` on an id the order deleted lists its links as they are now,
+/// so the module calls `ends` only on an object it has just read with `get`. A method added to
+/// `Host` with a default body must be delegated here too, or `Live` silently uses the default.
 pub struct Live<H>(pub H);
 
 impl<H: Host> Host for Live<H> {
