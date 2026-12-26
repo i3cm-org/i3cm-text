@@ -166,6 +166,7 @@ tpl-refused-tpl-bad_data_rule = Die Datenregel der Vorlage ist nicht gültig.
 tpl-refused-tpl-operation_not_allowed = Die Datenoperation der Vorlage ist in diesem Mandanten nicht erlaubt.
 tpl-refused-tpl-bad_asset = Eine Datei der Vorlage ist nicht verwendbar.
 tpl-refused-tpl-too_many_assets = Die Vorlage hat zu viele Dateien.
+tpl-refused-tpl-copy_incomplete = Die Ausgabe enthält etwas, das Sie nicht lesen dürfen; sie wird deshalb nicht kopiert.
 tpl-refused-tpl-template_changed = Die Vorlage wurde nach der Anforderung geändert.
 tpl-refused-tpl-wrong_type = Das Objekt passt nicht zur Vorlage.
 tpl-refused-tpl-no_target_rights = Kein Recht, das Dokument dort abzulegen, wohin es gehört.

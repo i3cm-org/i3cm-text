@@ -143,7 +143,7 @@ export const REFUSED_TEXTS = [
   "tpl.operation_not_allowed", "tpl.bad_asset", "tpl.too_many_assets", "tpl.template_changed",
   "tpl.wrong_type", "tpl.no_target_rights", "tpl.kernel_resolves", "tpl.not_retryable", "tpl.no_current",
   "tpl.referenced", "tpl.blockers_failed", "blockers.unavailable", "lock.held", "object.frozen",
-  "object.not_found", "room.not_empty",
+  "object.not_found", "room.not_empty", "tpl.copy_incomplete",
 ];
 
 /** The text of an error id in `refused`. */

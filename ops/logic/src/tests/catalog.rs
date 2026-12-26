@@ -63,6 +63,8 @@ pub struct TypeDef {
     pub not_clonable: bool,
     /// The attributes marked `@noClone`.
     pub no_clone_attrs: Vec<String>,
+    /// The required attributes.
+    pub required_attrs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +93,9 @@ pub struct Catalog {
     pub enums: Vec<(String, String, Vec<String>)>,
     /// References marked `@noClone`.
     pub no_clone_refs: Vec<String>,
+    /// (reference name, holder type, holder end) of references the holder must hold (no
+    /// `@partOf`).
+    pub required_refs: Vec<(String, String, String)>,
 }
 
 const FOREIGN: &str = include_str!("fixtures/foreign-profiles.json");
@@ -245,6 +250,13 @@ impl Catalog {
                         .filter(|a| a["noClone"].as_bool() == Some(true))
                         .map(|a| s(a, "name"))
                         .collect(),
+                    required_attrs: t["attributes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["required"].as_bool() == Some(true))
+                        .map(|a| s(a, "name"))
+                        .collect(),
                 })
                 .collect(),
             references: v["references"]
@@ -252,6 +264,20 @@ impl Catalog {
                 .into_iter()
                 .flatten()
                 .chain(foreign["references"].as_array().into_iter().flatten())
+                .map(|r| {
+                    (
+                        s(r, "name"),
+                        s(&r["holder"], "type"),
+                        s(&r["holder"], "end"),
+                    )
+                })
+                .collect(),
+            required_refs: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["holder"]["min"].as_u64().unwrap_or(0) > 0)
+                .filter(|r| r["partOf"].as_bool() != Some(true))
                 .map(|r| {
                     (
                         s(r, "name"),

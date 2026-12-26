@@ -592,15 +592,27 @@ mark what a copy leaves out (`@noClone`): `template` (the order names the series
 `proof` (`proof` gives it anew) and `legacyHash`. The copy of `draft` and `proof` keeps the
 kernel's link `clonedFrom` to its source (a frozen proof does not hold its draft back);
 `cloneAsNew` ends it in the same order, so that the new series stands on its own and its source
-can still be deleted. A copy that would lack something the caller cannot read (an asset) is
-refused with `tpl.copy_incomplete` and nothing is written; more than 100 assets are
-`tpl.too_many_assets` before the order.
+can still be deleted; ending it needs `write` on the copy (`tpl:author` holds it). A clone that
+would lack something the caller cannot read (a type, a part or the target of a link) is refused
+with `tpl.copy_incomplete`, as is an answer of the kernel that does not say what it left out
+(`tpl.order_result`); nothing is written. More than 100 assets are `tpl.too_many_assets` before
+the order.
+
+A clone takes over every type of its source. An edition or an asset that carries a type of
+another module (a task someone put on it) is therefore copied part by part, as before the kernel
+could clone: a new edition with the technique, the texts `description` and `sample` and the file
+(by a content ticket, the same file without a copy), and each asset with its name, role and file,
+with the module's types only and without the link `clonedFrom`.
 
 **Clones made past the module.** Whoever may create editions in a room may also clone one there
 through the API; the hooks hold the clone to the rules of an edition as any created edition: it
-names exactly one series (`tpl.broken_template` without the link), it is a draft without number
-or proof (`tpl.broken_template`), and a series has at most one draft (`tpl.draft_exists`). Such a
-clone is as good as a draft `tpl:draft` makes.
+names exactly one series (without the link the kernel refuses the order with `value.required`, as
+the module's mark leaves `template` out of every clone), it is a draft without number or proof
+(`tpl.broken_template`), and a series has at most one draft (`tpl.draft_exists`). Such a clone is
+as good as a draft `tpl:draft` makes. It keeps the kernel's link `clonedFrom` to its source: a
+clone of the draft of series A made into series B holds A's draft, and `discardDraft` on A answers
+`tpl.referenced` until B's draft is published, discarded, or its link ended
+(`{"op": "unlink", "id": "<B's draft>", "end": "clonedFrom"}`, with `write` on it).
 
 **What a clone of the module's objects leaves out.** A series (`tpl:Template`), a run, a job of
 0.2, the settings of 0.2 and the state, tickets and marks of `upgradeStock` cannot be cloned
@@ -1292,7 +1304,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
-| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a [copy](#copies-of-editions) of the edition, in the caller's order, without the link to its source; default room is the room of the old series |
+| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a [copy](#copies-of-editions) of the edition, in the caller's order, without the link to its source (ending it needs `write` on the copy); default room is the room of the old series |
 
 `check` answers a list of findings `{level, id, params}`:
 
@@ -1309,7 +1321,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 refuses a series without a draft
 (`tpl.no_draft`), and a draft with findings of level `error` (`tpl.check_failed`, with the
 findings in `params.findings`). The copies of `draft`, `proof` and `cloneAsNew` take at most 100
-assets (`tpl.too_many_assets`), and only what the caller reads (`tpl.copy_incomplete`).
+assets (`tpl.too_many_assets`); a clone only when the caller reads all of the edition (`tpl.copy_incomplete`).
 
 Freezing an edition directly through the API is refused (`tpl.publish_only`): `tpl:author` holds no
 `freeze`, and the hook `checkEdition` refuses it for everyone but the carrier.
@@ -1891,7 +1903,7 @@ unchanged by every operation and are not in this table.
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |
 | `tpl.bad_asset` | 422 | An asset cannot be read or has no name |
 | `tpl.too_many_assets` | 422 | More than 100 assets |
-| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the copy would lack something the caller cannot read (`params.unreadable`, a count); nothing is written |
+| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the clone would lack something the caller cannot read, a type, a part or the target of a link (`params.unreadable`, a count); nothing is written |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation is not in `dataOperations` of the tenant's `tpl:Config` |
 | `tpl.no_data` | 422 | No data on a rendering (`renderInput`, the hook `checkRendering`) |

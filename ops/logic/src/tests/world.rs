@@ -1762,6 +1762,8 @@ impl World {
         let mut task_checked: BTreeSet<String> = BTreeSet::new();
         // per local name of a `clone`: what it took and left out
         let mut cloned: Map<String, Value> = Map::new();
+        // the objects clones made: checked for required values on the end state
+        let mut clones: Vec<String> = vec![];
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
             // as the kernel: a local name first, else every form its UUID parser takes
@@ -1993,6 +1995,7 @@ impl World {
                         st.objects.insert(id.clone(), o);
                         self.record(&st, &id, "create", who, None);
                         touched.insert(id.clone());
+                        clones.push(id.clone());
                         hooked.push((id.clone(), p.types.keys().cloned().collect()));
                         created.insert(id.clone());
                         if i == 0 {
@@ -2007,6 +2010,12 @@ impl World {
                 "link" => {
                     let reference = op["reference"].as_str().unwrap_or("");
                     let (type_, end) = reference.rsplit_once('.').unwrap_or((reference, ""));
+                    if reference == "base:clonedFrom" || end == "clonedFrom" {
+                        return Err(kerr(
+                            "reference.kernel_managed",
+                            "only a clone makes this link",
+                        ));
+                    }
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
                     if type_ != ASSIGNMENT {
@@ -2099,7 +2108,8 @@ impl World {
                     // the kernel's link of a clone to its source: write on the clone (an object
                     // the order created needs none)
                     if end == "clonedFrom" {
-                        if !created.contains(&id) && !self.all_types(&st, who, o, "write") {
+                        // as the kernel: write, also on a clone the same order made
+                        if !self.all_types(&st, who, o, "write") {
                             return Err(denied("write"));
                         }
                         let o = st.objects.get_mut(&id).unwrap();
@@ -2727,6 +2737,7 @@ impl World {
             task_checked.insert(id);
         }
         self.series_rule(who, &task_checked)?;
+        self.clones_complete(&clones)?;
         self.end_state(&touched, &detached)?;
         self.placement_rule(&status_written)?;
         self.note_commits(&hooked);
@@ -2740,6 +2751,48 @@ impl World {
             out.insert("cloned".into(), Value::Object(cloned));
         }
         Ok(Value::Object(out))
+    }
+
+    /// As the kernel on the end state of an order with clones: every required attribute of a
+    /// cloned object has a value, and every required reference that is no `@partOf` a target
+    /// (`value.required`; a later operation of the order may have set it).
+    fn clones_complete(&self, clones: &[String]) -> Result<(), String> {
+        let st = self.st.borrow();
+        let cat = self.cat.borrow();
+        for id in clones {
+            let Some(o) = st.objects.get(id) else {
+                continue;
+            };
+            for t in &o.types {
+                for c in cat.chain(t) {
+                    let Some(d) = cat.type_def(&c) else { continue };
+                    for a in &d.required_attrs {
+                        if o.parts
+                            .get(t)
+                            .and_then(|p| p.get(a))
+                            .is_none_or(Value::is_null)
+                        {
+                            return Err(json!({ "error_id": "value.required",
+                                "description": "required attribute without value",
+                                "params": { "attribute": a, "type": c, "id": id }, "status": 400 })
+                            .to_string());
+                        }
+                    }
+                }
+            }
+            for (name, holder, end) in &cat.required_refs {
+                if o.types.iter().any(|t| cat.chain(t).contains(holder))
+                    && o.refs.get(name).is_none_or(Vec::is_empty)
+                    && o.refs.get(end).is_none_or(Vec::is_empty)
+                {
+                    return Err(json!({ "error_id": "value.required",
+                        "description": "required reference without a target",
+                        "params": { "attribute": end, "reference": name, "id": id }, "status": 400 })
+                    .to_string());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What a `clone` of `src` makes, as the kernel reads it: the source and its parts the caller
@@ -2879,10 +2932,23 @@ impl World {
                     refs.push((k.clone(), kept));
                 }
             }
+            // the texts of the types taken over only
+            let texts: BTreeMap<String, String> = x
+                .texts
+                .iter()
+                .filter(|(tt, _)| {
+                    let owners = cat.text_owners(tt);
+                    owners.is_empty()
+                        || types
+                            .keys()
+                            .any(|t| owners.iter().any(|ow| cat.chain(t).contains(ow)))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
             plan.push(ClonePart {
                 from: id.clone(),
                 types,
-                texts: x.texts.clone(),
+                texts,
                 content: x.content.clone(),
                 refs,
                 whole: whole.clone(),

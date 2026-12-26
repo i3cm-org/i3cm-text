@@ -4,10 +4,10 @@
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::rooms::{err, ok};
+use super::rooms::{err, ok, series};
 use super::spec::{AUTHOR, GUARD, eid, world};
 use super::world::{ROOT, World};
-use crate::{ASSET, DOCUMENT, EDITION, GENERATED, Host, RENDERING, RUN};
+use crate::{ASSET, DOCUMENT, EDITION, GENERATED, Host, RENDERING, RUN, TASK};
 
 fn id(r: &Value, key: &str) -> String {
     r[key]
@@ -136,12 +136,20 @@ fn a_clone_past_the_module_is_held_to_the_rules_of_an_edition() {
     // a number given with the clone: a draft has none
     let e = err(clone(json!({ EDITION: { "number": 7 } })));
     assert_eq!(eid(&e), "tpl.broken_template", "{e}");
-    // without the link to a series the clone has none (the module's mark leaves it out)
+    // without the link to a series the clone has none (the module's mark leaves it out): the
+    // kernel's check of the end state
     let e = err(w.order_as(
         AUTHOR,
         json!([{ "op": "clone", "id": s.e, "ref": "c", "room": tpl }]),
     ));
-    assert_eq!(eid(&e), "tpl.broken_template", "{e}");
+    assert_eq!(eid(&e), "value.required", "{e}");
+    assert_eq!(e["params"]["attribute"], "template");
+    // the kernel's link of a clone is made by a clone only
+    let e = err(w.order_as(
+        AUTHOR,
+        json!([{ "op": "link", "reference": "base:clonedFrom", "from": s.e, "to": s.e }]),
+    ));
+    assert_eq!(eid(&e), "reference.kernel_managed");
     // a clone that is a draft as the module makes it is one
     let r = ok(clone(Value::Null));
     let c = id(&r, "c");
@@ -192,17 +200,128 @@ fn a_clone_of_a_document_leaves_the_rendering_and_the_generated_mark_out() {
 }
 
 #[test]
-fn a_copy_that_lacks_a_part_is_refused() {
+fn a_clone_that_lacks_something_or_does_not_say_is_refused() {
+    let copy = crate::edition::Copy {
+        ops: vec![],
+        cloned: true,
+        local: "c".into(),
+    };
     let answer = json!({ "c": "x", "cloned": { "c": { "from": "e", "parts": 0,
         "omitted": { "unreadable": 1, "deletedLinks": [], "noClone": [] } } } });
-    let e = crate::edition::check_copy(Ok(answer), "c").unwrap_err();
+    let e = copy.check(Ok(answer)).unwrap_err();
     assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.copy_incomplete"));
-    let e = crate::edition::check_copy(
-        Err(json!({ "error_id": "clone.too_many_parts", "params": { "max": 10000 } }).to_string()),
-        "c",
-    )
-    .unwrap_err();
+    let e = copy
+        .check(Err(
+            json!({ "error_id": "clone.too_many_parts", "params": { "max": 10000 } }).to_string(),
+        ))
+        .unwrap_err();
     assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.too_many_assets"));
-    let ok = json!({ "c": "x", "cloned": { "c": { "omitted": { "unreadable": 0 } } } });
-    assert!(crate::edition::check_copy(Ok(ok), "c").is_ok());
+    // an answer that does not say what the clone left out: fail closed
+    let e = copy.check(Ok(json!({ "c": "x" }))).unwrap_err();
+    assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.order_result"));
+    let fine = json!({ "c": "x", "cloned": { "c": { "omitted": { "unreadable": 0 } } } });
+    assert!(copy.check(Ok(fine)).is_ok());
+    // a copy part by part has no such answer
+    let parts = crate::edition::Copy {
+        cloned: false,
+        ..copy
+    };
+    assert!(parts.check(Ok(json!({ "c": "x" }))).is_ok());
+}
+
+/// Puts a done task with the module's role on `id`, as the tasks module keeps it.
+fn task_on(w: &World, id: &str) {
+    w.attach_raw(id, TASK);
+    w.set_attr(id, TASK, "subject", json!("Review"));
+    w.set_attr(id, TASK, "status", json!("done"));
+    w.set_attr(id, TASK, "role", json!("tpl:steward"));
+}
+
+/// A clone would take a task on the edition or an asset along (and an author who cannot read it
+/// would get an incomplete copy): such an edition is copied part by part, with the module's types
+/// only, for an author who reads tasks and for one who does not.
+#[test]
+fn an_edition_with_a_task_is_copied_without_it() {
+    for reads_tasks in [false, true] {
+        for on_asset in [false, true] {
+            let s = world(&Catalog::load());
+            let w = &s.w;
+            if reads_tasks {
+                w.assign(AUTHOR, "tasks:worker", None);
+            }
+            task_on(w, if on_asset { &s.asset } else { &s.e });
+            let case = format!("reads tasks {reads_tasks}, on the asset {on_asset}");
+            let d = id(
+                &ok(w.call(AUTHOR, "draft", json!({ "template": s.t }))),
+                "edition",
+            );
+            let o = w.obj(&d).unwrap();
+            assert_eq!(o.types, vec![EDITION.to_string()], "{case}");
+            assert_eq!(o.ends("template"), vec![s.t.clone()], "{case}");
+            assert_eq!(
+                o.content["sha256"],
+                w.obj(&s.e).unwrap().content["sha256"],
+                "{case}"
+            );
+            let a = assets(w, &d);
+            assert_eq!(a.len(), 1, "{case}");
+            assert_eq!(
+                w.obj(&a[0]).unwrap().types,
+                vec![ASSET.to_string()],
+                "{case}"
+            );
+            // cloneAsNew of the same edition
+            let r = ok(w.call(
+                AUTHOR,
+                "cloneAsNew",
+                json!({ "edition": s.e, "name": format!("Copy {reads_tasks} {on_asset}") }),
+            ));
+            let o = w.obj(&id(&r, "edition")).unwrap();
+            assert_eq!(o.types, vec![EDITION.to_string()], "{case}");
+            assert_eq!(assets(w, &id(&r, "edition")).len(), 1, "{case}");
+            // a proof of a draft with a task: the frozen proof carries none
+            task_on(w, &d);
+            w.assign(AUTHOR, "dms:clerk", None);
+            w.assign(AUTHOR, "tpl:issuer", Some(ROOT));
+            w.assign(AUTHOR, "tpl:user", Some(&w.room("tpl")));
+            let r = ok(w.call(
+                AUTHOR,
+                "proof",
+                json!({ "template": s.t, "room": s.docs, "object": s.doc }),
+            ));
+            let p = w.obj(&id(&r, "edition")).unwrap();
+            assert!(p.frozen, "{case}");
+            assert!(!p.carries(TASK), "{case}");
+        }
+    }
+}
+
+/// `cloneAsNew` ends the copy's link to its source, which needs write on the copy: an account
+/// that may create series and editions but not write them gets the kernel's refusal.
+#[test]
+fn clone_as_new_needs_write_on_the_copy() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    w.account("C");
+    w.assign("C", "test:editionCreator", None);
+    let before = w.snapshot_ids();
+    let e = err(w.call("C", "cloneAsNew", json!({ "edition": s.e, "name": "Copy" })));
+    assert_eq!(eid(&e), "rights.denied", "{e}");
+    assert_eq!(w.snapshot_ids(), before, "nothing written");
+}
+
+/// A clone that would leave out something the author cannot read (here an asset's link to a
+/// series in a room the author does not read) is refused, and nothing is written.
+#[test]
+fn a_copy_that_would_lack_what_the_author_cannot_read_is_refused() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let secret = w.add_room("secret", ROOT);
+    let (other, _) = series(w, &secret, "Secret");
+    w.link(&s.asset, "tpl:Asset.template", &other);
+    let before = w.snapshot_ids();
+    let e = err(w.call(AUTHOR, "draft", json!({ "template": s.t })));
+    assert_eq!(eid(&e), "tpl.copy_incomplete", "{e}");
+    assert_eq!(e["params"]["unreadable"], 1);
+    assert_eq!(w.snapshot_ids(), before);
 }

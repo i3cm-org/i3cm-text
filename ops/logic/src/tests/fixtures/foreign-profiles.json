@@ -198,6 +198,25 @@
           "room": "root"
         }
       ]
+    },
+    {
+      "name": "test:editionCreator",
+      "includes": [],
+      "rights": [
+        {
+          "sign": "+",
+          "art": [
+            "read",
+            "create"
+          ],
+          "types": [
+            "tpl:Template",
+            "tpl:Edition",
+            "tpl:Asset"
+          ],
+          "room": "tpl"
+        }
+      ]
     }
   ],
   "types": [
