@@ -673,6 +673,11 @@ unchanged) wherever it deletes:
   each object on its own.
 - **A snapshot, not a promise:** a reference someone makes between the question and the end of the
   order still makes the kernel refuse the whole order; the call is repeated then.
+- **Objects deleted earlier in the same order** are gone for the module: from kernel 0.13.0-beta.2
+  on the kernel answers module code that reads such an object with its state before the order,
+  marked `deleted`, and the module reads every such view as `object.not_found` (404), as on
+  earlier kernels, so `retry` and `discard` refuse such a document with `tpl.not_found` and the
+  hooks of a failure write nothing on it.
 
 ## Failures
 

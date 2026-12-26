@@ -108,7 +108,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use super::catalog::{Catalog, Right};
-use crate::Host;
+use crate::{Host, Live};
 
 pub const ROOT: &str = "root";
 pub const PARK: &str = "park";
@@ -296,6 +296,10 @@ pub struct World {
     bases: RefCell<Vec<State>>,
     /// The transaction whose request or end is running.
     in_tx: RefCell<Option<String>>,
+    /// `get` as the kernel since 0.13.0-beta.2: an object the running operation deleted answers
+    /// its view from before the operation, with `"deleted": true` (off: `object.not_found`, as
+    /// before).
+    deleted_views: Cell<bool>,
 }
 
 #[path = "world_tx.rs"]
@@ -417,6 +421,7 @@ impl World {
             txw: RefCell::new(tx::Txs::default()),
             bases: RefCell::new(vec![]),
             in_tx: RefCell::new(None),
+            deleted_views: Cell::new(false),
         };
         // the module's rooms, parents first
         for path in &cat.rooms {
@@ -1015,6 +1020,35 @@ impl World {
     #[allow(dead_code)]
     pub fn detach_takes_failure(&self, on: bool) {
         self.detach_takes_failure.set(on);
+    }
+
+    /// `get` of an object the running operation deleted answers its view from before the
+    /// operation, marked `"deleted": true`, as the kernel since 0.13.0-beta.2 (`true`), or
+    /// `object.not_found` (`false`, the default).
+    #[allow(dead_code)]
+    pub fn deleted_views(&self, on: bool) {
+        self.deleted_views.set(on);
+    }
+
+    /// The view `get` answers with [`World::deleted_views`] on for an object the running
+    /// operation deleted: read in the state the operation started from, marked `deleted`.
+    /// `None` where that does not apply (switched off, not deleted by it, there again, or no
+    /// operation running).
+    fn deleted_view(&self, who: &str, id: &str) -> Option<Result<Value, String>> {
+        if !self.deleted_views.get()
+            || !self.deleted.borrow().contains(id)
+            || self.st.borrow().objects.contains_key(id)
+        {
+            return None;
+        }
+        let before = self.bases.borrow().first().cloned()?;
+        let now = self.st.replace(before);
+        let v = self.view(who, id);
+        *self.st.borrow_mut() = now;
+        Some(v.map(|mut v| {
+            v["deleted"] = json!(true);
+            v
+        }))
     }
 
     /// Switches a hook operation off (`false`) or on again.
@@ -3935,21 +3969,22 @@ impl World {
             self.order_refs.replace(outer_refs);
             return Err(kerr("module.depth", "hooks nested too deep"));
         }
-        let caller = Handle {
+        // as the component: the handles go through `Live`
+        let caller = Live(Handle {
             w: self,
             who: who.into(),
             read_only: hook,
-        };
+        });
         let system = || {
             assert!(
                 def.impersonates.iter().any(|c| c == SYSTEM),
                 "{op} does not impersonate the carrier"
             );
-            Handle {
+            Live(Handle {
                 w: self,
                 who: SYSTEM.into(),
                 read_only: hook,
-            }
+            })
         };
         if self.depth.get() == 1 {
             self.poison.borrow_mut().take();
@@ -4022,8 +4057,14 @@ impl World {
         r
     }
 
-    /// A handle in one identity (account or carrier); implements `Host`.
-    pub fn handle(&self, identity: &str) -> Handle<'_> {
+    /// A handle in one identity (account or carrier) as module code reads it (through `Live`,
+    /// as the component wraps the kernel's connection); implements `Host`.
+    pub fn handle(&self, identity: &str) -> Live<Handle<'_>> {
+        Live(self.kernel_handle(identity))
+    }
+
+    /// A handle in one identity as the kernel answers, without `Live`.
+    pub fn kernel_handle(&self, identity: &str) -> Handle<'_> {
         Handle {
             w: self,
             who: identity.into(),
@@ -4031,13 +4072,13 @@ impl World {
         }
     }
 
-    /// A read-only handle, as a hook gets it.
-    pub fn hook_handle(&self, identity: &str) -> Handle<'_> {
-        Handle {
+    /// A read-only handle, as a hook gets it (through `Live`).
+    pub fn hook_handle(&self, identity: &str) -> Live<Handle<'_>> {
+        Live(Handle {
             w: self,
             who: identity.into(),
             read_only: true,
-        }
+        })
     }
 
     /// One operation of the module as the kernel runs it: one transaction, impersonation as the
@@ -4127,6 +4168,9 @@ impl Host for Handle<'_> {
         self.w.note(&self.who, "get", id);
         if let Some(e) = self.w.get_fails.borrow().get(id) {
             return Err(kerr(e, "prepared failure"));
+        }
+        if let Some(v) = self.w.deleted_view(&self.who, id) {
+            return v;
         }
         let v = self.w.view(&self.who, id);
         // someone else writes the object right after every read of it

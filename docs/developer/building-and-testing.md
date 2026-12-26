@@ -104,7 +104,9 @@ objects, with `changed` and `by`) and `after` (on attach and detach); hooks get 
 (`created_by`); references protect their target as in kernel 0.13.0-beta.1: links that live
 objects outside the deleted set hold to a deleted object refuse the whole operation at its end
 with `object.referenced`, and `blockers` answers the same as a trial without failing
-(`fail_blockers` prepares an error such as `blockers.unavailable` for an id); `clone` takes
+(`fail_blockers` prepares an error such as `blockers.unavailable` for an id); with
+`deleted_views` on, `get` of an object the running operation deleted answers its view from
+before the operation, marked `deleted`, as kernel 0.13.0-beta.2 does; `clone` takes
 over types, values, texts, content, the links held and the parts, leaves out what the catalog
 marks (`@noClone`, `@notClonable`, facets marked `@noFreeze` or named by a filter), links only the
 clone to its source (`clonedFrom`, which `unlink` ends with `write` on the clone; `link` on it is
@@ -112,7 +114,8 @@ clone to its source (`clonedFrom`, which `unlink` ends with `write` on the clone
 `@partOf` links over, takes over only the texts of the types taken over, counts what the
 caller cannot read one by one (a part readable through its whole counts as readable), checks
 required values of the cloned objects on the end state (`value.required`), runs the `create`
-hooks with `clonedFrom`, and answers `cloned` with `omitted`.
+hooks with `clonedFrom`, and answers `cloned` with `omitted`. Its handles go through `Live`,
+as the component wraps the kernel's connections.
 
 **The failure path.** `World::fail` is the kernel's `POST /v1/objects/{id}/fail`: it asks the
 reporter for `write` on the processing type, counts the attempt, sets the waiting time and attaches
@@ -133,6 +136,7 @@ Test groups (files in `ops/logic/src/tests/`):
 | `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
 | `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
 | `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, a rendering attached by hand by an account the tenant gave `write` on it, `discard` with the carrier or the caller |
+| `live.rs` | objects deleted earlier in the same order: a view marked `deleted` read as `object.not_found` (404), and with `deleted_views` the hooks of a failure and `retry` and `discard` on a document deleted earlier in the order |
 | `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
 | `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
 | `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |

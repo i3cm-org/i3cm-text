@@ -96,8 +96,9 @@ document until `upgradeStock` has run** in the tenant. The order:
    **until an answer has no `more`**. Only a person's account may call it: an agent account gets
    `operation.human_only` (409). Until then `request` and `startRun` answer
    `tpl.not_converted`; waiting documents stay. A `next` kept from 0.4 is refused: start without it.
-   An `upgradeStock` started before this version and resumed after the update may answer
-   `query.bad_after` on its stored cursor: start it again with `{}`; what it brought over stays.
+   An `upgradeStock` started under a 0.5 pre-release before 0.5.0-beta.1 and resumed after the
+   update may answer `query.bad_after` on its stored cursor: start it again with `{}`; what it
+   brought over stays. One started under 0.5.0-beta.1 goes on with its `next`.
    A dry run first (`{"dryRun": true}`) names the series that would fail; do not run it beside a
    real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
    one of a real run, which then begins that series again.
