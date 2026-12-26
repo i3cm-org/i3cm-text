@@ -956,19 +956,31 @@ fn retry_failed_clears_at_most_twenty_five_marks_per_call() {
 }
 
 #[test]
-fn a_job_a_link_of_someone_else_protects_is_marked_until_the_link_ends() {
+fn a_job_a_link_of_someone_else_protects_is_marked_in_the_same_call_until_the_link_ends() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     w.guardian("G");
     let j = job(&s, "failed", "N");
+    let k = job(&s, "failed", "N");
     w.link(&s.doc2, "dms:Document.concerns", &j);
-    w.protect_references(true);
+    // the kernel would refuse the whole call at its end: the module asks first, passes the job
+    // over with its mark in the same call (no failed call, no `next` with `skip`) and takes the
+    // other job apart
+    let first = call(w, json!({})).expect("the call does not fail");
+    assert_eq!(first["failures"]["marked"], 1, "{first}");
+    assert_eq!(first["failed"], 1, "{first}");
+    assert!(w.obj(&k).is_none());
+    assert!(w.obj(&j).is_some());
     let answers = upgrade_through(w, json!({}));
     assert_eq!(
         marks(w),
-        vec![(j.clone(), "jobs".into(), Some("reference.protected".into()))]
+        vec![(j.clone(), "jobs".into(), Some("tpl.referenced".into()))]
     );
     assert_eq!(last(&answers)["jobType"], "held");
+    // a run with retryFailed while the link stands: the mark goes, the job is marked again
+    upgrade_through(w, json!({ "retryFailed": true }));
+    assert_eq!(marks(w).len(), 1);
+    assert!(w.obj(&j).is_some());
     // whoever holds the link ends it; then the job goes
     ok(w.order_as(
         "G",
@@ -981,15 +993,88 @@ fn a_job_a_link_of_someone_else_protects_is_marked_until_the_link_ends() {
 }
 
 #[test]
-fn a_job_with_a_link_of_someone_else_goes_where_the_kernel_ends_the_link() {
+fn a_job_the_kernels_trial_refuses_is_marked_with_that_cause() {
     let s = setup(&Catalog::load());
     let w = &s.w;
     let j = job(&s, "failed", "N");
-    w.link(&s.doc2, "dms:Document.concerns", &j);
+    w.fail_blockers(&j, Some("blockers.unavailable"));
     let answers = upgrade_through(w, json!({}));
-    assert!(w.obj(&j).is_none());
-    assert!(!w.obj(&s.doc2).unwrap().ends("concerns").contains(&j));
-    assert_eq!(last(&answers)["jobType"], "free");
+    assert_eq!(
+        marks(w),
+        vec![(
+            j.clone(),
+            "jobs".into(),
+            Some("blockers.unavailable".into())
+        )]
+    );
+    assert!(w.obj(&j).is_some());
+    assert_eq!(last(&answers)["jobType"], "held");
+}
+
+#[test]
+fn a_locked_job_is_marked_and_order_retry_stops_the_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let j = job(&s, "failed", "N");
+    w.fail_blockers(&j, Some("order.retry"));
+    let e = call(w, json!({})).unwrap_err();
+    assert_eq!(crate::error_id(&e).as_deref(), Some("order.retry"), "{e}");
+    assert!(marks(w).is_empty());
+    w.fail_blockers(&j, Some("lock.held"));
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(j.clone(), "jobs".into(), Some("lock.held".into()))]
+    );
+    assert!(w.obj(&j).is_some());
+}
+
+#[test]
+fn a_mark_a_live_reference_holds_stays_and_the_others_are_cleared() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let mut ids = vec![];
+    for i in 0..3 {
+        ids.push(w.object(
+            &[(
+                UPGRADE_FAILURE,
+                json!({ "objectId": format!("gone{i}"), "step": "jobs", "cause": "lock.held" }),
+            )],
+            &[&tpl],
+        ));
+    }
+    upgrade_all(w, json!({}));
+    w.link(&s.doc2, "dms:Document.concerns", &ids[1]);
+    let retry = upgrade_all(w, json!({ "retryFailed": true }));
+    assert_eq!(total(&retry, "failures.cleared"), 2, "{retry:?}");
+    assert_eq!(total(&retry, "held.count"), 1, "{retry:?}");
+    let item = retry
+        .iter()
+        .find_map(|a| a["held"]["items"].as_array().map(|i| i[0].clone()))
+        .unwrap();
+    assert_eq!(item["id"], json!(ids[1]));
+    assert_eq!(item["step"], "clearFailures");
+    assert_eq!(item["errorId"], "tpl.referenced");
+    assert!(!format!("{retry:?}").contains(&s.doc2));
+    assert_eq!(w.in_room(&tpl, UPGRADE_FAILURE), vec![ids[1].clone()]);
+}
+
+#[test]
+fn a_request_room_the_kernels_trial_refuses_is_kept_without_failing_the_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (_, assignment) = empty_request_room(&s, "M");
+    w.fail_blockers(&assignment, Some("blockers.unavailable"));
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "requestRooms.removed"), 0);
+    assert!(total(&answers, "requestRooms.kept") >= 1);
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+    assert!(w.obj(&assignment).is_some());
+    w.fail_blockers(&assignment, None);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "requestRooms.removed"), 1);
+    assert!(w.obj(&assignment).is_none());
 }
 
 /// A request room of an account with its assignment and nothing else.
@@ -1715,6 +1800,115 @@ fn a_document_of_a_draft_template_waits_for_the_edition_in_force() {
     assert_eq!(total(&answers, "documents.rejected"), 1);
 }
 
+/// More tickets than a page, the held ones on the first: the pages after it are still dropped; a
+/// ticket the trial refuses for another reason than references stays as it is.
+#[test]
+fn tickets_over_more_than_a_page_go_but_the_held_ones() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let mut tickets: Vec<String> = (0..130)
+        .map(|i| {
+            w.object(
+                &[(
+                    crate::UPGRADE_TICKET,
+                    json!({ "template": format!("t{i}"), "ticket": format!("k{i}"), "version": 1, "tries": 0 }),
+                )],
+                &[&tpl],
+            )
+        })
+        .collect();
+    tickets.sort();
+    for t in &tickets[..3] {
+        w.link(&s.doc2, "dms:Document.concerns", t);
+    }
+    w.fail_blockers(&tickets[3], Some("lock.held"));
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "held.count"), 4, "{answers:?}");
+    let left = w.in_room(&tpl, crate::UPGRADE_TICKET);
+    assert_eq!(left.len(), 4, "{left:?}");
+    for t in &tickets[..3] {
+        assert_eq!(w.obj(t).unwrap().parts[crate::UPGRADE_TICKET]["ticket"], "");
+    }
+    let locked = w.obj(&tickets[3]).unwrap();
+    assert_ne!(
+        locked.parts[crate::UPGRADE_TICKET]["ticket"],
+        "",
+        "not emptied"
+    );
+    let item = answers
+        .iter()
+        .flat_map(|a| a["held"]["items"].as_array().cloned().unwrap_or_default())
+        .find(|i| i["id"] == json!(tickets[3]))
+        .expect("the locked ticket is named");
+    assert_eq!(item["errorId"], "lock.held");
+}
+
+#[test]
+fn held_settings_are_merged_and_stay() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let s1 = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["sales:invoiceData"] }))],
+        &[&tpl],
+    );
+    let s2 = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["crm:contactData"] }))],
+        &[&tpl],
+    );
+    w.link(&s.doc2, "dms:Document.concerns", &s2);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "config.merged"), 2);
+    assert_eq!(total(&answers, "config.removed"), 1);
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+    assert!(w.obj(&s1).is_none() && w.obj(&s2).is_some());
+    let cfg = w.in_room(&tpl, CONFIG);
+    assert_eq!(
+        w.obj(&cfg[0]).unwrap().parts[CONFIG]["dataOperations"],
+        json!(["sales:invoiceData", "crm:contactData"])
+    );
+}
+
+#[test]
+fn the_room_tpl_active_the_kernels_trial_refuses_is_kept_as_held() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.fail_blockers(&active, Some("blockers.unavailable"));
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(w.rooms_named("active").len(), 1);
+    let kept = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
+        .expect("a call names the kept room");
+    assert_eq!(kept["held"], true, "{kept}");
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+}
+
+#[test]
+fn fail_rejected_keeps_a_held_state_and_its_reporting_survives_an_error_of_the_question() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let states: Vec<String> = (0..3)
+        .map(|_| w.object(&[(crate::UPGRADE_STATE, json!({}))], &[&tpl]))
+        .collect();
+    let mut sorted = states.clone();
+    sorted.sort();
+    w.link(&s.doc2, "dms:Document.concerns", &sorted[2]);
+    let r = ok(w.call(super::world::SYSTEM, "failRejected", json!({})));
+    assert_eq!(r["held"], 1, "{r}");
+    assert!(w.obj(&sorted[0]).is_some(), "the oldest counts");
+    assert!(w.obj(&sorted[1]).is_none());
+    assert!(w.obj(&sorted[2]).is_some());
+    // an error of the whole question: the run of the schedule does not fail, the state stays
+    w.fail_blockers(&sorted[2], Some("order.retry"));
+    let r = ok(w.call(super::world::SYSTEM, "failRejected", json!({})));
+    assert_eq!(r["held"], 1, "{r}");
+    assert!(w.obj(&sorted[2]).is_some());
+}
+
 #[test]
 fn the_room_tpl_active_goes_when_empty_and_stays_with_an_assignment() {
     // empty: deleted
@@ -2239,6 +2433,37 @@ fn the_file_of_a_template_goes_over_by_a_ticket_taken_in_the_call_before() {
     assert_eq!(total(&answers, "templates.converted"), 1);
     assert_eq!(tickets_taken(w), 1, "one ticket");
     assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_ticket_a_live_reference_holds_is_emptied_and_named_in_held() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "File", 2);
+    let r1 = ok(call(w, json!({})));
+    let tickets = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(tickets.len(), 1);
+    w.link(&s.doc2, "dms:Document.concerns", &tickets[0]);
+    let answers = upgrade_all(w, json!({ "next": r1["next"] }));
+    assert_eq!(editions(w, &t).len(), 1, "the series went over");
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+    let item = answers
+        .iter()
+        .find_map(|a| a["held"]["items"].as_array().map(|i| i[0].clone()))
+        .unwrap();
+    assert_eq!(item["id"], json!(tickets[0]));
+    assert_eq!(item["step"], "templates");
+    assert_eq!(item["errorId"], "tpl.referenced");
+    let left = w.obj(&tickets[0]).unwrap();
+    assert_eq!(left.parts[crate::UPGRADE_TICKET]["ticket"], "", "emptied");
+    // a later run asks again, names it again, and does not write the emptied ticket again
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+    assert_eq!(w.obj(&tickets[0]).unwrap().version, left.version);
+    // once the reference is gone, it goes
+    w.unlink(&s.doc2, "dms:Document.concerns", &tickets[0]);
+    upgrade_all(w, json!({}));
+    assert!(w.obj(&tickets[0]).is_none());
 }
 
 #[test]

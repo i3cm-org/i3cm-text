@@ -31,9 +31,9 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
 1. **Build or obtain the packages.** The module package and the three worker packages, each
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
-   Version 0.5.0-alpha.3 needs kernel 0.13.0-alpha.3 or later (kernel features `failures` and
-   `module-transactions`; a kernel without them refuses the package) and the modules `dms`
-   0.6.0-alpha.2 or later and `tasks` 0.7.0-alpha.11 or later (the versions it is built against).
+   Version 0.5.0-beta.1 needs kernel 0.13.0-beta.1 or later (kernel features `failures`,
+   `module-transactions`, `blockers` and `clone`; a kernel without them refuses the package) and the modules `dms`
+   0.7.0-alpha.15 or later and `tasks` 0.8.0-alpha.3 or later (the versions it is built against).
    The three worker packages are unchanged.
 2. **Install the module** with the kernel's `module install`. From 0.3.0-alpha.2 the package
    carries browser code (`ui/tpl/`) and page templates; the server serves them to the frame, and
@@ -72,7 +72,7 @@ docker compose -f deploy/compose.yaml restart server
   pre-release of this version is planned to need a kernel with local names per call, so that two
   equal calls in one operation work.
 
-### From 0.4.x to 0.5.0-alpha.3
+### From 0.4.x to 0.5.0-beta.1
 
 In 0.5 a template is a series of frozen editions, the kernel counts failed attempts, and batch runs
 are made by an operations drone. **The drones change with the module**, and **nobody can ask for a
@@ -81,8 +81,8 @@ document until `upgradeStock` has run** in the tenant. The order:
 1. **Before the update:** have running batch runs of 0.4 finished (`startRun` with `run` and
    `after` until no `next` comes); a run of 0.4 cannot be continued in 0.5. Then **stop the
    drones**.
-2. **Upgrade the kernel** to 0.13.0-alpha.3 or later, following the kernel's upgrade order (both
-   images of that tag; the tag 0.13.0-alpha.2 has none), **install** `tpl` 0.5.0-alpha.3 and
+2. **Upgrade the kernel** to 0.13.0-beta.1 or later, following the kernel's upgrade order (both
+   images of that tag), **install** `tpl` 0.5.0-beta.1 and
    restart the server. Coming from an instance with an earlier `tpl` 0.5 pre-release on kernel
    0.13.0-alpha.1: run the kernel's `module check` on the kept packages first; this package needs
    the new kernel.

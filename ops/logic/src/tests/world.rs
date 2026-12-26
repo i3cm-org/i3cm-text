@@ -66,8 +66,22 @@
 //!   `and`; attributes of types attachable to the filter's type count by their name, where the
 //!   reader may read that part.
 //! * An object records who created it (`created_by` of its view).
-//! * With [`World::protect_references`] an object another object links to is not deleted
-//!   (`reference.protected`, a stand-in until the kernel names its error).
+//! * References protect their target, as in the kernel since 0.13.0-beta.1: a delete still ends
+//!   the links of the model, but every link a live object outside the deleted set held to the
+//!   deleted object (or one of its parts) is noted, and at the end of the operation (the order
+//!   from outside, or the operation called) a holder still there and not frozen refuses the whole
+//!   operation with 409 `object.referenced` (`params.blockers` as `{object, type, field,
+//!   target}` the identity reads, `total`, `more_hidden`; `target` named where the identity reads
+//!   it). A holder frozen in the same operation no longer protects (the freeze comes before the
+//!   check, as in the kernel). Links of assignments to their holder
+//!   are the kernel's own and do not count; a link of the builders under a bare end counts where
+//!   a type of its holder declares that end. `blockers` answers the same without failing, as a
+//!   trial: with ids the references to them and their parts (`target` always named for the ids
+//!   given, for a part only where the identity reads it), with the empty list what the
+//!   operation's earlier deletes leave in the way; `object.not_found`
+//!   for an id the identity cannot read that the operation did not delete, `object.frozen` for a
+//!   part of a frozen whole, `room.not_empty` for a room that is not empty; [`World::fail_blockers`]
+//!   prepares an error for an id (`blockers.unavailable`, …).
 //! * Hooks of phase `transaction` run once per hook at the end of the transaction (the operation
 //!   called, or the order from outside), as the carrier, read-only, in pages of 100, with
 //!   `changed: [{id, kinds, deleted, attached, detached, by}]`; `kinds` hold every change of the
@@ -132,6 +146,19 @@ pub struct Obj {
     pub hidden: bool,
     /// The identity whose order created it; empty for objects of the builders.
     pub created_by: String,
+}
+
+/// The key of the kernel's link of a clone to its source (`base:clonedFrom`, end `clonedFrom`).
+const CLONED_FROM: &str = "base:Object.clonedFrom";
+
+/// One object a `clone` makes: its source, and what it takes over.
+struct ClonePart {
+    from: String,
+    types: Map<String, Value>,
+    texts: BTreeMap<String, String>,
+    content: Value,
+    refs: Vec<(String, Vec<String>)>,
+    whole: Option<String>,
 }
 
 /// The end a link key names: the part after the reference's type.
@@ -233,9 +260,17 @@ pub struct World {
     poison: RefCell<Option<String>>,
     /// Hooks of phase `commit` the running operation called for: (op, object, params).
     commits: RefCell<Vec<(String, String, Value)>>,
-    /// Deleting an object others link to is refused (a kernel whose references protect their
+    /// Links that live objects held to what the running operation deleted: (holder, link key,
     /// target).
-    protect: Cell<bool>,
+    doomed: RefCell<Vec<(String, String, String)>>,
+    /// What the running operation deleted.
+    deleted: RefCell<BTreeSet<String>>,
+    /// Errors `blockers` answers for an id.
+    blockers_fails: RefCell<BTreeMap<String, String>>,
+    /// Objects someone else writes right after every read of module code (`unsettled`).
+    unsettled: RefCell<BTreeSet<String>>,
+    /// The id lists `blockers` was asked, in order.
+    blockers_asked: RefCell<Vec<Vec<String>>>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
     changes: RefCell<BTreeMap<String, Change>>,
     /// Tickets `content-ticket` made in the open order: as in the kernel, they are rows of the
@@ -368,7 +403,11 @@ impl World {
             tick: Cell::new(0),
             poison: RefCell::new(None),
             commits: RefCell::new(vec![]),
-            protect: Cell::new(false),
+            doomed: RefCell::new(vec![]),
+            deleted: RefCell::new(BTreeSet::new()),
+            blockers_fails: RefCell::new(BTreeMap::new()),
+            unsettled: RefCell::new(BTreeSet::new()),
+            blockers_asked: RefCell::new(vec![]),
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
@@ -541,6 +580,31 @@ impl World {
             .entry(end.into())
             .or_default()
             .push(to.into());
+    }
+
+    /// From now on someone else writes `id` (a new version) right after every read of module code.
+    pub fn unsettled(&self, id: &str) {
+        self.unsettled.borrow_mut().insert(id.into());
+    }
+
+    /// The id lists `blockers` was asked so far, in order.
+    pub fn blockers_asked(&self) -> Vec<Vec<String>> {
+        self.blockers_asked.borrow().clone()
+    }
+
+    /// Ends a link `link` made (as someone else would, outside the module).
+    pub fn unlink(&self, from: &str, end: &str, to: &str) {
+        if let Some(v) = self
+            .st
+            .borrow_mut()
+            .objects
+            .get_mut(from)
+            .unwrap()
+            .refs
+            .get_mut(end)
+        {
+            v.retain(|t| t != to);
+        }
     }
 
     pub fn set_text(&self, id: &str, text_type: &str, text: &str) {
@@ -757,9 +821,188 @@ impl World {
         }
     }
 
-    /// From now on deleting an object another object links to is refused (`true`), or not.
-    pub fn protect_references(&self, on: bool) {
-        self.protect.set(on);
+    /// From now on `blockers` answers the kernel error `error_id` when it is asked about `id`
+    /// (alone or with others); `None` ends it.
+    pub fn fail_blockers(&self, id: &str, error_id: Option<&str>) {
+        let mut f = self.blockers_fails.borrow_mut();
+        match error_id {
+            Some(e) => f.insert(id.into(), e.into()),
+            None => f.remove(id),
+        };
+    }
+
+    /// Whether a link `key` held by `holder` protects its target: not a link of the kernel's
+    /// records of rights, and under a bare end only where a type of the holder declares the end.
+    fn protecting(&self, st: &State, holder: &Obj, key: &str) -> bool {
+        if st.assignments.contains(&holder.id) {
+            return false;
+        }
+        if type_of_key(key).is_some() {
+            return true;
+        }
+        let cat = self.cat.borrow();
+        holder.types.iter().any(|t| cat.declares(t, key))
+    }
+
+    /// The links live objects outside `set` hold to an object of `set`: (holder, key, target).
+    fn links_into(&self, st: &State, set: &BTreeSet<String>) -> Vec<(String, String, String)> {
+        let mut out = vec![];
+        for o in st.objects.values() {
+            if set.contains(&o.id) || o.frozen {
+                continue;
+            }
+            for (k, list) in &o.refs {
+                for t in list {
+                    if set.contains(t) && self.protecting(st, o, k) {
+                        out.push((o.id.clone(), k.clone(), t.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The answer of the kernel for blockers `found`, as `who` may see them.
+    /// `target` is named for the ids `given`, for another target (a part) only where `who` reads
+    /// it, else `null`.
+    fn blockers_answer(
+        &self,
+        st: &State,
+        who: &str,
+        found: &[(String, String, String)],
+        given: &[String],
+    ) -> Value {
+        let mut list = vec![];
+        let mut hidden = false;
+        for (holder, key, target) in found {
+            let Some(o) = st.objects.get(holder) else {
+                continue;
+            };
+            if !self.readable(st, who, o) {
+                hidden = true;
+                continue;
+            }
+            let type_ = type_of_key(key)
+                .map(String::from)
+                .or_else(|| {
+                    let cat = self.cat.borrow();
+                    o.types.iter().find(|t| cat.declares(t, key)).cloned()
+                })
+                .unwrap_or_default();
+            let target = if given.contains(target)
+                || st
+                    .objects
+                    .get(target)
+                    .is_some_and(|t| self.readable(st, who, t))
+            {
+                json!(target)
+            } else {
+                Value::Null
+            };
+            list.push(
+                json!({ "object": holder, "type": type_, "field": end_of(key), "target": target }),
+            );
+        }
+        let total = list.len();
+        list.truncate(100);
+        json!({ "blockers": list, "total": total, "more_hidden": hidden })
+    }
+
+    /// The links noted by the deletes of the running operation whose holder is still there and
+    /// not frozen.
+    fn still_doomed(&self, st: &State) -> Vec<(String, String, String)> {
+        let deleted = self.deleted.borrow();
+        self.doomed
+            .borrow()
+            .iter()
+            .filter(|(h, _, _)| {
+                !deleted.contains(h) && st.objects.get(h).is_some_and(|o| !o.frozen)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The kernel's check at the end of an order: live references to what it deleted refuse it.
+    fn check_referenced(&self, who: &str) -> Result<(), String> {
+        let st = self.st.borrow();
+        let found = self.still_doomed(&st);
+        if found.is_empty() {
+            return Ok(());
+        }
+        // the targets the order's deletes named (simplified: everything it deleted)
+        let named: Vec<String> = self.deleted.borrow().iter().cloned().collect();
+        let params = self.blockers_answer(&st, who, &found, &named);
+        Err(json!({ "error_id": "object.referenced",
+            "description": "live references point at what the order deletes",
+            "params": params, "status": 409 })
+        .to_string())
+    }
+
+    /// `blockers` of module code: what would stand in the way of deleting `ids` now.
+    pub(super) fn blockers(&self, who: &str, ids: &[String]) -> Result<Value, String> {
+        self.blockers_asked.borrow_mut().push(ids.to_vec());
+        for id in ids {
+            if let Some(e) = self.blockers_fails.borrow().get(id) {
+                return Err(kerr(e, "prepared failure"));
+            }
+        }
+        let st = self.st.borrow();
+        let mut set: BTreeSet<String> = BTreeSet::new();
+        for id in ids {
+            if self.deleted.borrow().contains(id) {
+                continue;
+            }
+            if st.rooms.contains_key(id) {
+                let busy = st.rooms.values().any(|r| r.parent.as_deref() == Some(id))
+                    || st
+                        .objects
+                        .values()
+                        .any(|o| o.rooms.contains(id) && !ids.contains(&o.id));
+                if busy {
+                    return Err(kerr("room.not_empty", "the room is not empty"));
+                }
+                continue;
+            }
+            let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
+            if !self.readable(&st, who, o) {
+                return Err(not_found(id));
+            }
+            if o.whole
+                .as_ref()
+                .and_then(|w| st.objects.get(w))
+                .is_some_and(|w| w.frozen)
+            {
+                return Err(kerr("object.frozen", "the whole is frozen"));
+            }
+            set.insert(id.clone());
+            for p in st
+                .objects
+                .values()
+                .filter(|p| p.whole.as_deref() == Some(id))
+            {
+                set.insert(p.id.clone());
+            }
+        }
+        // as the kernel: a list names only the references to its ids and the parts deleted with
+        // them; what the operation's earlier deletes leave in the way comes with the empty list
+        if ids.is_empty() {
+            let named: Vec<String> = self.deleted.borrow().iter().cloned().collect();
+            return Ok(self.blockers_answer(&st, who, &self.still_doomed(&st), &named));
+        }
+        let mut found = self.links_into(&st, &set);
+        // an id the operation deleted already: what still points at it
+        for d in self.still_doomed(&st) {
+            if ids.contains(&d.2) && !found.contains(&d) {
+                found.push(d);
+            }
+        }
+        Ok(self.blockers_answer(&st, who, &found, ids))
+    }
+
+    /// A new operation from outside: nothing deleted yet.
+    fn fresh_deletes(&self) {
+        self.doomed.borrow_mut().clear();
+        self.deleted.borrow_mut().clear();
     }
 
     /// Freezes an object.
@@ -1452,6 +1695,7 @@ impl World {
         let outside = self.depth.get() == 0;
         if outside {
             // an order outside an operation is a module order of its own
+            self.fresh_deletes();
             self.order_refs.borrow_mut().clear();
             self.changes.borrow_mut().clear();
             self.fresh_tickets.borrow_mut().clear();
@@ -1524,6 +1768,10 @@ impl World {
         let mut task_writes: Vec<(String, Value)> = vec![];
         // tasks the order wrote or linked into a series: checked on the end state
         let mut task_checked: BTreeSet<String> = BTreeSet::new();
+        // per local name of a `clone`: what it took and left out
+        let mut cloned: Map<String, Value> = Map::new();
+        // the objects clones made: checked for required values on the end state
+        let mut clones: Vec<String> = vec![];
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
             // as the kernel: a local name first, else every form its UUID parser takes
@@ -1549,7 +1797,7 @@ impl World {
                         .flatten()
                         .map(|(t, _)| t.clone())
                         .collect();
-                    self.create_hooks(who, &names, None, op)?;
+                    self.create_hooks(who, &names, None, op, None)?;
                     let mut st = self.st.borrow_mut();
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let types = op["types"].as_object().cloned().unwrap_or_default();
@@ -1681,9 +1929,101 @@ impl World {
                         locals.insert(l, id);
                     }
                 }
+                "clone" => {
+                    let local = op["ref"]
+                        .as_str()
+                        .ok_or_else(|| kerr("order.bad", "a clone names its ref"))?
+                        .to_string();
+                    if !self.order_refs.borrow_mut().insert(local.clone()) {
+                        return Err(kerr("order.duplicate_ref", "local reference used twice"));
+                    }
+                    let src = res(&locals, &op["id"]);
+                    let (plan, room, omitted) = self.clone_plan(who, &src, op)?;
+                    // the `create` hooks per object, parent first, with `op` in the shape of a
+                    // create and `clonedFrom`
+                    for (i, p) in plan.iter().enumerate() {
+                        let mut shaped = json!({ "op": "create", "room": room, "types": p.types });
+                        if i == 0 {
+                            shaped["ref"] = json!(local);
+                        }
+                        let names: Vec<String> = p.types.keys().cloned().collect();
+                        self.create_hooks(who, &names, None, &shaped, Some(&p.from))?;
+                    }
+                    let mut st = self.st.borrow_mut();
+                    for p in &plan {
+                        for t in p.types.keys() {
+                            if !self.grants(&st, who, "create", t, &room) {
+                                return Err(self.at_room(
+                                    &st,
+                                    who,
+                                    &room,
+                                    denied(&format!("create {t}")),
+                                ));
+                            }
+                        }
+                    }
+                    let ids: BTreeMap<String, String> = plan
+                        .iter()
+                        .map(|p| (p.from.clone(), World::fresh(&mut st)))
+                        .collect();
+                    for (i, p) in plan.iter().enumerate() {
+                        let id = ids[&p.from].clone();
+                        let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                        for (k, targets) in &p.refs {
+                            refs.insert(
+                                k.clone(),
+                                targets
+                                    .iter()
+                                    .map(|t| ids.get(t).cloned().unwrap_or_else(|| t.clone()))
+                                    .collect(),
+                            );
+                        }
+                        if i == 0 {
+                            refs.insert(CLONED_FROM.to_string(), vec![src.clone()]);
+                        }
+                        let o = Obj {
+                            id: id.clone(),
+                            types: p.types.keys().cloned().collect(),
+                            parts: p
+                                .types
+                                .iter()
+                                .map(|(t, v)| {
+                                    (t.clone(), v.as_object().cloned().unwrap_or_default())
+                                })
+                                .collect(),
+                            texts: p.texts.clone(),
+                            content: p.content.clone(),
+                            refs,
+                            version: 1,
+                            rooms: vec![room.clone()],
+                            whole: p.whole.as_ref().map(|w| ids[w].clone()),
+                            created_by: who.to_string(),
+                            ..Obj::default()
+                        };
+                        st.objects.insert(id.clone(), o);
+                        self.record(&st, &id, "create", who, None);
+                        touched.insert(id.clone());
+                        clones.push(id.clone());
+                        hooked.push((id.clone(), p.types.keys().cloned().collect()));
+                        created.insert(id.clone());
+                        if i == 0 {
+                            locals.insert(local.clone(), id);
+                        }
+                    }
+                    cloned.insert(
+                        local,
+                        json!({ "from": src, "parts": plan.len() - 1, "omitted": omitted }),
+                    );
+                }
                 "link" => {
                     let reference = op["reference"].as_str().unwrap_or("");
                     let (type_, end) = reference.rsplit_once('.').unwrap_or((reference, ""));
+                    if reference == "base:clonedFrom" || end == "clonedFrom" {
+                        return Err(kerr(
+                            "reference.kernel_managed",
+                            "only a clone makes this link",
+                        ));
+                    }
                     let from = res(&locals, &op["from"]);
                     let to = res(&locals, &op["to"]);
                     if type_ != ASSIGNMENT {
@@ -1772,6 +2112,22 @@ impl World {
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
                     if !self.readable(&st, who, o) {
                         return Err(not_found(&id));
+                    }
+                    // the kernel's link of a clone to its source: write on the clone (an object
+                    // the order created needs none)
+                    if end == "clonedFrom" {
+                        // as the kernel: write, also on a clone the same order made
+                        if !self.all_types(&st, who, o, "write") {
+                            return Err(denied("write"));
+                        }
+                        let o = st.objects.get_mut(&id).unwrap();
+                        if o.refs.remove(CLONED_FROM).is_none() {
+                            return Err(kerr("reference.not_found", "no such link"));
+                        }
+                        o.version += 1;
+                        self.record(&st, &id, "unlink", who, None);
+                        touched.insert(id);
+                        continue;
                     }
                     let declaring: Vec<String> = o
                         .types
@@ -1998,7 +2354,7 @@ impl World {
                         let t = op["type"].as_str().unwrap_or("").to_string();
                         let shaped = json!({ "op": "attach", "id": id,
                             "types": { t.as_str(): op["values"].clone() } });
-                        self.create_hooks(who, std::slice::from_ref(&t), Some(&id), &shaped)?;
+                        self.create_hooks(who, std::slice::from_ref(&t), Some(&id), &shaped, None)?;
                         hooked.push((id.clone(), vec![t]));
                     }
                     let mut st = self.st.borrow_mut();
@@ -2346,38 +2702,23 @@ impl World {
                     {
                         return Err(kerr("object.frozen", "the whole is frozen"));
                     }
-                    if self.protect.get()
-                        && st
-                            .objects
-                            .values()
-                            .any(|x| x.id != id && x.refs.values().any(|l| l.contains(&id)))
-                    {
-                        return Err(kerr(
-                            "reference.protected",
-                            "another object links to the object",
-                        ));
-                    }
-                    // as the kernel: an object that needs a link (`Ref<…>!`) may not lose its last one
-                    // through the delete of the target, unless it is frozen (since 0.13.0-alpha.2 a
-                    // frozen holder no longer keeps the minimum: its frozen version keeps the link)
-                    {
-                        let cat = self.cat.borrow();
-                        let short = st.objects.values().find(|p| {
-                            p.id != id
-                                && p.whole.as_deref() != Some(id.as_str())
-                                && !p.frozen
-                                && p.refs.iter().any(|(k, v)| {
-                                    cat.required_refs.contains(k) && v.len() == 1 && v[0] == id
-                                })
-                        });
-                        if let Some(p) = short {
-                            return Err(json!({ "error_id": "integrity.violated",
-                                "description": "the order leaves an object without a link it needs",
-                                "params": { "cause": "cardinality.violated", "id": p.id } })
-                            .to_string());
-                        }
-                    }
+                    // as the kernel since 0.13.0-beta.1: the links live objects hold to the
+                    // object and its parts are noted; the end of the operation refuses it while
+                    // one of them stands (`object.referenced`). A required link counts like any
+                    // other (no `cardinality.violated` any more: the holder keeps its link).
                     self.write_fail(&id)?;
+                    if self.in_tx.borrow().is_none() {
+                        let mut set: BTreeSet<String> = BTreeSet::from([id.clone()]);
+                        set.extend(
+                            st.objects
+                                .values()
+                                .filter(|p| p.whole.as_deref() == Some(id.as_str()))
+                                .map(|p| p.id.clone()),
+                        );
+                        let found = self.links_into(&st, &set);
+                        self.doomed.borrow_mut().extend(found);
+                        self.deleted.borrow_mut().extend(set);
+                    }
                     self.tx_delete_lock(&id)?;
                     self.record(&st, &id, "delete", who, None);
                     if let Some(c) = self.changes.borrow_mut().get_mut(&id) {
@@ -2404,6 +2745,7 @@ impl World {
             task_checked.insert(id);
         }
         self.series_rule(who, &task_checked)?;
+        self.clones_complete(&clones)?;
         self.end_state(&touched, &detached)?;
         self.placement_rule(&status_written)?;
         self.note_commits(&hooked);
@@ -2413,7 +2755,230 @@ impl World {
             out.insert(l, json!(id));
         }
         out.insert("conflicts".into(), json!([]));
+        if !cloned.is_empty() {
+            out.insert("cloned".into(), Value::Object(cloned));
+        }
         Ok(Value::Object(out))
+    }
+
+    /// As the kernel on the end state of an order with clones: every required attribute of a
+    /// cloned object has a value, and every required reference that is no `@partOf` a target
+    /// (`value.required`; a later operation of the order may have set it).
+    fn clones_complete(&self, clones: &[String]) -> Result<(), String> {
+        let st = self.st.borrow();
+        let cat = self.cat.borrow();
+        for id in clones {
+            let Some(o) = st.objects.get(id) else {
+                continue;
+            };
+            for t in &o.types {
+                for c in cat.chain(t) {
+                    let Some(d) = cat.type_def(&c) else { continue };
+                    for a in &d.required_attrs {
+                        if o.parts
+                            .get(t)
+                            .and_then(|p| p.get(a))
+                            .is_none_or(Value::is_null)
+                        {
+                            return Err(json!({ "error_id": "value.required",
+                                "description": "required attribute without value",
+                                "params": { "attribute": a, "type": c, "id": id }, "status": 400 })
+                            .to_string());
+                        }
+                    }
+                }
+            }
+            for (name, holder, end) in &cat.required_refs {
+                if o.types.iter().any(|t| cat.chain(t).contains(holder))
+                    && o.refs.get(name).is_none_or(Vec::is_empty)
+                    && o.refs.get(end).is_none_or(Vec::is_empty)
+                {
+                    return Err(json!({ "error_id": "value.required",
+                        "description": "required reference without a target",
+                        "params": { "attribute": end, "reference": name, "id": id }, "status": 400 })
+                    .to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a `clone` of `src` makes, as the kernel reads it: the source and its parts the caller
+    /// reads (parent first), each with the types, values, texts, content and links taken over;
+    /// the target room; and what is left out (`omitted`). The checks before any hook: an unknown
+    /// or unreadable source (`object.not_found`), a type that cannot be cloned
+    /// (`object.no_clone`), the room at a part (`clone.room_at_part`), nothing left to clone, the
+    /// types of `types` (`clone.unknown_type`), the bound of parts (`clone.too_many_parts`).
+    fn clone_plan(
+        &self,
+        who: &str,
+        src: &str,
+        op: &Value,
+    ) -> Result<(Vec<ClonePart>, String, Value), String> {
+        let st = self.st.borrow();
+        let cat = self.cat.borrow();
+        let o = st
+            .objects
+            .get(src)
+            .filter(|o| self.readable(&st, who, o))
+            .ok_or_else(|| not_found(src))?;
+        if let Some(t) = o.types.iter().find(|t| cat.not_clonable(t)) {
+            return Err(json!({ "error_id": "object.no_clone", "description": "the object cannot be cloned",
+                "params": { "id": src, "type": t }, "status": 409 })
+            .to_string());
+        }
+        if o.whole.is_some() && (op.get("room").is_some() || op.get("sameRoomsAs").is_some()) {
+            return Err(kerr(
+                "clone.room_at_part",
+                "a clone of a part hangs at the same whole",
+            ));
+        }
+        let room = match (op["room"].as_str(), op["sameRoomsAs"].as_str()) {
+            (Some(r), _) => World::resolve_room(&st, r)?,
+            (None, Some(s)) => st
+                .objects
+                .get(s)
+                .and_then(|x| x.rooms.first().cloned())
+                .ok_or_else(|| not_found(s))?,
+            (None, None) => ROOT.to_string(),
+        };
+        let mut unreadable = 0;
+        let mut no_clone: BTreeSet<String> = BTreeSet::new();
+        let mut deleted_links: BTreeSet<String> = BTreeSet::new();
+        // the source and its parts, parent first; a part of a type that cannot be cloned is left
+        // out with what hangs at it
+        let mut order = vec![(src.to_string(), None::<String>)];
+        let mut i = 0;
+        while i < order.len() {
+            let (id, _) = order[i].clone();
+            let mut parts: Vec<&Obj> = st
+                .objects
+                .values()
+                .filter(|p| p.whole.as_deref() == Some(id.as_str()))
+                .collect();
+            parts.sort_by(|a, b| a.id.cmp(&b.id));
+            for p in parts {
+                if !self.readable(&st, who, p) {
+                    unreadable += 1;
+                } else if let Some(t) = p.types.iter().find(|t| cat.not_clonable(t)) {
+                    no_clone.insert(t.clone());
+                } else {
+                    order.push((p.id.clone(), Some(id.clone())));
+                }
+            }
+            i += 1;
+            if order.len() > 10_001 {
+                return Err(
+                    json!({ "error_id": "clone.too_many_parts", "description": "too many parts",
+                    "params": { "max": 10_000 }, "status": 409 })
+                    .to_string(),
+                );
+            }
+        }
+        let mut plan = vec![];
+        for (n, (id, whole)) in order.iter().enumerate() {
+            let x = &st.objects[id];
+            let mut types: Map<String, Value> = Map::new();
+            for t in &x.types {
+                if !self.type_art(&st, who, x, "read", t) {
+                    unreadable += 1;
+                    continue;
+                }
+                if cat.left_out_on_clone(t, &x.types) {
+                    no_clone.insert(t.clone());
+                    continue;
+                }
+                let values: Map<String, Value> = x
+                    .parts
+                    .get(t)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(a, v)| !v.is_null() && !cat.attr_no_clone(t, a))
+                    .collect();
+                types.insert(t.clone(), Value::Object(values));
+            }
+            if n == 0 {
+                if types.is_empty() {
+                    return Err(json!({ "error_id": "object.no_clone", "description": "nothing of the object is left to clone",
+                        "params": { "id": src, "reason": "nothing_left" }, "status": 409 })
+                    .to_string());
+                }
+                for (t, given) in op["types"].as_object().into_iter().flatten() {
+                    let Some(v) = types.get_mut(t).and_then(Value::as_object_mut) else {
+                        return Err(json!({ "error_id": "clone.unknown_type", "description": "the clone does not carry the type",
+                            "params": { "type": t }, "status": 400 })
+                        .to_string());
+                    };
+                    for (a, val) in given.as_object().into_iter().flatten() {
+                        if val.is_null() {
+                            v.remove(a);
+                        } else {
+                            v.insert(a.clone(), val.clone());
+                        }
+                    }
+                }
+            }
+            let mut refs: Vec<(String, Vec<String>)> = vec![];
+            for (k, targets) in &x.refs {
+                if k == CLONED_FROM || cat.ref_no_clone(&x.types, k) {
+                    continue;
+                }
+                // as the kernel: a `@partOf` link is no link taken over; a cloned part hangs at
+                // the clone of its whole, and a link to another whole is not taken
+                if cat.part_refs.iter().any(|r| r == k) {
+                    let kept: Vec<String> = targets
+                        .iter()
+                        .filter(|t| whole.as_ref() == Some(*t))
+                        .cloned()
+                        .collect();
+                    if !kept.is_empty() {
+                        refs.push((k.clone(), kept));
+                    }
+                    continue;
+                }
+                let mut kept = vec![];
+                for t in targets {
+                    if order.iter().any(|(o, _)| o == t) {
+                        kept.push(t.clone());
+                    } else if !st.objects.contains_key(t) && !st.rooms.contains_key(t) {
+                        deleted_links.insert(end_of(k).to_string());
+                    } else if !self.target_readable(&st, who, t) {
+                        unreadable += 1;
+                    } else {
+                        kept.push(t.clone());
+                    }
+                }
+                if !kept.is_empty() {
+                    refs.push((k.clone(), kept));
+                }
+            }
+            // the texts of the types taken over only
+            let texts: BTreeMap<String, String> = x
+                .texts
+                .iter()
+                .filter(|(tt, _)| {
+                    let owners = cat.text_owners(tt);
+                    owners.is_empty()
+                        || types
+                            .keys()
+                            .any(|t| owners.iter().any(|ow| cat.chain(t).contains(ow)))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            plan.push(ClonePart {
+                from: id.clone(),
+                types,
+                texts,
+                content: x.content.clone(),
+                refs,
+                whole: whole.clone(),
+            });
+        }
+        let omitted = json!({ "unreadable": unreadable,
+            "deletedLinks": deleted_links.into_iter().collect::<Vec<_>>(),
+            "noClone": no_clone.into_iter().collect::<Vec<_>>() });
+        Ok((plan, room, omitted))
     }
 
     /// Whether the object carries `type_` or a subtype of it.
@@ -2965,6 +3530,7 @@ impl World {
     fn finish(&self, who: &str) -> Result<(), String> {
         self.freeze_marked();
         self.run_commits(who)?;
+        self.check_referenced(who)?;
         self.run_transaction_hooks()
     }
 
@@ -3323,6 +3889,7 @@ impl World {
         types: &[String],
         id: Option<&str>,
         op: &Value,
+        cloned_from: Option<&str>,
     ) -> Result<(), String> {
         let hooks: Vec<_> = self
             .cat
@@ -3334,8 +3901,11 @@ impl World {
             .cloned()
             .collect();
         for h in hooks {
-            let params = json!({ "phase": "before", "on": "create",
+            let mut params = json!({ "phase": "before", "on": "create",
                 "type": h.type_, "id": id, "op": op });
+            if let Some(s) = cloned_from {
+                params["clonedFrom"] = json!(s);
+            }
             self.run_op(who, &h.op, &params, true)?;
         }
         Ok(())
@@ -3485,6 +4055,7 @@ impl World {
         if self.depth.get() == 0 {
             self.changes.borrow_mut().clear();
             self.fresh_tickets.borrow_mut().clear();
+            self.fresh_deletes();
         }
         self.transaction(|| self.run_op(identity, op, &params, false))
     }
@@ -3499,6 +4070,7 @@ impl World {
     ) -> Result<T, String> {
         self.changes.borrow_mut().clear();
         self.fresh_tickets.borrow_mut().clear();
+        self.fresh_deletes();
         self.transaction(|| {
             self.depth.set(self.depth.get() + 1);
             self.order_refs.borrow_mut().clear();
@@ -3556,7 +4128,14 @@ impl Host for Handle<'_> {
         if let Some(e) = self.w.get_fails.borrow().get(id) {
             return Err(kerr(e, "prepared failure"));
         }
-        self.w.view(&self.who, id)
+        let v = self.w.view(&self.who, id);
+        // someone else writes the object right after every read of it
+        if self.w.unsettled.borrow().contains(id)
+            && let Some(o) = self.w.st.borrow_mut().objects.get_mut(id)
+        {
+            o.version += 1;
+        }
+        v
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         self.w.note(&self.who, "ends", &format!("{id} {end}"));
@@ -3723,6 +4302,10 @@ impl Host for Handle<'_> {
             return Err(read_only());
         }
         self.w.module_fail(&self.who, id, request)
+    }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.w.note(&self.who, "blockers", &ids.join(","));
+        self.w.blockers(&self.who, ids)
     }
 }
 

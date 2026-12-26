@@ -1,9 +1,10 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-alpha.3",
-  // explicit transactions and fail of module code, and the kernel's failure list; kernels before
-  // 0.13.0-alpha.2 ignore kernelFeatures, and 0.13.0-alpha.2 has no images
-  minKernel: "0.13.0-alpha.3", kernelFeatures: ["failures", "module-transactions"] };
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.1",
+  // explicit transactions and fail of module code, the kernel's failure list, `blockers`
+  // (asked before every delete) and `clone` (the copy of an edition), all in 0.13.0-beta.1;
+  // kernels before 0.13.0-alpha.2 ignore kernelFeatures
+  minKernel: "0.13.0-beta.1", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
 
 /**
  * `tpl` holds the template series, their editions with their assets, `tpl:Config` and the marks of
@@ -118,6 +119,7 @@ export const profiles: ProfileDef[] = [
 
   /** Only for the module's carrier `system`. */
   { name: "keeper", assign: "account", rights: [
+    // K1 … K13: the rows of the table of tpl:keeper's rights in MODULE.md
     // K1 reads everything: series, editions, documents, the objects a request concerns, rooms
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
     // K2 creates the documents of a run and of a proof without content where the caller may file

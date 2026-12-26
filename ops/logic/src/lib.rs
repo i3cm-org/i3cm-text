@@ -23,6 +23,7 @@
 //! The kernel has no savepoints: an order that fails aborts the whole operation, so every
 //! operation reads and checks first and writes last.
 
+pub mod blocked;
 pub mod data;
 pub mod drone;
 pub mod edition;
@@ -224,6 +225,21 @@ pub trait Host {
     fn fail(&self, _id: &str, _request: &Value) -> Result<Value, String> {
         Err(no_transactions())
     }
+    /// What would stand in the way of deleting `ids` if this order deleted them now: the live
+    /// references from outside that point into them, as the kernel's refusal `object.referenced`
+    /// at the end of the order would name them. Answers `{"blockers": [{"object", "type", "field",
+    /// "target", "transaction"?}], "total", "more_hidden", "total_capped"?, "hidden_settings"?}`,
+    /// at most 100 entries this identity may read. Read-only: the order goes on unchanged, also
+    /// when it answers an error (`object.not_found`, `blockers.unavailable`, `object.frozen`,
+    /// `room.not_empty`, `lock.held`, `order.retry`, …). The default refuses (fail closed): a
+    /// host that deletes implements it.
+    fn blockers(&self, _ids: &[String]) -> Result<Value, String> {
+        Err(error(
+            "tpl.no_call",
+            "blockers are not offered here",
+            json!({}),
+        ))
+    }
 }
 
 fn no_transactions() -> String {
@@ -272,12 +288,15 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.run_by_module_only"
         | "tpl.rendering_by_module_only"
         | "tpl.not_readable"
+        | "tpl.copy_incomplete"
         | "tpl.mark_denied"
         | "tpl.bad_run"
         | "tpl.run_unavailable"
         | "tpl.rejected"
         | "tpl.edition_frozen"
-        | "tpl.series_published" => 409,
+        | "tpl.series_published"
+        | "tpl.referenced"
+        | "tpl.not_deletable" => 409,
         "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"

@@ -8,8 +8,9 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.3, for kernel 0.13.0-alpha.3 or later and the modules
-> `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
+> **This file describes 0.5.0-beta.1, for kernel 0.13.0-beta.1 or later
+> (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
+> and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
 > change together with the module. See [Upgrading from 0.4](#upgrading-from-04).
@@ -93,10 +94,11 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 or later
-(`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
-kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
-the package). It requires the modules
+The module is called `tpl`, version `0.5.0-beta.1`, for kernel 0.13.0-beta.1 or later
+(`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
+`blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
+imports the host function `blockers`, and copies of editions use the order operation `clone`. It
+requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
 [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame (see
 [Pages](#pages)).
@@ -133,8 +135,8 @@ One state of a series: the template file (content), its technique and its parts.
 
 | Attribute | Meaning |
 |---|---|
-| `template` | Reference to the series, required |
-| `number` | Given at publication (1, 2, 3 …); a draft and a proof have none |
+| `template` | Reference to the series, required; not taken over by a clone |
+| `number` | Given at publication (1, 2, 3 …); a draft and a proof have none; not taken over by a clone |
 | `engine` | `typst`, `docx`, `odt` or `latex`, required |
 | `output` | `pdf`, `docx` or `odt`, required |
 | `pdfRoute` | DOCX or ODT to PDF: `office` (default) with LibreOffice in a drone (worker `templates-office`), `worker` with the built-in converter of the worker `templates` |
@@ -143,8 +145,8 @@ One state of a series: the template file (content), its technique and its parts.
 | `locale` | Default `de-DE` |
 | `dataRule` | JSON, how the data of a document are read (see [The data of a document](#the-data-of-a-document)) |
 | `titlePattern` | Title and file name of documents, for example `Invoice {number}` |
-| `proof` | `true` on a proof edition: frozen, never numbered, never in force |
-| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`; a link to the edition, as a request makes, is no change of it). Only a published edition (frozen, numbered) stands for documents of 0.4 |
+| `proof` | `true` on a proof edition: frozen, never numbered, never in force; not taken over by a clone |
+| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`; a link to the edition, as a request makes, is no change of it). Only a published edition (frozen, numbered) stands for documents of 0.4; not taken over by a clone |
 
 Texts: `description` (Markdown, for people) and `sample` (example data, JSON, used by `proof`).
 
@@ -162,14 +164,16 @@ document. A published edition or a proof is deleted by nobody but the carrier (h
 `guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
 itself (`object.frozen`). A draft is deleted with `discardDraft` or directly; `discardDraft` has
 the carrier first take off a task on the draft with the module's role or none (the author holds
-no right on it), while a task with another module's role or with linked sub-tasks or occurrences
-stays and the delete is refused with the kernel's error (a task on an asset is not taken off). A
+no right on it), while a task with another module's role stays and the delete is refused with
+the kernel's error (a task on an asset is not taken off). While a live object outside the draft
+still points at it (also a sub-task or an occurrence linked to its task), `discardDraft` answers
+`tpl.referenced` (409) before it writes anything (see [Deleting and references](#deleting-and-references)). A
 series with a
 published edition or a proof is likewise deleted by nobody but the carrier (hook
 `guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
 longer holds the series it needs, so the delete would leave it without one. A series with only a
-draft is held by its draft (the kernel refuses with `integrity.violated`, `cardinality.violated` in
-its violations); one without editions goes. Retire
+draft is held by its draft (its edition points at the series: the kernel refuses with
+`object.referenced`); one without editions goes. Retire
 a series to stop its use. A published edition or a proof is not hidden either (the same hook on
 `hide`): the kernel leaves a hidden object out of every list module code reads, the ends of its
 series among them, so the series could be deleted past it. A series hidden itself is not there for
@@ -442,8 +446,8 @@ Who writes:
   writes series and drafts with their own rights (`draft`, `discardDraft`, `retire`, `revive`,
   `cloneAsNew`, and directly through the API). Only a task on a draft with the module's role or
   none, on which the author holds no right, the carrier takes off before `discardDraft` deletes
-  it; a task with another module's role or with linked sub-tasks or occurrences stays and the
-  delete is refused with the kernel's error; a task on an asset of the draft is not taken off.
+  it; a task with another module's role stays and the delete is refused with the kernel's error,
+  one with linked sub-tasks or occurrences stays and `discardDraft` answers `tpl.referenced`; a task on an asset of the draft is not taken off.
 - **The carrier** `tpl:system` does everything else: it publishes (`publish`), makes proofs
   (`proof`), writes batch runs and creates their documents (`startRun`, `stepRun`), sets the
   content (`store`), ends documents and runs (`retry`, `discard`, `retryRun`), writes the task of
@@ -573,6 +577,102 @@ past the module's operations to the same rules:
 
 Hooks of the phase `transaction` run at the end of the whole open order of the operation, not
 after each order of module code within it.
+
+## Copies of editions
+
+`draft` (from the edition in force), `proof` (from the draft) and `cloneAsNew` copy an edition with
+the kernel's `clone` and link the copy to its series in the same order. The kernel takes over the
+fields, the texts, the file (by its hash, without a second blob) and the assets, which are parts
+of the edition and are cloned with it; the copy is open even when its source is frozen. The types
+mark what a copy leaves out (`@noClone`): `template` (the order names the series), `number`,
+`proof` (`proof` gives it anew) and `legacyHash`. The copy of `draft` and `proof` keeps the
+kernel's link `clonedFrom` to its source (a frozen proof does not hold its draft back);
+`cloneAsNew` ends it in the same order, so that the new series stands on its own and its source
+can still be deleted; ending it needs `write` on the copy (`tpl:author` holds it). A clone that is
+not the whole edition as the module read it is refused with `tpl.copy_incomplete` and nothing is
+written: it would lack something the caller cannot read, a type, a part or the target of a link
+(`reason: "unreadable"`), it took along another number of parts than the assets read (a part
+added meanwhile, `reason: "parts"`), or it left out a type or a link (`reason: "leftOut"`). An
+answer of the kernel that does not say is `tpl.order_result`. `proof` and `cloneAsNew` expect the
+source in the version they read: something written to it meanwhile fails the call with
+`version.changed`; call again. More than 100 assets are `tpl.too_many_assets` before
+the order.
+
+A clone takes over every type of its source. An edition or an asset that carries a type of
+another module (a task someone put on it) is therefore copied part by part, as before the kernel
+could clone: a new edition with the technique, the texts `description` and `sample` and the file
+(by a content ticket, the same file without a copy), and each asset with its name, role and file,
+with the module's types only and without the link `clonedFrom`.
+
+**Clones made past the module.** Whoever may create editions in a room may also clone one there
+through the API; the hooks hold the clone to the rules of an edition as any created edition: it
+names exactly one series (without the link the kernel refuses the order with `value.required`, as
+the module's mark leaves `template` out of every clone), it is a draft without number or proof
+(`tpl.broken_template`), and a series has at most one draft (`tpl.draft_exists`). Such a clone is
+as good as a draft `tpl:draft` makes. It keeps the kernel's link `clonedFrom` to its source: a
+clone of the draft of series A made into series B holds A's draft, and `discardDraft` on A answers
+`tpl.referenced` until B's draft is published, discarded, or its link ended
+(`{"op": "unlink", "id": "<B's draft>", "end": "clonedFrom"}`, with `write` on it).
+
+**What a clone of the module's objects leaves out.** A series (`tpl:Template`), a run, a job of
+0.2, the settings of 0.2 and the state, tickets and marks of `upgradeStock` cannot be cloned
+(`@notClonable`, `object.no_clone`; the configuration is the kernel's `base:ModuleConfig` and
+cannot be cloned either). A clone of a document leaves out `tpl:Rendering` (work still to do) and
+`tpl:Generated` (the copy is not a document the module made); `tpl:Retired`, `tpl:RunMissing`,
+`tpl:RunReport`, `tpl:RunCancel`, `tpl:RunAttempt`, `tpl:Attempt` and `tpl:Resolve` belong to the
+original as well (`@noClone`); `tpl:RunPending` is left out as work still to do.
+
+## Deleting and references
+
+From kernel 0.13.0-beta.1 on, a delete keeps the object's links, and a live reference from an
+object outside what an order deletes protects its target: the kernel refuses the **whole** order
+at its end with 409 `object.referenced`, whatever the module's code did before. That counts every
+reference field, also `tasks:Task.concerns` of a task someone put on another object, and
+references of other modules; references held by the deleted objects themselves, by frozen objects
+and by the parts deleted with their whole do not. Because the refusal comes after the module's
+code has returned, the module asks the kernel first with `blockers` (read-only, the order goes on
+unchanged) wherever it deletes:
+
+- **Batches leave out what is held** and go on with the rest: `discard` refuses such a document in
+  `refused` (`tpl.referenced` with `references`, the number the carrier sees, and `hidden: true`
+  when there are others it does not see; or the error id of the kernel's trial: `lock.held`,
+  `object.frozen`, `blockers.unavailable`, or `tpl.blockers_failed` for an answer the module cannot
+  read); `upgradeStock` keeps the failure mark, the settings object, the request room or the room
+  `tpl/active`, and the ticket, and names them in `held`. A ticket references hold is emptied, so
+  it is never used again; one the trial refuses for another reason (`lock.held`, …) stays as it
+  is, as emptying it could fail the same way, and if it is used again the kernel refuses the
+  used-up ticket and the module takes a new one. The schedule `failRejected` keeps a second state
+  of `upgradeStock` for the next minute and counts it in `held`; an error of the whole question
+  keeps every such state, counted, and leaves the reporting of rejected documents in place. A job of 0.2 that is held is passed over and marked in the same call
+  (cause `tpl.referenced` or the trial's error id), as a job whose delete failed. A later call
+  takes each of them up again once the reference is gone.
+- **Single deletes a caller asked for** write nothing and answer `tpl.referenced` (409,
+  `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the trial's error id, such as
+  `lock.held` or `object.frozen`, without the kernel's parameters): `discardDraft`, `cancelRun`
+  of a run whose selection never ended, and a run `startRun {run}` deletes because its selection
+  cannot be completed (the run stays; `selectionCause` says why the selection ended).
+  `discardDraft` asks for the draft and its assets (parts of the draft) in one question. To go
+  on, remove the reference (or have whoever holds it remove it); then the same call, or for a
+  run the next `startRun {run}` or `cancelRun`, deletes as asked.
+- **Errors that concern the whole call** (`order.retry`, `rights.…`, `module.…`) fail it
+  unchanged, and the caller repeats the call. Every other error id of the trial holds only the
+  object (fail closed): a batch leaves it out, a single delete answers `tpl.not_deletable`.
+- **No ids of referencing objects** go out: the module asks as its carrier, which may read objects
+  the caller cannot. Whoever may delete the object lists the references with
+  `GET /v1/objects/{id}/blockers`.
+- **The module's own references** go in the same order: a run of 0.4 that names a waiting
+  document in `renderedDocuments` is unlinked by `discard` before the delete, and the answer of
+  `blockers` does not count it. The module's references `tpl:Rendering.run`,
+  `tpl:Generated.run` and `tpl:Job.run` point at a run; the module deletes only runs without
+  documents (a selection that never ended), so none of them stands in the way. Its other
+  references point from what it deletes (a rendering at its edition, a run at its series).
+- An answer the module cannot read, an answer with blockers the carrier does not see
+  (`more_hidden`) and one the kernel stopped counting (`total_capped`) keep the object, counted,
+  without failing the batch. A batch is asked in one question; where something holds it and the
+  kernel names every blocker, the targets named are left out and the rest asked again, otherwise
+  each object on its own.
+- **A snapshot, not a promise:** a reference someone makes between the question and the end of the
+  order still makes the kernel refuse the whole order; the call is repeated then.
 
 ## Failures
 
@@ -719,7 +819,7 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-alpha.3 or later (kernel and UI images of that tag; follow the
+2. Upgrade the kernel to 0.13.0-beta.1 or later (kernel and UI images of that tag; follow the
    kernel's upgrade order), install the package and restart the kernel. A kernel before
    0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
    the pre-release `minKernel` (`module.bad_part`).
@@ -821,12 +921,14 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
 `limit`. The steps, in this order:
 
 1. `clearFailures` (only with `retryFailed`): deletes the marks, at most 25 per call (the rest
-   follows with `next`); their tasks end with them.
+   follows with `next`); their tasks end with them. A mark live references point at stays
+   (named in `held`), and its object stays passed over.
 2. `config`: the `tpl:Settings` of 0.2 become the one `tpl:Config`.
 3. `runs`: runs of 0.1 that still lie in the room `tpl` move into the request room of their account.
 4. `jobs`: every `tpl:Job` of 0.2 is taken apart where it lies (an open job becomes a waiting
    document; done, failed and incomplete jobs are deleted).
-5. `requestRooms`: a request room that holds nothing but assignments is emptied and deleted.
+5. `requestRooms`: a request room that holds nothing but assignments is emptied and deleted;
+   one that live references or the kernel's trial hold is kept and named in `held`.
 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
 7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one transaction of
    its own per template, together with its waiting documents** (see the table above). The first
@@ -944,6 +1046,10 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
   series is left, else `"open"`; from the full counts.
 - `failed`, `failedIds` (at most 50): objects passed over; in the last answer the totals of the
   failure marks in the tenant.
+- `held` (only when there are any): objects of the module a step would have deleted but left
+  standing, because live references point at them or the kernel's trial refused (see
+  [Deleting and references](#deleting-and-references)): `{"count", "items"}`, at most 50 items
+  `{"step", "id", "errorId", "references"?, "hidden"?}`. A later call tries them again.
 
 **A failing object.** A write that fails aborts the whole call: the kernel has no savepoints and
 rolls back everything the call wrote. The call answers `tpl.upgrade_object_failed` (409) with
@@ -1191,14 +1297,14 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 
 | Operation | Parameters | Answer | What it does |
 |---|---|---|---|
-| `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
+| `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a [copy](#copies-of-editions) of the edition in force (fields, texts, the file, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role or with linked sub-tasks or occurrences stays, and the delete is then refused with the kernel's error. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role stays, and the delete is then refused with the kernel's error; one with linked sub-tasks or occurrences stays too, and those links make `discardDraft` answer `tpl.referenced`. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over. While a live object outside the draft points at it: `tpl.referenced`, nothing written |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
-| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a copy of the edition, in the caller's order; default room is the room of the old series |
+| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a [copy](#copies-of-editions) of the edition, in the caller's order, without the link to its source (ending it needs `write` on the copy); default room is the room of the old series |
 
 `check` answers a list of findings `{level, id, params}`:
 
@@ -1215,7 +1321,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 refuses a series without a draft
 (`tpl.no_draft`), and a draft with findings of level `error` (`tpl.check_failed`, with the
 findings in `params.findings`). The copies of `draft`, `proof` and `cloneAsNew` take at most 100
-assets (`tpl.too_many_assets`).
+assets (`tpl.too_many_assets`); a clone only when the caller reads all of the edition (`tpl.copy_incomplete`).
 
 Freezing an edition directly through the API is refused (`tpl.publish_only`): `tpl:author` holds no
 `freeze`, and the hook `checkEdition` refuses it for everyone but the carrier.
@@ -1319,7 +1425,9 @@ steward of its room); otherwise `tpl.not_requester`.
 
 - `cancelRun {run}` → `{run, cancelled}`. A run with work left gets `tpl:RunCancel` in the
   caller's own order; the next `stepRun` ends it with `outcome` `cancelled`. A run whose selection
-  never ended is deleted (`deleted: true`). A run that has ended answers `cancelled: false`.
+  never ended is deleted (`deleted: true`); while a live object outside the run points at it, the
+  run stays and the call answers `tpl.referenced`; once the reference is removed, the next
+  `cancelRun` deletes it. A run that has ended answers `cancelled: false`.
 - `retryRun {run}` → `{run, done}`. A run stopped by a missing piece (`tpl:RunMissing`) goes on:
   the notes go, phase `check` starts again at `created`, the module's task goes. A run without work
   left answers `tpl.bad_run`.
@@ -1392,7 +1500,10 @@ the account that asked for the document (if it reads it). It ends documents stil
   own rights, in a second order of the same operation. If the caller may not delete a type on it
   either: `tpl.foreign_type` in `refused`, with the types.
 - A document someone put a file into stays, without the module's parts (`released`).
-- Refused per document: `tpl.not_found`, `tpl.document_frozen`, `tpl.kernel_resolves`.
+- Refused per document: `tpl.not_found`, `tpl.document_frozen`, `tpl.kernel_resolves`, and a
+  document a live object outside the call still points at (`tpl.referenced`, with `references`
+  and `hidden`; see [Deleting and references](#deleting-and-references)) or whose delete the
+  kernel's trial refuses (its error id, such as `blockers.unavailable`). The others go.
 
 ### Repeating a call
 
@@ -1766,6 +1877,9 @@ unchanged by every operation and are not in this table.
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
 | `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
+| `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (a run whose selection cannot be completed; `params.selectionCause` why it ended), per document in `discard`, and in `held` of `upgradeStock`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
+| `tpl.not_deletable` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (with `params.selectionCause`): the kernel's trial would not delete the object now; `params.cause` its error id (`lock.held`, `object.frozen`, `blockers.unavailable`, …), without the kernel's parameters |
+| `tpl.blockers_failed` | — | Not an answer of its own: the reason in `refused` of `discard`, in `held` of `upgradeStock` and as `cause` of `tpl.not_deletable` when the module could not read the kernel's answer to `blockers`; the object stays |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
@@ -1789,6 +1903,7 @@ unchanged by every operation and are not in this table.
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |
 | `tpl.bad_asset` | 422 | An asset cannot be read or has no name |
 | `tpl.too_many_assets` | 422 | More than 100 assets |
+| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the clone would not be the whole edition; `params.reason` `unreadable` (something the caller cannot read, a type, a part or the target of a link; `params.unreadable` a count), `parts` (another number of parts than the assets read; `params.parts`, `params.expected`) or `leftOut` (a type or link left out); nothing is written |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation is not in `dataOperations` of the tenant's `tpl:Config` |
 | `tpl.no_data` | 422 | No data on a rendering (`renderInput`, the hook `checkRendering`) |
@@ -1847,14 +1962,14 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at the tag `v0.13.0-alpha.3`, the kernel the module is built against. The packer and
-`typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
+repository at the tag `v0.13.0-beta.1`, the kernel the module is built against. The packer and
+`typecat` need the published packages of `dms` (0.7.0-alpha.15) and `tasks` (0.8.0-alpha.3):
 
 ```sh
 node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz
 ```
 
 The CI does this on a tag `v<x.y.z>`, and its release job signs the package and publishes it.
@@ -1868,7 +1983,7 @@ module's catalog from the file named by `TPL_CATALOG`:
 
 ```sh
 node <base repository>/tools/typecat/typecat.mjs <base repository>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz \
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz \
   --module . --out /tmp/tpl-catalog.json
 cd ops
 TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
@@ -1879,7 +1994,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-alpha.3 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.1 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

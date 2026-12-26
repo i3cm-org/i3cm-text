@@ -1,5 +1,96 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.1 (2026-12-26)
+
+For kernel 0.13.0-beta.1 or later (`minKernel` `0.13.0-beta.1`), built against the kernel tag
+`v0.13.0-beta.1` and the packages of `dms` 0.7.0-alpha.15 and `tasks` 0.8.0-alpha.3 (before:
+`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11; tpl uses no profile that `dms` 0.7 renamed or
+emptied). The package, the operations crates and the documentation carry 0.5.0-beta.1.
+
+**Breaking:**
+
+- **Kernel 0.13.0-beta.1 or later** (`minKernel`); a kernel before refuses the package.
+- **A kernel with the host function `blockers`** (0.13.0-beta.1, added after 0.13.0-alpha.4): the
+  component imports it, and the package names the kernel feature `blockers` in `kernelFeatures`,
+  so a kernel without it refuses the package (`module.kernel_feature_missing`).
+  `ops/wit/module.wit` is the kernel's copy at v0.13.0-beta.1 (WIT `i3cm:module@0.13.0` with
+  `blockers`).
+- **A kernel that clones** (`clone` in `kernelFeatures`, 0.13.0-beta.1): the copies of editions
+  are the kernel's `clone` operation.
+- **Marks for clones in the types.** `tpl:Template`, `tpl:Run`, `tpl:Job`, `tpl:Settings`,
+  `tpl:UpgradeState`, `tpl:UpgradeTicket` and `tpl:UpgradeFailure` cannot be cloned
+  (`@notClonable`, `object.no_clone`); `tpl:Generated`, `tpl:Retired`, `tpl:RunMissing`,
+  `tpl:RunReport`, `tpl:RunCancel`, `tpl:RunAttempt`, `tpl:Attempt` and `tpl:Resolve` are left out
+  of clones (`@noClone`; `tpl:Rendering` and `tpl:RunPending` are left out as facets marked
+  `@noFreeze`); a clone of an edition leaves `template`, `number`, `proof` and `legacyHash` empty.
+
+**Changes:**
+
+- **Copies of editions by the kernel.** `draft`, `proof` and `cloneAsNew` copy an edition with the
+  kernel's `clone`: fields, texts, the file by its hash and the assets (parts of the edition) in
+  one operation, without content tickets; the link to the series comes in the same order.
+  `draft` and `proof` keep the kernel's link `clonedFrom` to the source; `cloneAsNew` ends it (with
+  `write` on the copy), so that the source can still be deleted. A clone that would lack
+  something the caller cannot read (a type, a part, the target of a link), took along another
+  number of parts than the assets read, or left out a type or a link is refused with the new error
+  `tpl.copy_incomplete` (409, `reason` `unreadable`, `parts` or `leftOut`) and writes nothing; an
+  answer that does not say is `tpl.order_result`. `proof` and `cloneAsNew` expect the source as
+  they read it (`version.changed` otherwise). An edition or asset that carries a type of another module (a task)
+  is copied part by part as before, with the module's types only, since a clone would take that
+  type along.
+- **Clones made past the module** are held to the rules of an edition: without the link to a
+  series the kernel refuses them (`value.required`); `checkEdition` and `checkTemplate` as for
+  any created edition: no number or proof on a draft, one draft per series. A clone keeps the
+  link `clonedFrom` to its source, which holds the source until the link ends.
+
+- **Deleting while references protect their target.** From kernel 0.13.0-beta.1 on, a live
+  reference from an object outside what an order deletes (any reference field, also
+  `tasks:Task.concerns`, also of other modules) makes the kernel refuse the whole order at its end
+  with `object.referenced`. The module now asks the kernel first (`blockers`) wherever it deletes,
+  and deletes only what nothing holds. The answer is a snapshot: a reference made between the
+  question and the end of the order still fails the order.
+  - `discard` leaves such a document out and lists it in `refused` (`tpl.referenced` with
+    `references` and `hidden`, or the error id of the kernel's trial: `lock.held`,
+    `object.frozen`, `blockers.unavailable`, `tpl.blockers_failed`); the others go.
+  - `upgradeStock` keeps a failure mark (`retryFailed`), a settings object of 0.2, a request room,
+    the room `tpl/active` and a ticket that something holds, and names them in the new `held` of
+    its answer (`{count, items: [{step, id, errorId, references?, hidden?}]}`, `errorId`
+    `tpl.referenced` or the trial's error id). A ticket references hold is emptied, so it is
+    never used again; one the trial refuses for another reason (`lock.held`, …) stays as it is
+    (emptying it could fail the same way): used again, the kernel refuses the used-up ticket and
+    the module takes a new one. A job of 0.2 that is held is passed over and marked in the same call, with the cause
+    `tpl.referenced` or the trial's error id, instead of failing the call; `retryFailed` tries it
+    again.
+  - The schedule `failRejected` keeps a second state of `upgradeStock` that something holds for the
+    next minute and counts it in `held`; an error of the whole question keeps every such state,
+    counted, and does not undo the reporting of rejected documents.
+  - `discardDraft`, `cancelRun` of a run whose selection never ended, and `startRun {run}` for a
+    run whose selection cannot be completed answer the new error `tpl.referenced` (409,
+    `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the error id of the kernel's
+    trial, such as `lock.held` or `object.frozen`, without the kernel's parameters), and write
+    nothing; for `startRun {run}` also `selectionCause`, why the selection ended. `discardDraft`
+    asks for the draft and its assets together. Once the reference is removed, the same call goes
+    on: the next `startRun {run}` or `cancelRun` deletes the run.
+  - An error of the trial that concerns the whole call (`order.retry`, `rights.…`, `module.…`)
+    fails the call unchanged, and the caller repeats. Every other error id of the trial holds only
+    the object (fail closed): a batch goes on without it, a single delete answers
+    `tpl.not_deletable` with the id as `cause`.
+  - No answer names the referencing objects: the module asks as its carrier, which may read what
+    the caller cannot.
+  - The module's own references go in the same order: `discard` unlinks a run of 0.4 that names the
+    document before it deletes it, and that link does not count as a blocker.
+  - An answer of `blockers` the module cannot read, and one with blockers the carrier does not see
+    or the kernel stopped counting, keep the object (counted) and never fail the batch.
+- **A series with only a draft** is now refused by the kernel with `object.referenced` (its draft
+  points at it) instead of `integrity.violated`.
+- **Pages:** texts for `tpl.referenced`, `tpl.blockers_failed`, `blockers.unavailable`,
+  `lock.held`, `object.frozen`, `object.not_found` and `room.not_empty` in the refusals of
+  `discard`. The text for `tpl.copy_incomplete` is ready for when pages call `draft`, `proof` or
+  `cloneAsNew`; none does yet.
+- **Tests:** the test host models the kernel's refusal at the end of an operation and `blockers`;
+  new tests for batches with a held object, the module's own links released, unreadable answers
+  and errors of `blockers`.
+
 ## 0.5.0-alpha.3 (2026-12-25)
 
 - **Deleting objects that carry a task (tasks 0.8):** the tasks module keeps a marker

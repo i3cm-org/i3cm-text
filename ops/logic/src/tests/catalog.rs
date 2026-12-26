@@ -57,6 +57,14 @@ pub struct TypeDef {
     /// The failure type the kernel attaches (generated for a processing type).
     pub failure_type: Option<String>,
     pub failure_context: Option<String>,
+    /// `@noClone`, `@keepOnClone`, `@notClonable` (each inherited).
+    pub no_clone: bool,
+    pub keep_on_clone: bool,
+    pub not_clonable: bool,
+    /// The attributes marked `@noClone`.
+    pub no_clone_attrs: Vec<String>,
+    /// The required attributes.
+    pub required_attrs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,10 +89,13 @@ pub struct Catalog {
     pub text_types: Vec<(String, String)>,
     /// References whose holder is a part of its target (`@partOf`).
     pub part_refs: Vec<String>,
-    /// References the holder needs at least one link of (`Ref<…>!`, holder `min` 1 or more).
-    pub required_refs: Vec<String>,
     /// (type, attribute, allowed values) of every `Enum` attribute.
     pub enums: Vec<(String, String, Vec<String>)>,
+    /// References marked `@noClone`.
+    pub no_clone_refs: Vec<String>,
+    /// (reference name, holder type, holder end) of references the holder must hold (no
+    /// `@partOf`).
+    pub required_refs: Vec<(String, String, String)>,
 }
 
 const FOREIGN: &str = include_str!("fixtures/foreign-profiles.json");
@@ -229,6 +240,23 @@ impl Catalog {
                         .get("failureContext")
                         .and_then(Value::as_str)
                         .map(String::from),
+                    no_clone: t["noClone"].as_bool().unwrap_or(false),
+                    keep_on_clone: t["keepOnClone"].as_bool().unwrap_or(false),
+                    not_clonable: t["notClonable"].as_bool().unwrap_or(false),
+                    no_clone_attrs: t["attributes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["noClone"].as_bool() == Some(true))
+                        .map(|a| s(a, "name"))
+                        .collect(),
+                    required_attrs: t["attributes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["required"].as_bool() == Some(true))
+                        .map(|a| s(a, "name"))
+                        .collect(),
                 })
                 .collect(),
             references: v["references"]
@@ -243,6 +271,27 @@ impl Catalog {
                         s(&r["holder"], "end"),
                     )
                 })
+                .collect(),
+            required_refs: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["holder"]["min"].as_u64().unwrap_or(0) > 0)
+                .filter(|r| r["partOf"].as_bool() != Some(true))
+                .map(|r| {
+                    (
+                        s(r, "name"),
+                        s(&r["holder"], "type"),
+                        s(&r["holder"], "end"),
+                    )
+                })
+                .collect(),
+            no_clone_refs: v["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["noClone"].as_bool() == Some(true))
+                .map(|r| s(r, "name"))
                 .collect(),
             part_refs: v["references"]
                 .as_array()
@@ -264,13 +313,6 @@ impl Catalog {
                         .map(|a| (s(t, "name"), s(a, "name"), strings(&a["vt"]["values"])))
                         .collect::<Vec<_>>()
                 })
-                .collect(),
-            required_refs: v["references"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["holder"]["min"].as_u64().is_some_and(|m| m >= 1))
-                .map(|r| s(r, "name"))
                 .collect(),
             targets: v["references"]
                 .as_array()
@@ -376,6 +418,55 @@ impl Catalog {
         self.chain(type_)
             .iter()
             .any(|t| self.type_def(t).is_some_and(|d| d.no_freeze))
+    }
+
+    /// Whether the type or a supertype carries the flag `f` picks.
+    fn in_chain(&self, type_: &str, f: impl Fn(&TypeDef) -> bool) -> bool {
+        self.chain(type_)
+            .iter()
+            .any(|t| self.type_def(t).is_some_and(&f))
+    }
+
+    /// `@notClonable` (inherited): an object carrying the type cannot be cloned.
+    pub fn not_clonable(&self, type_: &str) -> bool {
+        self.in_chain(type_, |d| d.not_clonable)
+    }
+
+    /// Whether a clone leaves the type out, as the kernel decides it for the types of one object
+    /// (`types`): a facet marked `@noClone`, by default a facet marked `@noFreeze` or named by a
+    /// filter (unless `@keepOnClone`); a type marked `@noClone` that is no facet when the object
+    /// carries a type of another module not so marked.
+    pub fn left_out_on_clone(&self, type_: &str, types: &[String]) -> bool {
+        let facet = self.in_chain(type_, |d| !d.requires.is_empty());
+        let marked = self.in_chain(type_, |d| d.no_clone);
+        if facet {
+            let filtered = self.filters.iter().any(|(_, t, _)| t == type_)
+                && !self.in_chain(type_, |d| d.keep_on_clone);
+            return marked || self.no_freeze(type_) || filtered;
+        }
+        let ns = |t: &str| t.split(':').next().unwrap_or("").to_string();
+        marked
+            && types
+                .iter()
+                .any(|o| ns(o) != ns(type_) && !self.in_chain(o, |d| d.no_clone))
+    }
+
+    /// Whether a clone leaves the attribute `attr` of `type_` (or a supertype) empty.
+    pub fn attr_no_clone(&self, type_: &str, attr: &str) -> bool {
+        self.in_chain(type_, |d| d.no_clone_attrs.iter().any(|a| a == attr))
+    }
+
+    /// Whether a clone of an object carrying `types` leaves out its links under `key` (a reference
+    /// name, or a bare end of the builders).
+    pub fn ref_no_clone(&self, types: &[String], key: &str) -> bool {
+        if key.contains('.') {
+            return self.no_clone_refs.iter().any(|r| r == key);
+        }
+        self.references.iter().any(|(n, h, e)| {
+            e == key
+                && self.no_clone_refs.contains(n)
+                && types.iter().any(|t| self.chain(t).contains(h))
+        })
     }
 
     pub fn profile(&self, name: &str) -> Option<&Profile> {

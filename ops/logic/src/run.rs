@@ -623,8 +623,34 @@ fn deleted_run(
     guard: &Value,
     e: &str,
 ) -> Result<Value, String> {
-    system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
+    // live references from outside hold the run (the kernel would refuse the whole call at its
+    // end): it stays, and the call fails with `tpl.referenced` or `tpl.not_deletable`, the reason
+    // the selection ended as `selectionCause`; the next `startRun {run}` or `cancelRun` deletes it
+    // once nothing holds it. Errors of the whole call go on unchanged.
+    crate::blocked::check_one(system, "run", run, &[]).map_err(|h| {
+        let Ok(mut v) = serde_json::from_str::<Value>(&h) else {
+            return h;
+        };
+        let refusal = matches!(
+            v["error_id"].as_str(),
+            Some(crate::blocked::REFERENCED) | Some("tpl.not_deletable")
+        );
+        match v.get_mut("params").and_then(Value::as_object_mut) {
+            Some(p) if refusal => {
+                p.insert(
+                    "selectionCause".into(),
+                    err.get("error_id")
+                        .or_else(|| err.get("errorId"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                );
+                v.to_string()
+            }
+            _ => h,
+        }
+    })?;
+    system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     Ok(
         json!({ "run": run, "deleted": true, "more": false, "error": {
         "errorId": err.get("error_id").or_else(|| err.get("errorId")).cloned().unwrap_or(Value::Null),
@@ -989,7 +1015,9 @@ pub fn cancel_run(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         return Ok(json!({ "run": run, "cancelled": false }));
     }
     if !carries(&view, RUN_PENDING) {
-        // the selection never ended: the run goes (a task first, with its marker)
+        // the selection never ended: the run goes (a task first, with its marker), unless live
+        // references from outside hold it (`tpl.referenced`)
+        crate::blocked::check_one(system, "run", run, &[])?;
         system.order(&json!({ "ops": delete_ops(&view, run), "expectVersions": guard }))?;
         return Ok(json!({ "run": run, "cancelled": true, "deleted": true }));
     }

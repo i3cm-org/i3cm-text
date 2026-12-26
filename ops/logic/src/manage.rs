@@ -384,6 +384,19 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         }
         doomed.push((id.clone(), ops, true, version(&view)));
     }
+    // live references from outside hold a document back: the kernel would refuse the whole call
+    // at its end, so the carrier asks first and leaves such a document out (refused, without
+    // naming what points at it)
+    let ids: Vec<String> = doomed.iter().map(|d| d.0.clone()).collect();
+    let released: Vec<crate::blocked::Released> = doomed
+        .iter()
+        .flat_map(|d| crate::blocked::released_by(&d.1))
+        .collect();
+    let split = crate::blocked::split(system, &ids, &released)?;
+    for h in &split.held {
+        refused.push(crate::blocked::refusal("document", h));
+    }
+    doomed.retain(|d| split.free.contains(&d.0));
     let mut discarded = vec![];
     for (id, ops, by_caller, v) in doomed {
         system.order(&json!({ "ops": ops, "expectVersions": { id.as_str(): v } }))?;

@@ -643,7 +643,9 @@ fn a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier() {
         "edition",
     );
     let e = err(w.order_as(AUTHOR, json!([{ "op": "delete", "id": drafted }])));
-    assert_eq!(e["params"]["cause"], "cardinality.violated", "{e}");
+    assert_eq!(eid(&e), "object.referenced", "{e}");
+    assert_eq!(e["params"]["blockers"][0]["object"], json!(d), "{e}");
+    assert_eq!(e["params"]["blockers"][0]["field"], "template", "{e}");
     assert!(w.obj(&d).is_some());
     // nor whoever holds every right: the hook decides, not the rights
     let (t2, e2) = series(w, &w.room("tpl"), "Second");
@@ -688,6 +690,7 @@ fn the_names_of_fields_of_earlier_versions_stay_in_one_place() {
     // the field names of 0.4 appear only where the stock is read and brought over
     let sources: &[(&str, &str)] = &[
         ("lib.rs", include_str!("../lib.rs")),
+        ("blocked.rs", include_str!("../blocked.rs")),
         ("data.rs", include_str!("../data.rs")),
         ("drone.rs", include_str!("../drone.rs")),
         ("edition.rs", include_str!("../edition.rs")),

@@ -452,10 +452,24 @@ pub fn fail_rejected_op(
             continue;
         }
         if attr(&v, UPGRADE_STATE, "tx").is_none_or(str::is_empty) {
-            ops.push(json!({ "op": "delete", "id": id }));
+            ops.push(id.clone());
         }
     }
-    if !ops.is_empty() {
+    // a state live references point at stays (the kernel would refuse the whole run of the
+    // schedule at its end); the next minute asks again. The reporting above stays whatever the
+    // question meets: an error of the whole question leaves every state, counted as held
+    let (free, held) = match crate::blocked::split(system, &ops, &[]) {
+        Ok(s) => (s.free, s.held.len()),
+        Err(_) => (vec![], ops.len()),
+    };
+    if held > 0 {
+        out["held"] = json!(held);
+    }
+    if !free.is_empty() {
+        let ops: Vec<Value> = free
+            .iter()
+            .map(|id| json!({ "op": "delete", "id": id }))
+            .collect();
         system.order(&Value::Array(ops))?;
     }
     if pass.skipped as u64 >= REJECTED_READ {

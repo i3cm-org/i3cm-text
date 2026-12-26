@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, noGrep, noSearch, indexed, noFreeze, movesWithHost, partOf, requires, retries, failureContext, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, noGrep, noSearch, indexed, noFreeze, noClone, notClonable, movesWithHost, partOf, requires, retries, failureContext, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, ModuleConfig } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -14,7 +14,7 @@ import { Document } from "@i3cm/dms";
  * The other attributes, the content and the texts are kept for the stock of 0.4: only
  * `upgradeStock` reads them, to make edition 1 of the series.
  */
-@ns("tpl") @hasContent()
+@ns("tpl") @hasContent() @notClonable
 @texts("description:text/markdown", "sample:application/json")
 export class Template {
   @indexed name!: string;
@@ -63,9 +63,10 @@ export class Template {
 @ns("tpl") @hasContent()
 @texts("description:text/markdown", "sample:application/json")
 export class Edition {
-  template!: Ref<Template, "editions">;
+  /** not taken over by a clone: the order that clones names the series */
+  @noClone template!: Ref<Template, "editions">;
   /** given at publication (1, 2, 3 ...); a draft and a proof have none */
-  @indexed number?: Int;
+  @indexed @noClone number?: Int;
   engine!: Enum<"typst" | "docx" | "odt" | "latex">;
   output!: Enum<"pdf" | "docx" | "odt">;
   pdfRoute?: Enum<"office" | "worker">;
@@ -75,9 +76,9 @@ export class Edition {
   dataRule?: string;
   titlePattern?: string;
   /** a proof edition: frozen, never numbered, never current */
-  proof?: boolean;
+  @noClone proof?: boolean;
   /** only on edition 1 made by upgradeStock: the template hash of 0.4 it stands for */
-  @indexed legacyHash?: string;
+  @indexed @noClone legacyHash?: string;
 }
 
 /**
@@ -101,7 +102,7 @@ export class Asset {
  * it (the hook `checkTemplate` only asks that it names an account that wrote it); the kernel's
  * version list is authoritative.
  */
-@ns("tpl") @requires(Template)
+@ns("tpl") @requires(Template) @noClone
 export class Retired {
   @indexed retiredSince!: DateTime;
   reason?: string;
@@ -156,7 +157,7 @@ export class Rendering {
  * A document job of 0.2. Kept until 0.4 so that `upgradeStock` can take the stock apart: no code
  * creates one any more.
  */
-@ns("tpl")
+@ns("tpl") @notClonable
 @texts("data:application/json", "error:text/plain")
 @noGrep("data")
 export class Job {
@@ -188,7 +189,7 @@ export class Job {
  * (`runRenderings` while they wait, `runDocuments` once made). Only the module's carrier writes a
  * run. Runs of 0.4 hold their documents at `renderedDocuments` and keep `filter` and `cursor`.
  */
-@ns("tpl")
+@ns("tpl") @notClonable
 @texts("selected:application/json", "selection:application/json", "mark:application/json")
 @noGrep("selected", "mark") @noSearch("selected", "mark")
 export class Run {
@@ -230,7 +231,7 @@ export class RunPending {
 
 /** What `stepRun` found missing: text `missing`, a JSON list of at most 1 000 `{id, reason}`;
  *  `count` is the full number. */
-@ns("tpl") @requires(Run)
+@ns("tpl") @requires(Run) @noClone
 @texts("missing:application/json")
 @noGrep("missing") @noSearch("missing")
 export class RunMissing {
@@ -239,7 +240,7 @@ export class RunMissing {
 
 /** Stays after the end of a run: how many documents it made and how it ended (`closed`: a run of
  *  0.4 ended by `upgradeStock`). */
-@ns("tpl") @requires(Run)
+@ns("tpl") @requires(Run) @noClone
 export class RunReport {
   created!: Int;
   @indexed outcome!: Enum<"created" | "cancelled" | "closed">;
@@ -247,7 +248,7 @@ export class RunReport {
 }
 
 /** Whoever asked for the run wants it stopped; the next `stepRun` ends it. */
-@ns("tpl") @requires(Run)
+@ns("tpl") @requires(Run) @noClone
 export class RunCancel {
   note?: string;
 }
@@ -264,7 +265,7 @@ export class Config extends ModuleConfig {
 }
 
 /** The settings of 0.2. Kept until 0.4: `upgradeStock` moves them into `tpl:Config`. */
-@ns("tpl")
+@ns("tpl") @notClonable
 export class Settings {
   dataOperations?: string[];
 }
@@ -276,7 +277,7 @@ export class Settings {
  * documents finds its finished ones by its own mark and `generatedAt.exists()` (its drone account
  * needs `tpl:generatedReader` there).
  */
-@ns("tpl") @requires(Document) @movesWithHost
+@ns("tpl") @requires(Document) @movesWithHost @noClone
 export class Generated {
   edition?: Ref<Edition, "generated", "0..n">;
   /** documents of 0.4 only */
@@ -310,7 +311,7 @@ export class Generated {
  * over (`tx`), the series and since when. One object in the room `tpl`, and one more with `dry`
  * for a dry run; only the module's carrier writes them, and a module administrator reads them.
  */
-@ns("tpl") @noFreeze
+@ns("tpl") @noFreeze @notClonable
 export class UpgradeState {
   dry?: boolean;
   tx?: string;
@@ -331,7 +332,7 @@ export class UpgradeState {
  * reads them, but an account with `read` on every type in `tpl` or with `history` there sees the
  * ticket (valid for at most 24 hours).
  */
-@ns("tpl") @noFreeze
+@ns("tpl") @noFreeze @notClonable
 export class UpgradeTicket {
   @indexed template!: string;
   ticket!: string;
@@ -339,7 +340,7 @@ export class UpgradeTicket {
   tries!: Int;
 }
 
-@ns("tpl") @noFreeze
+@ns("tpl") @noFreeze @notClonable
 export class UpgradeFailure {
   @indexed objectId!: string;
   step!: string;
@@ -351,7 +352,7 @@ export class UpgradeFailure {
  * `tpl:Rendering`); `renderInput` and `store` accept only callers that may create it. It is never
  * attached: its only purpose is the right.
  */
-@ns("tpl") @requires(Rendering)
+@ns("tpl") @requires(Rendering) @noClone
 export class Attempt {
   note?: string;
 }
@@ -361,7 +362,7 @@ export class Attempt {
  * `tpl:RunPending`); `stepRun` and `failRun` accept only callers that may create it. It is never
  * attached: its only purpose is the right.
  */
-@ns("tpl") @requires(Run)
+@ns("tpl") @requires(Run) @noClone
 export class RunAttempt {
   note?: string;
 }
@@ -370,7 +371,7 @@ export class RunAttempt {
  * Marks who may end a failed rendering (`retry`, `discard`) or a failed run (`retryRun`,
  * `cancelRun`): whoever may create it, the role `tpl:steward`. It is never attached: its only purpose is the right.
  */
-@ns("tpl") @requires(Rendering, Run)
+@ns("tpl") @requires(Rendering, Run) @noClone
 export class Resolve {
   note?: string;
 }
