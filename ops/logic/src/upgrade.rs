@@ -587,12 +587,20 @@ pub struct Report {
     /// first [`MAX_FAILED_IDS`] as `{step, id, errorId, references?, hidden?}`.
     pub held: u64,
     pub held_items: Vec<Value>,
+    /// The `(step, id)` already counted in `held`: an object is counted once per call.
+    pub held_seen: BTreeSet<(String, String)>,
 }
 
 impl Report {
     /// Notes the objects a step left standing (`blockers`).
     fn hold(&mut self, step: Step, held: &[crate::blocked::Held]) {
         for h in held {
+            if !self
+                .held_seen
+                .insert((step.name().to_string(), h.id.clone()))
+            {
+                continue;
+            }
             self.held += 1;
             if self.held_items.len() < MAX_FAILED_IDS {
                 let mut v = h.report();

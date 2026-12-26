@@ -6,9 +6,13 @@ For kernel 0.13.0-beta.1, built against the kernel commit `698b4bc` (before 0.13
 still reports 0.13.0-alpha.4). Not released; the version of the package stays 0.5.0-alpha.3 until
 it is.
 
-**To do before the release:** `minKernel` moves to `0.13.0-beta.1`, and the CI's kernel moves to
-the tag `v0.13.0-beta.1`. Until then `minKernel` names 0.13.0-alpha.3, so that the package still
-loads into a kernel built from that commit.
+**To do before the release:** `minKernel` moves to `0.13.0-beta.1` (`i3cm/module.ts`, and the
+expectation in `test/module.test.mjs`), the CI's kernel moves to the tag `v0.13.0-beta.1`
+(`kernel-ref` in `.github/workflows/ci.yml`), the header of `ops/wit/module.wit` names the tag,
+and the mentions of the commit `698b4bc` in this file, `MODULE.md`, `docs/README.md`,
+`docs/architecture.md` and `docs/developer/building-and-testing.md` name the release. Until
+then `minKernel` names 0.13.0-alpha.3, so that the package still loads into a kernel built from
+that commit.
 
 **Breaking:**
 
@@ -41,14 +45,17 @@ loads into a kernel built from that commit.
   - The schedule `failRejected` keeps a second state of `upgradeStock` that something holds for the
     next minute and counts it in `held`; an error of the whole question keeps every such state,
     counted, and does not undo the reporting of rejected documents.
-  - `discardDraft`, `cancelRun` of a run whose selection never ended, and `stepRun` for a run whose
-    selection cannot be completed answer the new error `tpl.referenced` (409, `references`,
-    `hidden`; for `stepRun` also `cause`, why the selection ended) or `tpl.not_deletable` (409,
-    `cause`: the error id of the kernel's trial, such as `lock.held` or `object.frozen`, without
-    the kernel's parameters), and write nothing. `discardDraft` asks for the draft and its assets
-    together. Once the reference is removed, the same call goes on.
+  - `discardDraft`, `cancelRun` of a run whose selection never ended, and `startRun {run}` for a
+    run whose selection cannot be completed answer the new error `tpl.referenced` (409,
+    `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the error id of the kernel's
+    trial, such as `lock.held` or `object.frozen`, without the kernel's parameters), and write
+    nothing; for `startRun {run}` also `selectionCause`, why the selection ended. `discardDraft`
+    asks for the draft and its assets together. Once the reference is removed, the same call goes
+    on: the next `startRun {run}` or `cancelRun` deletes the run.
   - An error of the trial that concerns the whole call (`order.retry`, `rights.…`, `module.…`)
-    fails the call; `order.retry` goes out unchanged, the caller repeats.
+    fails the call unchanged, and the caller repeats. Every other error id of the trial holds only
+    the object (fail closed): a batch goes on without it, a single delete answers
+    `tpl.not_deletable` with the id as `cause`.
   - No answer names the referencing objects: the module asks as its carrier, which may read what
     the caller cannot.
   - The module's own references go in the same order: `discard` unlinks a run of 0.4 that names the
@@ -58,7 +65,8 @@ loads into a kernel built from that commit.
 - **A series with only a draft** is now refused by the kernel with `object.referenced` (its draft
   points at it) instead of `integrity.violated`.
 - **Pages:** texts for `tpl.referenced`, `tpl.blockers_failed`, `blockers.unavailable`,
-  `lock.held` and `object.frozen` in the refusals of `discard`.
+  `lock.held`, `object.frozen`, `object.not_found` and `room.not_empty` in the refusals of
+  `discard`.
 - **Tests:** the test host models the kernel's refusal at the end of an operation and `blockers`;
   new tests for batches with a held object, the module's own links released, unreadable answers
   and errors of `blockers`.

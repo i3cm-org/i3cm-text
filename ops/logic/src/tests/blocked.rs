@@ -165,12 +165,26 @@ fn an_answer_without_its_list_total_or_flag_clears_nothing() {
 
 #[test]
 fn an_error_of_the_whole_call_is_passed_on() {
-    for id in ["order.retry", "rights.denied", "module.read_only"] {
+    for id in [
+        "order.retry",
+        "rights.denied",
+        "module.read_only",
+        "tpl.no_call",
+    ] {
         let h = scripted(|_| Err(kerr(id)));
         let e = split(&h, &ids(&["a"]), &[]).unwrap_err();
         assert_eq!(crate::error_id(&e).as_deref(), Some(id));
         let e = crate::blocked::together(&h, "a", &ids(&["a"]), &[]).unwrap_err();
         assert_eq!(crate::error_id(&e).as_deref(), Some(id));
+    }
+    // an error id the module does not know holds only the object (fail closed)
+    for id in ["object.office_session", "host.active", "room.root_fixed"] {
+        let h = scripted(|_| Err(kerr(id)));
+        let s = split(&h, &ids(&["a", "b"]), &[]).unwrap();
+        assert!(s.free.is_empty(), "{s:?}");
+        assert!(s.held.iter().all(|x| x.reason == id), "{s:?}");
+        let held = crate::blocked::together(&h, "a", &ids(&["a"]), &[]).unwrap();
+        assert_eq!(held.map(|x| x.reason).as_deref(), Some(id));
     }
     // a single delete: an error of the object (here `lock.held`) without the kernel's parameters
     let h = scripted(|_| {
@@ -343,9 +357,17 @@ fn discard_draft_refuses_while_a_live_reference_holds_an_asset() {
     let assets = crate::view::refs(&view, "assets");
     assert!(!assets.is_empty(), "the draft has its copied assets");
     w.link(&s.doc2, "dms:Document.concerns", &assets[0]);
+    let asked_before = w.blockers_asked().len();
     let e = err(w.call(AUTHOR, "discardDraft", json!({ "template": s.t })));
     assert_eq!(eid(&e), "tpl.referenced", "{e}");
     assert_eq!(e["params"]["edition"], json!(d));
+    assert_eq!(e["params"]["references"], 1, "{e}");
+    // one question, naming the draft and every asset
+    let asked = w.blockers_asked();
+    assert_eq!(asked.len(), asked_before + 1, "{asked:?}");
+    let q = asked.last().unwrap();
+    assert_eq!(q[0], d);
+    assert!(assets.iter().all(|a| q.contains(a)), "{q:?}");
     assert!(!e.to_string().contains(&s.doc2), "{e}");
     assert!(w.obj(&d).is_some() && w.obj(&assets[0]).is_some());
 }
@@ -361,4 +383,17 @@ fn check_one_passes_errors_of_the_whole_call_on_unchanged() {
         assert_eq!(v["error_id"], id);
         assert_eq!(v["params"]["x"], 1, "{v}");
     }
+    // an unknown error id of the trial: `tpl.not_deletable` with the id alone as its cause
+    let h = scripted(|_| {
+        Err(
+            json!({ "error_id": "object.office_session", "description": "d",
+            "params": { "session": "secret" } })
+            .to_string(),
+        )
+    });
+    let e = crate::blocked::check_one(&h, "run", "a", &[]).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "tpl.not_deletable");
+    assert_eq!(v["params"]["cause"], "object.office_session");
+    assert!(!e.contains("secret"), "{e}");
 }

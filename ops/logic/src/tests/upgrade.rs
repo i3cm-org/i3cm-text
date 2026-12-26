@@ -1800,6 +1800,50 @@ fn a_document_of_a_draft_template_waits_for_the_edition_in_force() {
     assert_eq!(total(&answers, "documents.rejected"), 1);
 }
 
+/// More tickets than a page, the held ones on the first: the pages after it are still dropped; a
+/// ticket the trial refuses for another reason than references stays as it is.
+#[test]
+fn tickets_over_more_than_a_page_go_but_the_held_ones() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let mut tickets: Vec<String> = (0..130)
+        .map(|i| {
+            w.object(
+                &[(
+                    crate::UPGRADE_TICKET,
+                    json!({ "template": format!("t{i}"), "ticket": format!("k{i}"), "version": 1, "tries": 0 }),
+                )],
+                &[&tpl],
+            )
+        })
+        .collect();
+    tickets.sort();
+    for t in &tickets[..3] {
+        w.link(&s.doc2, "dms:Document.concerns", t);
+    }
+    w.fail_blockers(&tickets[3], Some("lock.held"));
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "held.count"), 4, "{answers:?}");
+    let left = w.in_room(&tpl, crate::UPGRADE_TICKET);
+    assert_eq!(left.len(), 4, "{left:?}");
+    for t in &tickets[..3] {
+        assert_eq!(w.obj(t).unwrap().parts[crate::UPGRADE_TICKET]["ticket"], "");
+    }
+    let locked = w.obj(&tickets[3]).unwrap();
+    assert_ne!(
+        locked.parts[crate::UPGRADE_TICKET]["ticket"],
+        "",
+        "not emptied"
+    );
+    let item = answers
+        .iter()
+        .flat_map(|a| a["held"]["items"].as_array().cloned().unwrap_or_default())
+        .find(|i| i["id"] == json!(tickets[3]))
+        .expect("the locked ticket is named");
+    assert_eq!(item["errorId"], "lock.held");
+}
+
 #[test]
 fn held_settings_are_merged_and_stay() {
     let s = setup(&Catalog::load());
@@ -2402,7 +2446,7 @@ fn a_ticket_a_live_reference_holds_is_emptied_and_named_in_held() {
     w.link(&s.doc2, "dms:Document.concerns", &tickets[0]);
     let answers = upgrade_all(w, json!({ "next": r1["next"] }));
     assert_eq!(editions(w, &t).len(), 1, "the series went over");
-    assert!(total(&answers, "held.count") >= 1, "{answers:?}");
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
     let item = answers
         .iter()
         .find_map(|a| a["held"]["items"].as_array().map(|i| i[0].clone()))
@@ -2414,7 +2458,7 @@ fn a_ticket_a_live_reference_holds_is_emptied_and_named_in_held() {
     assert_eq!(left.parts[crate::UPGRADE_TICKET]["ticket"], "", "emptied");
     // a later run asks again, names it again, and does not write the emptied ticket again
     let answers = upgrade_all(w, json!({}));
-    assert!(total(&answers, "held.count") >= 1, "{answers:?}");
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
     assert_eq!(w.obj(&tickets[0]).unwrap().version, left.version);
     // once the reference is gone, it goes
     w.unlink(&s.doc2, "dms:Document.concerns", &tickets[0]);

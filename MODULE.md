@@ -608,13 +608,14 @@ unchanged) wherever it deletes:
 - **Single deletes a caller asked for** write nothing and answer `tpl.referenced` (409,
   `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the trial's error id, such as
   `lock.held` or `object.frozen`, without the kernel's parameters): `discardDraft`, `cancelRun`
-  of a run whose selection never ended, and a run `stepRun` deletes because its selection cannot
-  be completed (the run stays, `cause` or `selectionCause` says why the selection ended).
+  of a run whose selection never ended, and a run `startRun {run}` deletes because its selection
+  cannot be completed (the run stays; `selectionCause` says why the selection ended).
   `discardDraft` asks for the draft and its assets (parts of the draft) in one question. To go
-  on, remove the reference (or have whoever holds it remove it); then the same call, or the next
-  `stepRun` or `cancelRun` of a run, deletes as asked.
-- **Errors that concern the whole call** (`order.retry`, `rights.…`, `module.…`) fail it;
-  `order.retry` goes out unchanged, and the caller repeats the call.
+  on, remove the reference (or have whoever holds it remove it); then the same call, or for a
+  run the next `startRun {run}` or `cancelRun`, deletes as asked.
+- **Errors that concern the whole call** (`order.retry`, `rights.…`, `module.…`) fail it
+  unchanged, and the caller repeats the call. Every other error id of the trial holds only the
+  object (fail closed): a batch leaves it out, a single delete answers `tpl.not_deletable`.
 - **No ids of referencing objects** go out: the module asks as its carrier, which may read objects
   the caller cannot. Whoever may delete the object lists the references with
   `GET /v1/objects/{id}/blockers`.
@@ -1384,8 +1385,8 @@ steward of its room); otherwise `tpl.not_requester`.
 - `cancelRun {run}` → `{run, cancelled}`. A run with work left gets `tpl:RunCancel` in the
   caller's own order; the next `stepRun` ends it with `outcome` `cancelled`. A run whose selection
   never ended is deleted (`deleted: true`); while a live object outside the run points at it, the
-  run stays and the call answers `tpl.referenced`; once the reference is removed, `cancelRun`
-  (or the next `stepRun`) deletes it. A run that has ended answers `cancelled: false`.
+  run stays and the call answers `tpl.referenced`; once the reference is removed, the next
+  `cancelRun` deletes it. A run that has ended answers `cancelled: false`.
 - `retryRun {run}` → `{run, done}`. A run stopped by a missing piece (`tpl:RunMissing`) goes on:
   the notes go, phase `check` starts again at `created`, the module's task goes. A run without work
   left answers `tpl.bad_run`.
@@ -1835,8 +1836,9 @@ unchanged by every operation and are not in this table.
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
 | `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
-| `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `stepRun` (a run whose selection cannot be completed), per document in `discard`, and in `held` of `upgradeStock`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
-| `tpl.not_deletable` | 409 | `discardDraft`, `cancelRun`, `stepRun`: the kernel's trial would not delete the object now; `params.cause` its error id (`lock.held`, `object.frozen`, `blockers.unavailable`, …), without the kernel's parameters |
+| `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (a run whose selection cannot be completed; `params.selectionCause` why it ended), per document in `discard`, and in `held` of `upgradeStock`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
+| `tpl.not_deletable` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (with `params.selectionCause`): the kernel's trial would not delete the object now; `params.cause` its error id (`lock.held`, `object.frozen`, `blockers.unavailable`, …), without the kernel's parameters |
+| `tpl.blockers_failed` | — | Not an answer of its own: the reason in `refused` of `discard`, in `held` of `upgradeStock` and as `cause` of `tpl.not_deletable` when the module could not read the kernel's answer to `blockers`; the object stays |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |

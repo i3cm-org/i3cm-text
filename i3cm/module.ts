@@ -119,6 +119,7 @@ export const profiles: ProfileDef[] = [
 
   /** Only for the module's carrier `system`. */
   { name: "keeper", assign: "account", rights: [
+    // K1 … K13: the rows of the table of tpl:keeper's rights in MODULE.md
     // K1 reads everything: series, editions, documents, the objects a request concerns, rooms
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
     // K2 creates the documents of a run and of a proof without content where the caller may file

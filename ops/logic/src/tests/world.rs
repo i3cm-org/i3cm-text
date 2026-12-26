@@ -254,6 +254,8 @@ pub struct World {
     deleted: RefCell<BTreeSet<String>>,
     /// Errors `blockers` answers for an id.
     blockers_fails: RefCell<BTreeMap<String, String>>,
+    /// The id lists `blockers` was asked, in order.
+    blockers_asked: RefCell<Vec<Vec<String>>>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
     changes: RefCell<BTreeMap<String, Change>>,
     /// Tickets `content-ticket` made in the open order: as in the kernel, they are rows of the
@@ -389,6 +391,7 @@ impl World {
             doomed: RefCell::new(vec![]),
             deleted: RefCell::new(BTreeSet::new()),
             blockers_fails: RefCell::new(BTreeMap::new()),
+            blockers_asked: RefCell::new(vec![]),
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
             detach_takes_failure: Cell::new(false),
@@ -561,6 +564,11 @@ impl World {
             .entry(end.into())
             .or_default()
             .push(to.into());
+    }
+
+    /// The id lists `blockers` was asked so far, in order.
+    pub fn blockers_asked(&self) -> Vec<Vec<String>> {
+        self.blockers_asked.borrow().clone()
     }
 
     /// Ends a link `link` made (as someone else would, outside the module).
@@ -911,6 +919,7 @@ impl World {
 
     /// `blockers` of module code: what would stand in the way of deleting `ids` now.
     pub(super) fn blockers(&self, who: &str, ids: &[String]) -> Result<Value, String> {
+        self.blockers_asked.borrow_mut().push(ids.to_vec());
         for id in ids {
             if let Some(e) = self.blockers_fails.borrow().get(id) {
                 return Err(kerr(e, "prepared failure"));

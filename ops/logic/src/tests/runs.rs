@@ -1411,6 +1411,49 @@ fn a_selection_that_cannot_complete_deletes_the_run_with_its_task_taken_off_firs
 }
 
 #[test]
+fn a_selection_that_cannot_complete_keeps_a_run_something_holds() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "h", 12);
+    w.tick_ms(1000);
+    let r = ok(start(&s, "N", json!({ "objects": list })));
+    w.tick_ms(0);
+    let run = run_id(&r);
+    assert_eq!(r["more"], true);
+    w.set_attr(&s.t, crate::TEMPLATE, "forType", json!("fibu:Invoice"));
+    let go_on = json!({ "objects": list, "run": run, "after": r["next"] });
+    // a live reference of someone else: `tpl.referenced`, why the selection ended as
+    // `selectionCause`, the run stays
+    w.link(&s.doc2, "dms:Document.concerns", &run);
+    let e = err(start(&s, "N", go_on.clone()));
+    assert_eq!(eid(&e), "tpl.referenced", "{e}");
+    assert!(
+        ["tpl.not_readable", "tpl.wrong_type"]
+            .contains(&e["params"]["selectionCause"].as_str().unwrap()),
+        "{e}"
+    );
+    assert!(e["params"].get("cause").is_none(), "{e}");
+    assert!(w.obj(&run).is_some());
+    w.unlink(&s.doc2, "dms:Document.concerns", &run);
+    // the trial refuses: `cause` the trial's id, `selectionCause` the selection's
+    w.fail_blockers(&run, Some("lock.held"));
+    let e = err(start(&s, "N", go_on.clone()));
+    assert_eq!(eid(&e), "tpl.not_deletable", "{e}");
+    assert_eq!(e["params"]["cause"], "lock.held");
+    assert!(e["params"]["selectionCause"].is_string(), "{e}");
+    // an error of the whole call: unchanged, nothing added
+    w.fail_blockers(&run, Some("order.retry"));
+    let e = err(start(&s, "N", go_on.clone()));
+    assert_eq!(eid(&e), "order.retry");
+    assert!(e["params"].get("selectionCause").is_none(), "{e}");
+    // nothing holds it any more: the next call deletes it
+    w.fail_blockers(&run, None);
+    let r = ok(start(&s, "N", go_on));
+    assert_eq!(r["deleted"], true, "{r}");
+    assert!(w.obj(&run).is_none());
+}
+
+#[test]
 fn a_thousand_unreadable_objects_end_the_check_of_five_thousand() {
     let s = world();
     let w = &s.w;

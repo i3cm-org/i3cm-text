@@ -30,17 +30,16 @@ pub const BLOCKERS_FAILED: &str = "tpl.blockers_failed";
 /// by object.
 const ROUNDS: usize = 3;
 
-/// The errors of the kernel's trial that concern the object asked about: the object is held, the
-/// batch goes on. Any other error (`order.retry`, `module.…`, `rights.…`, …) concerns the whole
-/// call and is passed on.
-const OBJECT_ERRORS: [&str; 6] = [
-    "object.not_found",
-    "object.frozen",
-    "room.not_empty",
-    "lock.held",
-    "blockers.unavailable",
-    REFERENCED,
-];
+/// Whether an error of the kernel's trial concerns the whole call (`order.retry`, `rights.…`,
+/// `module.…`, or a host without `blockers`) and is passed on. Every other error id holds only
+/// the object asked about (fail closed): the batch goes on without it, a single delete answers
+/// `tpl.not_deletable` with the id alone.
+fn whole_call(id: &str) -> bool {
+    id == "order.retry"
+        || id == "tpl.no_call"
+        || id.starts_with("rights.")
+        || id.starts_with("module.")
+}
 
 /// An object a batch left out, and why: `tpl.referenced` with the number of references the
 /// carrier sees (`total`) and whether there are others (`hidden`), or the error id the kernel's
@@ -162,8 +161,8 @@ fn ask(host: &dyn Host, ids: &[String], released: &[Released]) -> Result<Outcome
         Ok(a) => a,
         Err(e) => {
             return match error_id(&e) {
-                Some(i) if OBJECT_ERRORS.contains(&i.as_str()) => Ok(held(&i)),
-                Some(_) => Err(e),
+                Some(i) if whole_call(&i) => Err(e),
+                Some(i) => Ok(held(&i)),
                 None => Ok(held(BLOCKERS_FAILED)),
             };
         }
@@ -192,8 +191,8 @@ fn ask(host: &dyn Host, ids: &[String], released: &[Released]) -> Result<Outcome
 /// names every blocker, the targets named are left out and the rest is asked again (a reference
 /// from an object left out may hold another); otherwise, and after [`ROUNDS`] rounds, every
 /// remaining id is asked on its own, which is stricter (references among the ids count then).
-/// An id the kernel's answer does not clear is left out, counted in `held`: for an error of the
-/// trial that concerns the object (`blockers.unavailable`, `lock.held`, `object.frozen`, …), for
+/// An id the kernel's answer does not clear is left out, counted in `held`: for any error of the
+/// trial but those of the whole call (`blockers.unavailable`, `lock.held`, `object.frozen`, …), for
 /// an answer the module cannot read, and for an answer with blockers the carrier does not see
 /// (`more_hidden`) or that the kernel stopped counting (`total_capped`). An error that concerns the
 /// whole call (`order.retry`, `module.…`, `rights.…`) is passed on.

@@ -624,23 +624,27 @@ fn deleted_run(
     e: &str,
 ) -> Result<Value, String> {
     let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
-    // live references from outside hold the run: it stays, and the call fails (the kernel would
-    // refuse the whole call at its end) with the reason the selection ended as `cause`; a later
-    // step tries again
+    // live references from outside hold the run (the kernel would refuse the whole call at its
+    // end): it stays, and the call fails with `tpl.referenced` or `tpl.not_deletable`, the reason
+    // the selection ended as `selectionCause`; the next `startRun {run}` or `cancelRun` deletes it
+    // once nothing holds it. Errors of the whole call go on unchanged.
     crate::blocked::check_one(system, "run", run, &[]).map_err(|h| {
-        match serde_json::from_str::<Value>(&h) {
-            Ok(mut v) if v["error_id"] != "order.retry" => {
-                // `tpl.not_deletable` names the trial's error as `cause` already
-                let key = if v["params"].get("cause").is_some() {
-                    "selectionCause"
-                } else {
-                    "cause"
-                };
-                v["params"][key] = err
-                    .get("error_id")
-                    .or_else(|| err.get("errorId"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
+        let Ok(mut v) = serde_json::from_str::<Value>(&h) else {
+            return h;
+        };
+        let refusal = matches!(
+            v["error_id"].as_str(),
+            Some(crate::blocked::REFERENCED) | Some("tpl.not_deletable")
+        );
+        match v.get_mut("params").and_then(Value::as_object_mut) {
+            Some(p) if refusal => {
+                p.insert(
+                    "selectionCause".into(),
+                    err.get("error_id")
+                        .or_else(|| err.get("errorId"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                );
                 v.to_string()
             }
             _ => h,
