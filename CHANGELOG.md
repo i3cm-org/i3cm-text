@@ -1,6 +1,6 @@
 # Changelog of the module `tpl`
 
-## 0.5.0-beta.1 (unreleased)
+## 0.5.0-beta.1 (2026-12-26)
 
 For kernel 0.13.0-beta.1 or later (`minKernel` `0.13.0-beta.1`), built against the kernel tag
 `v0.13.0-beta.1` and the packages of `dms` 0.7.0-alpha.15 and `tasks` 0.8.0-alpha.3 (before:
