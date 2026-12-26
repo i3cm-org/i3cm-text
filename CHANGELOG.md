@@ -1,5 +1,22 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.2 (2026-12-26)
+
+For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An update from
+0.5.0-beta.1 needs no `upgradeStock`.
+
+**Fixed:**
+
+- **Objects deleted earlier in the same order read as gone again.** The fault shows on kernel
+  0.13.0-beta.2; on kernel 0.13.0-beta.1 nothing changes. Kernel 0.13.0-beta.2 answers module code
+  that reads an object the running order has deleted gets its state before the order,
+  marked `deleted`, where earlier kernels answered `object.not_found`; later kernels answer so only
+  modules whose `minKernel` is 0.13.0-beta.2 or later. The module's checks and
+  hooks rely on "not found" for such objects (for example after a document or a run is deleted
+  in the same order as its failure is resolved, or when another module calls an operation of
+  `tpl` after deleting its source object); the module now reads a view marked `deleted` as
+  `object.not_found` (404), so it answers on kernel 0.13.0-beta.2 as on 0.13.0-beta.1.
+
 ## 0.5.0-beta.1 (2026-12-26)
 
 For kernel 0.13.0-beta.1 or later (`minKernel` `0.13.0-beta.1`), built against the kernel tag

@@ -4,7 +4,7 @@
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
 use serde_json::Value;
-use tpl_logic::CARRIER_SYSTEM;
+use tpl_logic::{CARRIER_SYSTEM, Live};
 
 struct Tpl;
 
@@ -107,11 +107,12 @@ fn now() -> String {
 impl Guest for Tpl {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
-        let caller = Kernel(conn);
+        // an object the running order deleted reads as not found (kernel 0.13.0-beta.2)
+        let caller = Live(Kernel(conn));
         // every operation impersonates the carrier; a hook's handles are read-only, except those
         // of an `after` hook
         let system = conn.impersonate(CARRIER_SYSTEM)?;
-        let system = Kernel(&system);
+        let system = Live(Kernel(&system));
         let p = &params;
         let result = match op.as_str() {
             "request" => tpl_logic::request(&caller, &system, p, &now()),

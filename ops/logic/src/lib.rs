@@ -297,7 +297,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.series_published"
         | "tpl.referenced"
         | "tpl.not_deletable" => 409,
-        "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied" => 404,
+        "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied"
+        | "object.not_found" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"
         | "tpl.bad_asset"
@@ -401,6 +402,87 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
                 json!({ "room": MODULE_ROOM, "hint": "activate the module again" }),
             )
         })
+}
+
+/// A view the kernel's `get` returned, as the module reads it: kernel 0.13.0-beta.2 (later kernels
+/// only for a `minKernel` of at least that version) answers `get` for an object the running order deleted with its state before the order and
+/// `"deleted": true`. The module never needs that state, so such a view counts as
+/// `object.not_found`, as before; every other view passes unchanged.
+pub fn live(view: Value) -> Result<Value, String> {
+    if view.get("deleted").and_then(Value::as_bool) == Some(true) {
+        let id = view.get("id").cloned().unwrap_or(Value::Null);
+        return Err(error(
+            "object.not_found",
+            "the object was deleted in this order",
+            json!({ "id": id }),
+        ));
+    }
+    Ok(view)
+}
+
+/// A host as the module reads it: every call goes to the inner host unchanged, except that `get`
+/// passes its view through [`live`], so an object the running order deleted reads as not found.
+/// The component wraps the kernel's connections in it; the test host's handles go through it the
+/// same way. Only `get` is mapped: `ends` on an id the order deleted lists its links as they are now,
+/// so the module calls `ends` only on an object it has just read with `get`. A method added to
+/// `Host` with a default body must be delegated here too, or `Live` silently uses the default.
+pub struct Live<H>(pub H);
+
+impl<H: Host> Host for Live<H> {
+    fn me(&self) -> String {
+        self.0.me()
+    }
+    fn get(&self, id: &str) -> Result<Value, String> {
+        live(self.0.get(id)?)
+    }
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.0.ends(id, end, offset, limit)
+    }
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.0.query(type_, filter)
+    }
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        self.0.order(ops)
+    }
+    fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
+        self.0.call(op, params)
+    }
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.0.text(id, text_type)
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        self.0.rooms()
+    }
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may(id, art)
+    }
+    fn room_children(&self, room: &str, limit: u32, cursor: &str) -> Result<Value, String> {
+        self.0.room_children(room, limit, cursor)
+    }
+    fn content_ticket(&self, id: &str) -> Result<String, String> {
+        self.0.content_ticket(id)
+    }
+    fn clock_ms(&self) -> u64 {
+        self.0.clock_ms()
+    }
+    fn begin_transaction(&self, request: &Value) -> Result<Value, String> {
+        self.0.begin_transaction(request)
+    }
+    fn end_transaction(&self, id: &str, request: &Value) -> Result<Value, String> {
+        self.0.end_transaction(id, request)
+    }
+    fn rollback_transaction(&self, id: &str) -> Result<Value, String> {
+        self.0.rollback_transaction(id)
+    }
+    fn transactions(&self, request: &Value) -> Result<Value, String> {
+        self.0.transactions(request)
+    }
+    fn fail(&self, id: &str, request: &Value) -> Result<Value, String> {
+        self.0.fail(id, request)
+    }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.0.blockers(ids)
+    }
 }
 
 /// The `error_id` of an error string, if it is a JSON error object.
