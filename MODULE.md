@@ -1963,13 +1963,13 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
 repository at the tag `v0.13.0-beta.1`, the kernel the module is built against. The packer and
-`typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
+`typecat` need the published packages of `dms` (0.7.0-alpha.15) and `tasks` (0.8.0-alpha.3):
 
 ```sh
 node <base repository>/tools/typecat/pack.mjs <base repository>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz
 ```
 
 The CI does this on a tag `v<x.y.z>`, and its release job signs the package and publishes it.
@@ -1983,7 +1983,7 @@ module's catalog from the file named by `TPL_CATALOG`:
 
 ```sh
 node <base repository>/tools/typecat/typecat.mjs <base repository>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz \
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz \
   --module . --out /tmp/tpl-catalog.json
 cd ops
 TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic

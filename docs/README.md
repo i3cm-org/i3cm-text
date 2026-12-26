@@ -61,7 +61,7 @@ docs/
 
 The documentation describes what is built: the module `tpl` 0.5.0-beta.1 (see
 [CHANGELOG.md](../CHANGELOG.md)), built against the kernel tag `v0.13.0-beta.1` of [i3cm-base](https://github.com/i3cm-org/i3cm-base) and the modules
-`dms` 0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11. What comes next is described only in
+`dms` 0.7.0-alpha.15 and `tasks` 0.8.0-alpha.3. What comes next is described only in
 [next-milestone.md](next-milestone.md) and always marked as planned.
 
 i3cm is young. Interfaces, data formats and module contracts will change until 1.0. Pin exact

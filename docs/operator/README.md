@@ -33,7 +33,7 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
    Version 0.5.0-beta.1 needs kernel 0.13.0-beta.1 or later (kernel features `failures`,
    `module-transactions`, `blockers` and `clone`; a kernel without them refuses the package) and the modules `dms`
-   0.6.0-alpha.2 or later and `tasks` 0.7.0-alpha.11 or later (the versions it is built against).
+   0.7.0-alpha.15 or later and `tasks` 0.8.0-alpha.3 or later (the versions it is built against).
    The three worker packages are unchanged.
 2. **Install the module** with the kernel's `module install`. From 0.3.0-alpha.2 the package
    carries browser code (`ui/tpl/`) and page templates; the server serves them to the frame, and

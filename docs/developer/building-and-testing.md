@@ -20,8 +20,8 @@ for packing and type checks Node 22 and a checkout of
 (`v0.13.0-beta.1`, the module's `minKernel`; its `kernelFeatures` are `failures`,
 `module-transactions`, `blockers` and `clone`; the component's copy of the module interface is in
 `ops/wit/`), and the published packages of the modules it
-requires: `dms` 0.6.0-alpha.2 (`dms-0.6.0-alpha.2.tar.gz` from the releases of i3cm-dms) and
-`tasks` 0.7.0-alpha.11 (`tasks-0.7.0-alpha.11.tar.gz` from the releases of i3cm-tasks).
+requires: `dms` 0.7.0-alpha.15 (`dms-0.7.0-alpha.15.tar.gz` from the releases of i3cm-dms) and
+`tasks` 0.8.0-alpha.3 (`tasks-0.8.0-alpha.3.tar.gz` from the releases of i3cm-tasks).
 
 ## Library
 
@@ -74,7 +74,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 # target/wasm32-wasip2/release/tpl_ops.wasm
 cd ..
 node <kernel checkout>/tools/typecat/typecat.mjs <kernel checkout>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz --module . \
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz --module . \
   --out /tmp/tpl-catalog.json
 cd ops && TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 ```
@@ -146,11 +146,11 @@ Check the module against the kernel's types and pack it:
 
 ```sh
 node <kernel checkout>/tools/typecat/typecat.mjs check <kernel checkout>/types \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz --module . --server none
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz --module . --server none
 node <kernel checkout>/tools/typecat/pack.mjs <kernel checkout>/types . \
   --wasm ops/target/wasm32-wasip2/release/tpl_ops.wasm \
   --version <x.y.z> --out <dir> \
-  --module dms-0.6.0-alpha.2.tar.gz --module tasks-0.7.0-alpha.11.tar.gz
+  --module dms-0.7.0-alpha.15.tar.gz --module tasks-0.8.0-alpha.3.tar.gz
 ```
 
 ## Pages and browser components
@@ -188,7 +188,7 @@ workflow pinned to a commit, against the kernel tag `v0.13.0-beta.1`, on GitHub-
 
 1. `cargo fmt --check` in `ops/`, the library and the three workers;
 2. `typecat check` of the module against the kernel's types and the packages of `dms`
-   0.6.0-alpha.2 and `tasks` 0.7.0-alpha.11 (`module-deps`, each checked by its SHA-256);
+   0.7.0-alpha.15 and `tasks` 0.8.0-alpha.3 (`module-deps`, each checked by its SHA-256);
 3. `cargo clippy -D warnings` and the build of the component for `wasm32-wasip2`;
 4. `typecat` writes the catalog, then the Node tests (`test/module.test.mjs`, then
    `test/ui/*.test.mjs` with `I3CM_FRAME_UI` set to the kernel checkout's `ui/`), then

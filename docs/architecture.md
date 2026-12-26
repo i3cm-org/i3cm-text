@@ -220,7 +220,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-beta.1, the version of the module package |
 | Worker interface | `i3cm:worker@0.1.0` |
 | Kernel the module is built against | 0.13.0-beta.1 (`minKernel`; `kernelFeatures` `failures`, `module-transactions`, `blockers`, `clone`) |
-| Modules the package is built against | `dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11 |
+| Modules the package is built against | `dms` 0.7.0-alpha.15, `tasks` 0.8.0-alpha.3 |
 
 ## What comes next
 

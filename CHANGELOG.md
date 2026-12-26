@@ -3,7 +3,9 @@
 ## 0.5.0-beta.1 (unreleased)
 
 For kernel 0.13.0-beta.1 or later (`minKernel` `0.13.0-beta.1`), built against the kernel tag
-`v0.13.0-beta.1`. The package, the operations crates and the documentation carry 0.5.0-beta.1.
+`v0.13.0-beta.1` and the packages of `dms` 0.7.0-alpha.15 and `tasks` 0.8.0-alpha.3 (before:
+`dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11; tpl uses no profile that `dms` 0.7 renamed or
+emptied). The package, the operations crates and the documentation carry 0.5.0-beta.1.
 
 **Breaking:**
 

@@ -29,8 +29,8 @@ jobs:
       # tpl requires dms and tasks: typecat checks against their published packages, and the
       # package of tpl names them.
       module-deps: |
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.2/dms-0.6.0-alpha.2.tar.gz 40bdabcd92a79eea13a55d42e3ee44767712369528d584ffbe7af7da14aac6c7
-        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.15/dms-0.7.0-alpha.15.tar.gz 1611e4489e47114deb2b19d27af77e6639dfd3dfd6f2f0965cb0717f4ad5e685
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.8.0-alpha.3/tasks-0.8.0-alpha.3.tar.gz 8ac35ffa7008070bb9ebfa6971aa59b7c1b97349b4658a9541a7354fbafe025e
       module-wasm: tpl_ops.wasm
       lint-command: >-
         for d in . worker worker-office worker-latex; do (cd "$d" && cargo fmt --all --check) || exit 1; done
