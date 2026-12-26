@@ -267,6 +267,8 @@ pub struct World {
     deleted: RefCell<BTreeSet<String>>,
     /// Errors `blockers` answers for an id.
     blockers_fails: RefCell<BTreeMap<String, String>>,
+    /// Objects someone else writes right after every read of module code (`unsettled`).
+    unsettled: RefCell<BTreeSet<String>>,
     /// The id lists `blockers` was asked, in order.
     blockers_asked: RefCell<Vec<Vec<String>>>,
     /// What the running transaction changed, for the hooks of phase `transaction`.
@@ -404,6 +406,7 @@ impl World {
             doomed: RefCell::new(vec![]),
             deleted: RefCell::new(BTreeSet::new()),
             blockers_fails: RefCell::new(BTreeMap::new()),
+            unsettled: RefCell::new(BTreeSet::new()),
             blockers_asked: RefCell::new(vec![]),
             changes: RefCell::new(BTreeMap::new()),
             fresh_tickets: RefCell::new(BTreeSet::new()),
@@ -577,6 +580,11 @@ impl World {
             .entry(end.into())
             .or_default()
             .push(to.into());
+    }
+
+    /// From now on someone else writes `id` (a new version) right after every read of module code.
+    pub fn unsettled(&self, id: &str) {
+        self.unsettled.borrow_mut().insert(id.into());
     }
 
     /// The id lists `blockers` was asked so far, in order.
@@ -2916,6 +2924,19 @@ impl World {
                 if k == CLONED_FROM || cat.ref_no_clone(&x.types, k) {
                     continue;
                 }
+                // as the kernel: a `@partOf` link is no link taken over; a cloned part hangs at
+                // the clone of its whole, and a link to another whole is not taken
+                if cat.part_refs.iter().any(|r| r == k) {
+                    let kept: Vec<String> = targets
+                        .iter()
+                        .filter(|t| whole.as_ref() == Some(*t))
+                        .cloned()
+                        .collect();
+                    if !kept.is_empty() {
+                        refs.push((k.clone(), kept));
+                    }
+                    continue;
+                }
                 let mut kept = vec![];
                 for t in targets {
                     if order.iter().any(|(o, _)| o == t) {
@@ -4107,7 +4128,14 @@ impl Host for Handle<'_> {
         if let Some(e) = self.w.get_fails.borrow().get(id) {
             return Err(kerr(e, "prepared failure"));
         }
-        self.w.view(&self.who, id)
+        let v = self.w.view(&self.who, id);
+        // someone else writes the object right after every read of it
+        if self.w.unsettled.borrow().contains(id)
+            && let Some(o) = self.w.st.borrow_mut().objects.get_mut(id)
+        {
+            o.version += 1;
+        }
+        v
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         self.w.note(&self.who, "ends", &format!("{id} {end}"));

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::catalog::Catalog;
-use super::rooms::{err, ok, series};
+use super::rooms::{asset_of, err, ok};
 use super::spec::{AUTHOR, GUARD, eid, world};
 use super::world::{ROOT, World};
 use crate::{ASSET, DOCUMENT, EDITION, GENERATED, Host, RENDERING, RUN, TASK};
@@ -201,28 +201,59 @@ fn a_clone_of_a_document_leaves_the_rendering_and_the_generated_mark_out() {
 
 #[test]
 fn a_clone_that_lacks_something_or_does_not_say_is_refused() {
-    let copy = crate::edition::Copy {
+    let copy = crate::edition::EditionCopy {
         ops: vec![],
         cloned: true,
         local: "c".into(),
+        parts: 1,
     };
-    let answer = json!({ "c": "x", "cloned": { "c": { "from": "e", "parts": 0,
-        "omitted": { "unreadable": 1, "deletedLinks": [], "noClone": [] } } } });
-    let e = copy.check(Ok(answer)).unwrap_err();
-    assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.copy_incomplete"));
+    let answer = |parts: u64, unreadable: u64, no_clone: Value, deleted: Value| {
+        json!({ "c": "x", "cloned": { "c": { "from": "e", "parts": parts,
+            "omitted": { "unreadable": unreadable, "deletedLinks": deleted, "noClone": no_clone } } } })
+    };
+    let reason = |r: Result<Value, String>| -> String {
+        let e: Value = serde_json::from_str(&r.unwrap_err()).unwrap();
+        assert_eq!(e["error_id"], "tpl.copy_incomplete", "{e}");
+        e["params"]["reason"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        reason(copy.check(Ok(answer(1, 1, json!([]), json!([]))))),
+        "unreadable"
+    );
+    assert_eq!(
+        reason(copy.check(Ok(answer(2, 0, json!([]), json!([]))))),
+        "parts"
+    );
+    assert_eq!(
+        reason(copy.check(Ok(answer(0, 0, json!([]), json!([]))))),
+        "parts"
+    );
+    assert_eq!(
+        reason(copy.check(Ok(answer(1, 0, json!(["x:Facet"]), json!([]))))),
+        "leftOut"
+    );
+    assert_eq!(
+        reason(copy.check(Ok(answer(1, 0, json!([]), json!(["topic"]))))),
+        "leftOut"
+    );
+    assert!(copy.check(Ok(answer(1, 0, json!([]), json!([])))).is_ok());
     let e = copy
         .check(Err(
             json!({ "error_id": "clone.too_many_parts", "params": { "max": 10000 } }).to_string(),
         ))
         .unwrap_err();
     assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.too_many_assets"));
-    // an answer that does not say what the clone left out: fail closed
-    let e = copy.check(Ok(json!({ "c": "x" }))).unwrap_err();
-    assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.order_result"));
-    let fine = json!({ "c": "x", "cloned": { "c": { "omitted": { "unreadable": 0 } } } });
-    assert!(copy.check(Ok(fine)).is_ok());
+    // an answer that does not say what the clone took and left out: fail closed
+    for broken in [
+        json!({ "c": "x" }),
+        json!({ "c": "x", "cloned": { "c": { "omitted": { "unreadable": 0 } } } }),
+        json!({ "c": "x", "cloned": { "c": { "parts": 1, "omitted": { "unreadable": 0, "noClone": [] } } } }),
+    ] {
+        let e = copy.check(Ok(broken)).unwrap_err();
+        assert_eq!(crate::error_id(&e).as_deref(), Some("tpl.order_result"));
+    }
     // a copy part by part has no such answer
-    let parts = crate::edition::Copy {
+    let parts = crate::edition::EditionCopy {
         cloned: false,
         ..copy
     };
@@ -310,18 +341,58 @@ fn clone_as_new_needs_write_on_the_copy() {
     assert_eq!(w.snapshot_ids(), before, "nothing written");
 }
 
-/// A clone that would leave out something the author cannot read (here an asset's link to a
-/// series in a room the author does not read) is refused, and nothing is written.
+/// A clone that would not be the whole edition is refused and writes nothing: a part the author
+/// cannot read (a hidden asset), and a part the edition's list of assets does not name.
 #[test]
-fn a_copy_that_would_lack_what_the_author_cannot_read_is_refused() {
+fn a_copy_that_would_not_be_the_whole_edition_is_refused() {
     let s = world(&Catalog::load());
     let w = &s.w;
-    let secret = w.add_room("secret", ROOT);
-    let (other, _) = series(w, &secret, "Secret");
-    w.link(&s.asset, "tpl:Asset.template", &other);
+    let hidden = asset_of(w, &s.e, "font.otf");
+    w.hide(&hidden);
     let before = w.snapshot_ids();
     let e = err(w.call(AUTHOR, "draft", json!({ "template": s.t })));
     assert_eq!(eid(&e), "tpl.copy_incomplete", "{e}");
+    assert_eq!(e["params"]["reason"], "unreadable", "{e}");
     assert_eq!(e["params"]["unreadable"], 1);
+    assert_eq!(w.snapshot_ids(), before);
+    // a part of the edition outside its list of assets
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let stray = w.object(&[(ASSET, json!({ "name": "stray.png" }))], &[]);
+    w.set_whole(&stray, &s.e);
+    let e = err(w.call(AUTHOR, "draft", json!({ "template": s.t })));
+    assert_eq!(eid(&e), "tpl.copy_incomplete", "{e}");
+    assert_eq!(e["params"]["reason"], "parts", "{e}");
+    assert_eq!(e["params"]["expected"], 1);
+}
+
+/// Something written to the source between the module's read and its order (a type attached):
+/// `proof` and `cloneAsNew` expect the source as it was read and fail with `version.changed`,
+/// instead of cloning what came meanwhile onto the copy.
+#[test]
+fn proof_and_clone_as_new_expect_the_source_as_it_was_read() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let d = id(
+        &ok(w.call(AUTHOR, "draft", json!({ "template": s.t }))),
+        "edition",
+    );
+    w.assign(AUTHOR, "dms:clerk", None);
+    w.assign(AUTHOR, "tpl:issuer", Some(ROOT));
+    w.assign(AUTHOR, "tpl:user", Some(&w.room("tpl")));
+    w.unsettled(&d);
+    let before = w.snapshot_ids();
+    let e = err(w.call(
+        AUTHOR,
+        "proof",
+        json!({ "template": s.t, "room": s.docs, "object": s.doc }),
+    ));
+    assert_eq!(eid(&e), "version.changed", "{e}");
+    let e = err(w.call(
+        AUTHOR,
+        "cloneAsNew",
+        json!({ "edition": d, "name": "Copy" }),
+    ));
+    assert_eq!(eid(&e), "version.changed", "{e}");
     assert_eq!(w.snapshot_ids(), before);
 }

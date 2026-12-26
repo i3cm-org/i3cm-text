@@ -37,9 +37,11 @@ that commit.
   one operation, without content tickets; the link to the series comes in the same order.
   `draft` and `proof` keep the kernel's link `clonedFrom` to the source; `cloneAsNew` ends it (with
   `write` on the copy), so that the source can still be deleted. A clone that would lack
-  something the caller cannot read (a type, a part, the target of a link) is refused with the new
-  error `tpl.copy_incomplete` (409, `unreadable`) and writes nothing; so is an answer that does not
-  say what the clone left out. An edition or asset that carries a type of another module (a task)
+  something the caller cannot read (a type, a part, the target of a link), took along another
+  number of parts than the assets read, or left out a type or a link is refused with the new error
+  `tpl.copy_incomplete` (409, `reason` `unreadable`, `parts` or `leftOut`) and writes nothing; an
+  answer that does not say is `tpl.order_result`. `proof` and `cloneAsNew` expect the source as
+  they read it (`version.changed` otherwise). An edition or asset that carries a type of another module (a task)
   is copied part by part as before, with the module's types only, since a clone would take that
   type along.
 - **Clones made past the module** are held to the rules of an edition: without the link to a
@@ -89,7 +91,8 @@ that commit.
   points at it) instead of `integrity.violated`.
 - **Pages:** texts for `tpl.referenced`, `tpl.blockers_failed`, `blockers.unavailable`,
   `lock.held`, `object.frozen`, `object.not_found` and `room.not_empty` in the refusals of
-  `discard`, and for `tpl.copy_incomplete`.
+  `discard`. The text for `tpl.copy_incomplete` is ready for when pages call `draft`, `proof` or
+  `cloneAsNew`; none does yet.
 - **Tests:** the test host models the kernel's refusal at the end of an operation and `blockers`;
   new tests for batches with a held object, the module's own links released, unreadable answers
   and errors of `blockers`.

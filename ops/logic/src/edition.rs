@@ -123,22 +123,28 @@ fn room_of(view: &Value) -> Result<String, String> {
 }
 
 /// A copy of an edition: the operations, and how to read the answer of their order.
-pub(crate) struct Copy {
+pub(crate) struct EditionCopy {
     pub ops: Vec<Value>,
     /// Whether the copy is the kernel's `clone` (else made part by part).
     pub cloned: bool,
     pub local: String,
+    /// The parts the clone takes along: the assets the source had when it was read.
+    pub parts: u64,
 }
 
-/// Whether a view carries an explicit type other than `own`.
+/// Whether a view carries an explicit type other than `own`, or does not say which types it
+/// carries (then it counts as one that does). It relies on the reader seeing every type of the
+/// object: the module reads as its carrier, which reads every type in `root`. A type of another
+/// module marked `@noClone` would be left out by the kernel and could later be cloned past; for
+/// now every such type means a copy part by part.
 fn foreign_types(view: &Value, own: &str) -> bool {
-    view.get("types")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let Some(types) = view.get("types").and_then(Value::as_array) else {
+        return true;
+    };
+    types
+        .iter()
         .filter(|t| t.get("implied").and_then(Value::as_bool) != Some(true))
-        .filter_map(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)))
-        .any(|t| t != own)
+        .any(|t| t.as_str().or_else(|| t.get("type").and_then(Value::as_str)) != Some(own))
 }
 
 /// The operations that copy edition `source` into a new edition `local` of the series `series`
@@ -151,7 +157,7 @@ fn foreign_types(view: &Value, own: &str) -> bool {
 /// task someone put on it) is copied part by part instead, with only the module's own types: the
 /// technique, data rule, title pattern, the texts `description` and `sample`, the content by a
 /// ticket of `tickets` (the identity of the order), and every asset with its name, role and
-/// content. Check the answer with [`Copy::check`].
+/// content. Check the answer with [`EditionCopy::check`].
 pub(crate) fn copy_ops(
     tickets: &dyn Host,
     system: &dyn Host,
@@ -160,7 +166,7 @@ pub(crate) fn copy_ops(
     series: &str,
     local: &str,
     values: Map<String, Value>,
-) -> Result<Copy, String> {
+) -> Result<EditionCopy, String> {
     let view = system.get(source)?;
     if truncated(&view, "assets") || refs(&view, "assets").len() > MAX_COPY_ASSETS {
         return Err(too_many_assets());
@@ -176,10 +182,11 @@ pub(crate) fn copy_ops(
         if !values.is_empty() {
             clone["types"] = json!({ EDITION: values });
         }
-        return Ok(Copy {
+        return Ok(EditionCopy {
             ops: vec![clone, link],
             cloned: true,
             local: local.into(),
+            parts: assets.len() as u64,
         });
     }
     let mut fields = Map::new();
@@ -221,10 +228,11 @@ pub(crate) fn copy_ops(
             ops.push(content_op(&al, &tickets.content_ticket(aid)?, a));
         }
     }
-    Ok(Copy {
+    Ok(EditionCopy {
         ops,
         cloned: false,
         local: local.into(),
+        parts: assets.len() as u64,
     })
 }
 
@@ -251,10 +259,14 @@ fn too_many_assets() -> String {
     )
 }
 
-impl Copy {
-    /// The answer of the order with the copy. A clone that left out something the caller cannot
-    /// read (a type, a part, a link target), or whose answer does not say, is refused, and the
-    /// operation writes nothing; the kernel's bound of parts answers `tpl.too_many_assets`.
+impl EditionCopy {
+    /// The answer of the order with the copy. A clone that is not the whole edition as it was
+    /// read is refused with `tpl.copy_incomplete`, and the operation writes nothing: it left out
+    /// something the caller cannot read (a type, a part, a link target; `reason: "unreadable"`),
+    /// took along another number of parts than the assets read (a part added meanwhile, a part at
+    /// a deeper level; `reason: "parts"`), or left out a type or a link (`reason: "leftOut"`). An
+    /// answer that does not say is `tpl.order_result`; the kernel's bound of parts answers
+    /// `tpl.too_many_assets`.
     pub(crate) fn check(&self, result: Result<Value, String>) -> Result<Value, String> {
         let r = match result {
             Err(e) if error_id(&e).as_deref() == Some("clone.too_many_parts") => {
@@ -265,23 +277,50 @@ impl Copy {
         if !self.cloned {
             return Ok(r);
         }
-        let unreadable = r
-            .pointer(&format!("/cloned/{}/omitted/unreadable", self.local))
-            .and_then(Value::as_u64);
-        match unreadable {
-            Some(0) => Ok(r),
-            Some(n) => Err(error(
+        let Some(c) = r.pointer(&format!("/cloned/{}", self.local)) else {
+            return Err(self.no_report());
+        };
+        let unreadable = c.pointer("/omitted/unreadable").and_then(Value::as_u64);
+        let parts = c.get("parts").and_then(Value::as_u64);
+        let listed = |k: &str| {
+            c.pointer(&format!("/omitted/{k}"))
+                .and_then(Value::as_array)
+        };
+        let (Some(unreadable), Some(parts), Some(no_clone), Some(deleted)) =
+            (unreadable, parts, listed("noClone"), listed("deletedLinks"))
+        else {
+            return Err(self.no_report());
+        };
+        let incomplete = |reason: &str, extra: Value| {
+            let mut p = json!({ "reason": reason,
+                "hint": "ask whoever keeps the template for read on all of the edition, or call again" });
+            if let (Some(p), Some(x)) = (p.as_object_mut(), extra.as_object()) {
+                p.extend(x.clone());
+            }
+            Err(error(
                 "tpl.copy_incomplete",
-                "the edition holds something you may not read; the copy would lack it",
-                json!({ "unreadable": n,
-                    "hint": "ask whoever keeps the template for read on all of the edition" }),
-            )),
-            None => Err(error(
-                "tpl.order_result",
-                "the kernel did not report what the copy left out",
-                json!({ "ref": self.local }),
-            )),
+                "the copy of the edition would not be the whole edition",
+                p,
+            ))
+        };
+        if unreadable > 0 {
+            return incomplete("unreadable", json!({ "unreadable": unreadable }));
         }
+        if parts != self.parts {
+            return incomplete("parts", json!({ "parts": parts, "expected": self.parts }));
+        }
+        if !no_clone.is_empty() || !deleted.is_empty() {
+            return incomplete("leftOut", json!({}));
+        }
+        Ok(r)
+    }
+
+    fn no_report(&self) -> String {
+        error(
+            "tpl.order_result",
+            "the kernel did not report what the copy left out",
+            json!({ "ref": self.local }),
+        )
     }
 }
 
@@ -604,7 +643,9 @@ pub fn proof(
     ops.extend(doc);
     let checked = findings(system, &draft, &draft_id)?;
     let r =
-        copy.check(system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } })))?;
+        // the draft as it was read: a type attached meanwhile is not cloned onto the proof
+        copy.check(system.order(&json!({ "ops": ops,
+            "expectVersions": { id: version(&view), draft_id.as_str(): version(&draft) } })))?;
     Ok(
         json!({ "document": created(&r, &local_d)?, "edition": created(&r, &local_e)?,
         "state": prepared.state(), "findings": checked }),
@@ -657,6 +698,9 @@ pub fn clone_as_new(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
         // source from being deleted (ending it needs write on the copy)
         ops.push(json!({ "op": "unlink", "id": local_e, "end": "clonedFrom" }));
     }
-    let r = copy.check(caller.order(&Value::Array(ops)))?;
+    // the edition as it was read: a type attached meanwhile is not cloned along
+    let r = copy.check(
+        caller.order(&json!({ "ops": ops, "expectVersions": { source: version(&edition) } })),
+    )?;
     Ok(json!({ "template": created(&r, &local_t)?, "edition": created(&r, &local_e)? }))
 }

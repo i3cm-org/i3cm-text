@@ -592,10 +592,14 @@ mark what a copy leaves out (`@noClone`): `template` (the order names the series
 `proof` (`proof` gives it anew) and `legacyHash`. The copy of `draft` and `proof` keeps the
 kernel's link `clonedFrom` to its source (a frozen proof does not hold its draft back);
 `cloneAsNew` ends it in the same order, so that the new series stands on its own and its source
-can still be deleted; ending it needs `write` on the copy (`tpl:author` holds it). A clone that
-would lack something the caller cannot read (a type, a part or the target of a link) is refused
-with `tpl.copy_incomplete`, as is an answer of the kernel that does not say what it left out
-(`tpl.order_result`); nothing is written. More than 100 assets are `tpl.too_many_assets` before
+can still be deleted; ending it needs `write` on the copy (`tpl:author` holds it). A clone that is
+not the whole edition as the module read it is refused with `tpl.copy_incomplete` and nothing is
+written: it would lack something the caller cannot read, a type, a part or the target of a link
+(`reason: "unreadable"`), it took along another number of parts than the assets read (a part
+added meanwhile, `reason: "parts"`), or it left out a type or a link (`reason: "leftOut"`). An
+answer of the kernel that does not say is `tpl.order_result`. `proof` and `cloneAsNew` expect the
+source in the version they read: something written to it meanwhile fails the call with
+`version.changed`; call again. More than 100 assets are `tpl.too_many_assets` before
 the order.
 
 A clone takes over every type of its source. An edition or an asset that carries a type of
@@ -1903,7 +1907,7 @@ unchanged by every operation and are not in this table.
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |
 | `tpl.bad_asset` | 422 | An asset cannot be read or has no name |
 | `tpl.too_many_assets` | 422 | More than 100 assets |
-| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the clone would lack something the caller cannot read, a type, a part or the target of a link (`params.unreadable`, a count); nothing is written |
+| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the clone would not be the whole edition; `params.reason` `unreadable` (something the caller cannot read, a type, a part or the target of a link; `params.unreadable` a count), `parts` (another number of parts than the assets read; `params.parts`, `params.expected`) or `leftOut` (a type or link left out); nothing is written |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation is not in `dataOperations` of the tenant's `tpl:Config` |
 | `tpl.no_data` | 422 | No data on a rendering (`renderInput`, the hook `checkRendering`) |

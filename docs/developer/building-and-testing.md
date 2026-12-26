@@ -110,7 +110,8 @@ with `object.referenced`, and `blockers` answers the same as a trial without fai
 over types, values, texts, content, the links held and the parts, leaves out what the catalog
 marks (`@noClone`, `@notClonable`, facets marked `@noFreeze` or named by a filter), links only the
 clone to its source (`clonedFrom`, which `unlink` ends with `write` on the clone; `link` on it is
-`reference.kernel_managed`), takes over only the texts of the types taken over, counts what the
+`reference.kernel_managed`), hangs cloned parts at the clone of their whole without taking
+`@partOf` links over, takes over only the texts of the types taken over, counts what the
 caller cannot read one by one (a part readable through its whole counts as readable), checks
 required values of the cloned objects on the end state (`value.required`), runs the `create`
 hooks with `clonedFrom`, and answers `cloned` with `omitted`.
@@ -130,7 +131,7 @@ Test groups (files in `ops/logic/src/tests/`):
 | `flow.rs` | the operations against the fake `Host`: data rules, given data, titles, hashes, worker choice, the drone's operations |
 | `spec.rs` | documents end to end against `World`: request with the edition in force, drone, the kernel's failure count and the task, the failure list, `state`, `retry`, `discard`, `runState`, freezing, every row of `tpl:keeper` |
 | `blocked.rs` | deleting while live references protect their target: the batch split over a scripted `blockers`, `discard` leaving out held documents, the module's own links released in the same order, the kernel's refusal at the end of an order, `discardDraft` refused with `tpl.referenced` |
-| `clones.rs` | copies by the kernel's `clone`: `draft`, `proof` and `cloneAsNew` with their assets and the link `clonedFrom`, an edition or asset with a task copied part by part, `write` needed to end `clonedFrom`, clones made past the module held to the rules of an edition, types that cannot be cloned, facets a clone of a document leaves out, `tpl.copy_incomplete` |
+| `clones.rs` | copies by the kernel's `clone`: `draft`, `proof` and `cloneAsNew` with their assets and the link `clonedFrom`, the source expected as it was read (`unsettled` writes an object after every read), an edition or asset with a task copied part by part, `write` needed to end `clonedFrom`, clones made past the module held to the rules of an edition, types that cannot be cloned, facets a clone of a document leaves out, `tpl.copy_incomplete` |
 | `editions.rs` | series and editions: `draft`, `check`, `publish`, `discardDraft`, `retire`, `revive`, `proof`, `cloneAsNew`, and the transaction hooks `checkEdition` and `checkTemplate` against writes made directly through the API |
 | `runs.rs` | batch runs: `startRun` (selection over several calls, a lost answer), `stepRun` (phases `check` and `create`, portions, a step repeated), the kernel's count of failed steps, `retryRun`, `cancelRun`, `runState`, the hooks on runs, the mark on every document |
 | `own_rights.rs` | the caller's order of `request`, `tpl:issuer`, `room`, `data`, the mark of a requesting module and its filter, the hooks `guardRendering` and `checkRendering`, a rendering attached by hand by an account the tenant gave `write` on it, `discard` with the carrier or the caller |
