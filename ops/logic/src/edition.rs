@@ -362,9 +362,14 @@ pub fn discard_draft(
         return Err(no_draft(id));
     };
     let draft = system.get(&draft_id)?;
-    // live references from outside hold the draft (the kernel would refuse the whole call at its
-    // end): `tpl.referenced`, before anything is written
-    crate::blocked::check_one(system, "edition", &draft_id, &[])?;
+    // live references from outside hold the draft or one of its assets (the kernel would refuse
+    // the whole call at its end): `tpl.referenced`, before anything is written. The assets are
+    // parts of the draft (`@partOf`) and would be asked with it; they are named all the same, as
+    // the order deletes them by name.
+    let doomed: Vec<String> = std::iter::once(draft_id.clone())
+        .chain(refs(&draft, "assets"))
+        .collect();
+    crate::blocked::check_set(system, "edition", &draft_id, &doomed, &[])?;
     let mut ops = vec![hold(id)];
     for a in refs(&draft, "assets") {
         ops.push(json!({ "op": "delete", "id": a }));

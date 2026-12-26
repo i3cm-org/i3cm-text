@@ -172,10 +172,7 @@ fn an_error_of_the_whole_call_is_passed_on() {
         let e = crate::blocked::together(&h, "a", &ids(&["a"]), &[]).unwrap_err();
         assert_eq!(crate::error_id(&e).as_deref(), Some(id));
     }
-    // a single delete: order.retry unchanged, anything else without the kernel's parameters
-    let h = scripted(|_| Err(kerr("order.retry")));
-    let e = crate::blocked::check_one(&h, "run", "a", &[]).unwrap_err();
-    assert_eq!(crate::error_id(&e).as_deref(), Some("order.retry"));
+    // a single delete: an error of the object (here `lock.held`) without the kernel's parameters
     let h = scripted(|_| {
         Err(json!({ "error_id": "lock.held", "description": "", "params": { "holders": ["secret"] } })
             .to_string())
@@ -328,4 +325,40 @@ fn discard_draft_refuses_while_a_live_reference_holds_the_draft() {
     ));
     ok(w.call(AUTHOR, "discardDraft", json!({ "template": s.t })));
     assert!(w.obj(&d).is_none());
+}
+
+/// `discardDraft` asks for the draft and its assets together: a live reference of someone else to
+/// an asset refuses the call before anything is written, not the kernel at its end.
+#[test]
+fn discard_draft_refuses_while_a_live_reference_holds_an_asset() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let t = ok(w.call(
+        AUTHOR,
+        "draft",
+        json!({ "template": s.t, "engine": "typst", "output": "pdf" }),
+    ));
+    let d = t["edition"].as_str().unwrap().to_string();
+    let view = w.handle(GUARD).get(&d).unwrap();
+    let assets = crate::view::refs(&view, "assets");
+    assert!(!assets.is_empty(), "the draft has its copied assets");
+    w.link(&s.doc2, "dms:Document.concerns", &assets[0]);
+    let e = err(w.call(AUTHOR, "discardDraft", json!({ "template": s.t })));
+    assert_eq!(eid(&e), "tpl.referenced", "{e}");
+    assert_eq!(e["params"]["edition"], json!(d));
+    assert!(!e.to_string().contains(&s.doc2), "{e}");
+    assert!(w.obj(&d).is_some() && w.obj(&assets[0]).is_some());
+}
+
+#[test]
+fn check_one_passes_errors_of_the_whole_call_on_unchanged() {
+    for id in ["rights.denied", "module.read_only", "order.retry"] {
+        let h = scripted(|_| {
+            Err(json!({ "error_id": id, "description": "d", "params": { "x": 1 } }).to_string())
+        });
+        let e = crate::blocked::check_one(&h, "run", "a", &[]).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["error_id"], id);
+        assert_eq!(v["params"]["x"], 1, "{v}");
+    }
 }

@@ -563,6 +563,21 @@ impl World {
             .push(to.into());
     }
 
+    /// Ends a link `link` made (as someone else would, outside the module).
+    pub fn unlink(&self, from: &str, end: &str, to: &str) {
+        if let Some(v) = self
+            .st
+            .borrow_mut()
+            .objects
+            .get_mut(from)
+            .unwrap()
+            .refs
+            .get_mut(end)
+        {
+            v.retain(|t| t != to);
+        }
+    }
+
     pub fn set_text(&self, id: &str, text_type: &str, text: &str) {
         self.st
             .borrow_mut()

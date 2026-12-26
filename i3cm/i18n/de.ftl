@@ -175,5 +175,7 @@ tpl-refused-tpl-blockers_failed = Die Antwort des Kerns, ob das Dokument gelösc
 tpl-refused-blockers-unavailable = Der Kern kann nicht sagen, was das Dokument hält, ohne Objekte zu nennen, die Sie nicht lesen dürfen; eine Administratorin oder einen Administrator fragen.
 tpl-refused-lock-held = Jemand arbeitet gerade an dem Dokument; später erneut versuchen.
 tpl-refused-object-frozen = Das Dokument ist eingefroren und wird nicht gelöscht.
+tpl-refused-object-not_found = Das Dokument ist schon gelöscht.
+tpl-refused-room-not_empty = Der Raum enthält noch Objekte und wird nicht gelöscht.
 tpl-refused-tpl-not_retryable = Ohne Daten: kein neuer Versuch möglich. Dokument verwerfen; wer es braucht, fordert es neu an.
 tpl-refused-tpl-no_current = Die Vorlage hat keine gültige Ausgabe.

@@ -456,11 +456,14 @@ pub fn fail_rejected_op(
         }
     }
     // a state live references point at stays (the kernel would refuse the whole run of the
-    // schedule at its end); the next minute asks again
-    let split = crate::blocked::split(system, &ops, &[])?;
-    let free = split.free;
-    if !split.held.is_empty() {
-        out["held"] = json!(split.held.len());
+    // schedule at its end); the next minute asks again. The reporting above stays whatever the
+    // question meets: an error of the whole question leaves every state, counted as held
+    let (free, held) = match crate::blocked::split(system, &ops, &[]) {
+        Ok(s) => (s.free, s.held.len()),
+        Err(_) => (vec![], ops.len()),
+    };
+    if held > 0 {
+        out["held"] = json!(held);
     }
     if !free.is_empty() {
         let ops: Vec<Value> = free

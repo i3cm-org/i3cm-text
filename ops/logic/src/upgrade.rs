@@ -2105,20 +2105,22 @@ fn take_tickets(
 /// held ticket back then); one refused after all is taken anew (`tries`).
 ///
 /// A ticket live references point at stays (the kernel would refuse the whole call): it is
-/// emptied, so that it is never used again, and named in `held`; one the kernel's trial refuses
-/// otherwise stays as it is, named in `held` too.
+/// emptied, so that it is never used again (`ticket_object` passes an empty ticket over), and
+/// named in `held`. One the kernel's trial refuses for another reason (`lock.held`, …) stays as
+/// it is, named in `held` too: emptying it could fail for the same reason. If it is used again,
+/// the kernel refuses the used-up ticket and the module takes a new one (`tries`).
 fn drop_tickets(system: &dyn Host, run: &mut Run, template: Option<&str>) -> Result<(), String> {
-    let q = match template {
+    let mut q = match template {
+        // one answer (`equals` pages not): the tickets of one template
         Some(t) => json!({ "equals": { "template": t } }),
         None => json!({ "where": "", "limit": 100 }),
     };
-    // a page at a time; what is deleted is not found again
-    let mut held: BTreeSet<String> = BTreeSet::new();
+    // page by page: a page of tickets that stay does not stop the pages after it
     for _ in 0..20 {
-        let ids: Vec<String> = items(&system.query(UPGRADE_TICKET, &q)?)
+        let page = system.query(UPGRADE_TICKET, &q)?;
+        let ids: Vec<String> = items(&page)
             .iter()
             .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
-            .filter(|id| !held.contains(id))
             .collect();
         let split = crate::blocked::split(system, &ids, &[])?;
         run.report.hold(Step::Templates, &split.held);
@@ -2128,17 +2130,28 @@ fn drop_tickets(system: &dyn Host, run: &mut Run, template: Option<&str>) -> Res
             .map(|id| json!({ "op": "delete", "id": id }))
             .collect();
         for h in &split.held {
-            if h.reason == crate::blocked::REFERENCED {
+            // an emptied ticket is asked again (it goes once nothing holds it), not written again
+            let emptied = || {
+                system
+                    .get(&h.id)
+                    .ok()
+                    .and_then(|v| attr(&v, UPGRADE_TICKET, "ticket").map(str::is_empty))
+                    .unwrap_or(true)
+            };
+            if h.reason == crate::blocked::REFERENCED && !emptied() {
                 ops.push(json!({ "op": "update", "id": h.id, "types": { UPGRADE_TICKET: { "ticket": "" } } }));
             }
-            held.insert(h.id.clone());
         }
-        if ops.is_empty() {
-            break;
+        if !ops.is_empty() {
+            system.order(&json!(ops))?;
         }
-        system.order(&json!(ops))?;
-        if split.free.is_empty() {
-            break;
+        match page
+            .get("next")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+        {
+            Some(n) => q["after"] = json!(n),
+            None => break,
         }
     }
     Ok(())

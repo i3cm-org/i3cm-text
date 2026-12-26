@@ -272,24 +272,30 @@ pub fn together(
 /// `tpl.referenced` (409) with the number of references the carrier sees and whether there are
 /// others, or `tpl.not_deletable` (409) with the error id of the kernel's trial as `cause`
 /// (`object.frozen`, `room.not_empty`, `lock.held`, `blockers.unavailable`, …), without the
-/// kernel's parameters. `order.retry` goes on unchanged: the caller repeats the call. `what`
-/// names the object in the error (`edition`, `run`, …).
+/// kernel's parameters. An error that concerns the whole call (`order.retry`, `rights.…`,
+/// `module.…`) goes on unchanged. `what` names the object in the error (`edition`, `run`, …).
 pub fn check_one(
     host: &dyn Host,
     what: &str,
     id: &str,
     released: &[Released],
 ) -> Result<(), String> {
-    match together(host, id, &[id.to_string()], released) {
-        Ok(None) => Ok(()),
-        Ok(Some(h)) if h.reason == REFERENCED => Err(referenced(what, id, h.total, h.hidden)),
-        Ok(Some(h)) => Err(not_deletable(what, id, &h.reason)),
-        Err(e) if error_id(&e).as_deref() == Some("order.retry") => Err(e),
-        Err(e) => Err(not_deletable(
-            what,
-            id,
-            &error_id(&e).unwrap_or_else(|| BLOCKERS_FAILED.into()),
-        )),
+    check_set(host, what, id, &[id.to_string()], released)
+}
+
+/// [`check_one`] for `id` with what goes in the same order (the assets of a draft): one
+/// question for all of `ids`, answered at `id`.
+pub fn check_set(
+    host: &dyn Host,
+    what: &str,
+    id: &str,
+    ids: &[String],
+    released: &[Released],
+) -> Result<(), String> {
+    match together(host, id, ids, released)? {
+        None => Ok(()),
+        Some(h) if h.reason == REFERENCED => Err(referenced(what, id, h.total, h.hidden)),
+        Some(h) => Err(not_deletable(what, id, &h.reason)),
     }
 }
 

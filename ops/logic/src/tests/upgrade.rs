@@ -1801,6 +1801,71 @@ fn a_document_of_a_draft_template_waits_for_the_edition_in_force() {
 }
 
 #[test]
+fn held_settings_are_merged_and_stay() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let s1 = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["sales:invoiceData"] }))],
+        &[&tpl],
+    );
+    let s2 = w.object(
+        &[(SETTINGS, json!({ "dataOperations": ["crm:contactData"] }))],
+        &[&tpl],
+    );
+    w.link(&s.doc2, "dms:Document.concerns", &s2);
+    let answers = upgrade_all(w, json!({}));
+    assert_eq!(total(&answers, "config.merged"), 2);
+    assert_eq!(total(&answers, "config.removed"), 1);
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+    assert!(w.obj(&s1).is_none() && w.obj(&s2).is_some());
+    let cfg = w.in_room(&tpl, CONFIG);
+    assert_eq!(
+        w.obj(&cfg[0]).unwrap().parts[CONFIG]["dataOperations"],
+        json!(["sales:invoiceData", "crm:contactData"])
+    );
+}
+
+#[test]
+fn the_room_tpl_active_the_kernels_trial_refuses_is_kept_as_held() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.fail_blockers(&active, Some("blockers.unavailable"));
+    let answers = upgrade_through(w, json!({}));
+    assert_eq!(w.rooms_named("active").len(), 1);
+    let kept = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
+        .expect("a call names the kept room");
+    assert_eq!(kept["held"], true, "{kept}");
+    assert_eq!(total(&answers, "held.count"), 1, "{answers:?}");
+}
+
+#[test]
+fn fail_rejected_keeps_a_held_state_and_its_reporting_survives_an_error_of_the_question() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    let states: Vec<String> = (0..3)
+        .map(|_| w.object(&[(crate::UPGRADE_STATE, json!({}))], &[&tpl]))
+        .collect();
+    let mut sorted = states.clone();
+    sorted.sort();
+    w.link(&s.doc2, "dms:Document.concerns", &sorted[2]);
+    let r = ok(w.call(super::world::SYSTEM, "failRejected", json!({})));
+    assert_eq!(r["held"], 1, "{r}");
+    assert!(w.obj(&sorted[0]).is_some(), "the oldest counts");
+    assert!(w.obj(&sorted[1]).is_none());
+    assert!(w.obj(&sorted[2]).is_some());
+    // an error of the whole question: the run of the schedule does not fail, the state stays
+    w.fail_blockers(&sorted[2], Some("order.retry"));
+    let r = ok(w.call(super::world::SYSTEM, "failRejected", json!({})));
+    assert_eq!(r["held"], 1, "{r}");
+    assert!(w.obj(&sorted[2]).is_some());
+}
+
+#[test]
 fn the_room_tpl_active_goes_when_empty_and_stays_with_an_assignment() {
     // empty: deleted
     let s = setup(&Catalog::load());
@@ -2324,6 +2389,37 @@ fn the_file_of_a_template_goes_over_by_a_ticket_taken_in_the_call_before() {
     assert_eq!(total(&answers, "templates.converted"), 1);
     assert_eq!(tickets_taken(w), 1, "one ticket");
     assert!(w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET).is_empty());
+}
+
+#[test]
+fn a_ticket_a_live_reference_holds_is_emptied_and_named_in_held() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let (t, _) = series_waiting(&s, "File", 2);
+    let r1 = ok(call(w, json!({})));
+    let tickets = w.in_room(&w.room("tpl"), crate::UPGRADE_TICKET);
+    assert_eq!(tickets.len(), 1);
+    w.link(&s.doc2, "dms:Document.concerns", &tickets[0]);
+    let answers = upgrade_all(w, json!({ "next": r1["next"] }));
+    assert_eq!(editions(w, &t).len(), 1, "the series went over");
+    assert!(total(&answers, "held.count") >= 1, "{answers:?}");
+    let item = answers
+        .iter()
+        .find_map(|a| a["held"]["items"].as_array().map(|i| i[0].clone()))
+        .unwrap();
+    assert_eq!(item["id"], json!(tickets[0]));
+    assert_eq!(item["step"], "templates");
+    assert_eq!(item["errorId"], "tpl.referenced");
+    let left = w.obj(&tickets[0]).unwrap();
+    assert_eq!(left.parts[crate::UPGRADE_TICKET]["ticket"], "", "emptied");
+    // a later run asks again, names it again, and does not write the emptied ticket again
+    let answers = upgrade_all(w, json!({}));
+    assert!(total(&answers, "held.count") >= 1, "{answers:?}");
+    assert_eq!(w.obj(&tickets[0]).unwrap().version, left.version);
+    // once the reference is gone, it goes
+    w.unlink(&s.doc2, "dms:Document.concerns", &tickets[0]);
+    upgrade_all(w, json!({}));
+    assert!(w.obj(&tickets[0]).is_none());
 }
 
 #[test]

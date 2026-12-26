@@ -175,5 +175,7 @@ tpl-refused-tpl-blockers_failed = The kernel's answer whether the document may b
 tpl-refused-blockers-unavailable = The kernel cannot tell what holds the document without naming objects you may not read; ask an administrator.
 tpl-refused-lock-held = Someone is working on the document right now; try again later.
 tpl-refused-object-frozen = The document is frozen and is not deleted.
+tpl-refused-object-not_found = The document is gone already.
+tpl-refused-room-not_empty = The room still holds objects and is not deleted.
 tpl-refused-tpl-not_retryable = Without data: cannot be retried. Discard the document; whoever needs it asks for it again.
 tpl-refused-tpl-no_current = The template has no edition in force.

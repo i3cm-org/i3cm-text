@@ -32,17 +32,21 @@ loads into a kernel built from that commit.
   - `upgradeStock` keeps a failure mark (`retryFailed`), a settings object of 0.2, a request room,
     the room `tpl/active` and a ticket that something holds, and names them in the new `held` of
     its answer (`{count, items: [{step, id, errorId, references?, hidden?}]}`, `errorId`
-    `tpl.referenced` or the trial's error id). A held ticket is emptied, so it is never used
-    again. A job of 0.2 that is held is passed over and marked in the same call, with the cause
+    `tpl.referenced` or the trial's error id). A ticket references hold is emptied, so it is
+    never used again; one the trial refuses for another reason (`lock.held`, …) stays as it is
+    (emptying it could fail the same way): used again, the kernel refuses the used-up ticket and
+    the module takes a new one. A job of 0.2 that is held is passed over and marked in the same call, with the cause
     `tpl.referenced` or the trial's error id, instead of failing the call; `retryFailed` tries it
     again.
   - The schedule `failRejected` keeps a second state of `upgradeStock` that something holds for the
-    next minute and counts it in `held`.
+    next minute and counts it in `held`; an error of the whole question keeps every such state,
+    counted, and does not undo the reporting of rejected documents.
   - `discardDraft`, `cancelRun` of a run whose selection never ended, and `stepRun` for a run whose
     selection cannot be completed answer the new error `tpl.referenced` (409, `references`,
     `hidden`; for `stepRun` also `cause`, why the selection ended) or `tpl.not_deletable` (409,
     `cause`: the error id of the kernel's trial, such as `lock.held` or `object.frozen`, without
-    the kernel's parameters), and write nothing.
+    the kernel's parameters), and write nothing. `discardDraft` asks for the draft and its assets
+    together. Once the reference is removed, the same call goes on.
   - An error of the trial that concerns the whole call (`order.retry`, `rights.…`, `module.…`)
     fails the call; `order.retry` goes out unchanged, the caller repeats.
   - No answer names the referencing objects: the module asks as its carrier, which may read what

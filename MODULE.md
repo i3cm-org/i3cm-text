@@ -597,17 +597,22 @@ unchanged) wherever it deletes:
   when there are others it does not see; or the error id of the kernel's trial: `lock.held`,
   `object.frozen`, `blockers.unavailable`, or `tpl.blockers_failed` for an answer the module cannot
   read); `upgradeStock` keeps the failure mark, the settings object, the request room or the room
-  `tpl/active`, and the ticket (emptied, so it is never used again), and names them in `held`;
-  the schedule `failRejected` keeps a second state of `upgradeStock` for the next minute and
-  counts it in `held`. A job of 0.2 that is held is passed over and marked in the same call
+  `tpl/active`, and the ticket, and names them in `held`. A ticket references hold is emptied, so
+  it is never used again; one the trial refuses for another reason (`lock.held`, …) stays as it
+  is, as emptying it could fail the same way, and if it is used again the kernel refuses the
+  used-up ticket and the module takes a new one. The schedule `failRejected` keeps a second state
+  of `upgradeStock` for the next minute and counts it in `held`; an error of the whole question
+  keeps every such state, counted, and leaves the reporting of rejected documents in place. A job of 0.2 that is held is passed over and marked in the same call
   (cause `tpl.referenced` or the trial's error id), as a job whose delete failed. A later call
   takes each of them up again once the reference is gone.
 - **Single deletes a caller asked for** write nothing and answer `tpl.referenced` (409,
   `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the trial's error id, such as
   `lock.held` or `object.frozen`, without the kernel's parameters): `discardDraft`, `cancelRun`
   of a run whose selection never ended, and a run `stepRun` deletes because its selection cannot
-  be completed (the run stays, `cause` or `selectionCause` says why the selection ended; a later
-  step tries again).
+  be completed (the run stays, `cause` or `selectionCause` says why the selection ended).
+  `discardDraft` asks for the draft and its assets (parts of the draft) in one question. To go
+  on, remove the reference (or have whoever holds it remove it); then the same call, or the next
+  `stepRun` or `cancelRun` of a run, deletes as asked.
 - **Errors that concern the whole call** (`order.retry`, `rights.…`, `module.…`) fail it;
   `order.retry` goes out unchanged, and the caller repeats the call.
 - **No ids of referencing objects** go out: the module asks as its carrier, which may read objects
@@ -1379,7 +1384,8 @@ steward of its room); otherwise `tpl.not_requester`.
 - `cancelRun {run}` → `{run, cancelled}`. A run with work left gets `tpl:RunCancel` in the
   caller's own order; the next `stepRun` ends it with `outcome` `cancelled`. A run whose selection
   never ended is deleted (`deleted: true`); while a live object outside the run points at it, the
-  run stays and the call answers `tpl.referenced`. A run that has ended answers `cancelled: false`.
+  run stays and the call answers `tpl.referenced`; once the reference is removed, `cancelRun`
+  (or the next `stepRun`) deletes it. A run that has ended answers `cancelled: false`.
 - `retryRun {run}` → `{run, done}`. A run stopped by a missing piece (`tpl:RunMissing`) goes on:
   the notes go, phase `check` starts again at `created`, the module's task goes. A run without work
   left answers `tpl.bad_run`.
