@@ -1,4 +1,4 @@
-// Copy of wit/module.wit of the kernel at commit 698b4bc (before 0.13.0-beta.1, i3cm:module@0.13.0 with `blockers`), unchanged.
+// Copy of wit/module.wit of the kernel at v0.13.0-beta.1 (i3cm:module@0.13.0 with `blockers`), unchanged.
 package i3cm:module@0.13.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.

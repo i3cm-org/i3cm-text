@@ -2,24 +2,16 @@
 
 ## 0.5.0-beta.1 (unreleased)
 
-For kernel 0.13.0-beta.1, built against the kernel commit `698b4bc` (before 0.13.0-beta.1; it
-still reports 0.13.0-alpha.4). Not released; the version of the package stays 0.5.0-alpha.3 until
-it is.
-
-**To do before the release:** `minKernel` moves to `0.13.0-beta.1` (`i3cm/module.ts`, and the
-expectation in `test/module.test.mjs`), the CI's kernel moves to the tag `v0.13.0-beta.1`
-(`kernel-ref` in `.github/workflows/ci.yml`), the header of `ops/wit/module.wit` names the tag,
-and the mentions of the commit `698b4bc` in this file, `MODULE.md`, `docs/README.md`,
-`docs/architecture.md` and `docs/developer/building-and-testing.md` name the release. Until
-then `minKernel` names 0.13.0-alpha.3, so that the package still loads into a kernel built from
-that commit.
+For kernel 0.13.0-beta.1 or later (`minKernel` `0.13.0-beta.1`), built against the kernel tag
+`v0.13.0-beta.1`. The package, the operations crates and the documentation carry 0.5.0-beta.1.
 
 **Breaking:**
 
+- **Kernel 0.13.0-beta.1 or later** (`minKernel`); a kernel before refuses the package.
 - **A kernel with the host function `blockers`** (0.13.0-beta.1, added after 0.13.0-alpha.4): the
   component imports it, and the package names the kernel feature `blockers` in `kernelFeatures`,
   so a kernel without it refuses the package (`module.kernel_feature_missing`).
-  `ops/wit/module.wit` is the kernel's copy at that commit (WIT `i3cm:module@0.13.0` with
+  `ops/wit/module.wit` is the kernel's copy at v0.13.0-beta.1 (WIT `i3cm:module@0.13.0` with
   `blockers`).
 - **A kernel that clones** (`clone` in `kernelFeatures`, 0.13.0-beta.1): the copies of editions
   are the kernel's `clone` operation.

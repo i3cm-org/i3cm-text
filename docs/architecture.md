@@ -217,9 +217,9 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates` | 0.1.2 |
 | Worker `templates-office` | 0.1.1 |
 | Worker `templates-latex` | 0.1.2 |
-| Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-alpha.3, the version of the module package |
+| Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-beta.1, the version of the module package |
 | Worker interface | `i3cm:worker@0.1.0` |
-| Kernel the module is built against | commit `698b4bc` (before 0.13.0-beta.1), with `blockers` and `clone` (`minKernel` still 0.13.0-alpha.3, to move to 0.13.0-beta.1 before the release; `kernelFeatures` `failures`, `module-transactions`, `blockers`, `clone`) |
+| Kernel the module is built against | 0.13.0-beta.1 (`minKernel`; `kernelFeatures` `failures`, `module-transactions`, `blockers`, `clone`) |
 | Modules the package is built against | `dms` 0.6.0-alpha.2, `tasks` 0.7.0-alpha.11 |
 
 ## What comes next

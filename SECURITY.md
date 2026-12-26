@@ -384,7 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.5)
 
-This section describes version 0.5.0-alpha.3 (kernel 0.13.0-alpha.3 or later, with the modules
+This section describes version 0.5.0-beta.1 (kernel 0.13.0-beta.1 or later, with the modules
 `dms` and `tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition

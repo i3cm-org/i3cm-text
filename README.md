@@ -46,8 +46,8 @@ result to PDF with LibreOffice, which runs as a tool outside the component. The 
 `worker-latex/` holds a third worker, `templates-latex`. It fills a LaTeX template and
 typesets it with pdfLaTeX, which also runs as a tool outside the component.
 
-The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-alpha.3, for kernel
-0.13.0-alpha.3 or later and the modules `base`, `dms` and `tasks`. See [MODULE.md](MODULE.md).
+The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-beta.1, for kernel
+0.13.0-beta.1 or later and the modules `base`, `dms` and `tasks`. See [MODULE.md](MODULE.md).
 
 - **A template is a series of numbered, frozen editions.** An author writes a draft (the template
   file, its technique, its assets), tries it with a proof, and publishes it; the module numbers and

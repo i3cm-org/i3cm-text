@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-alpha.3 with the unreleased changes for kernel 0.13.0-beta.1
+> **This file describes 0.5.0-beta.1, for kernel 0.13.0-beta.1 or later
 > (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
 > and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
@@ -94,15 +94,11 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 or later
-(`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
-kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
-the package). **The unreleased changes on top need a kernel with the host function `blockers`
-(0.13.0-beta.1, after 0.13.0-alpha.4) and the order operation `clone`:** the component imports
-`blockers`, and `kernelFeatures` names `blockers` and `clone`, so a kernel without them refuses
-the package. `minKernel` still names 0.13.0-alpha.3
-and moves to 0.13.0-beta.1 before the release (the kernel commit the module is built against
-still reports 0.13.0-alpha.4). It requires the modules
+The module is called `tpl`, version `0.5.0-beta.1`, for kernel 0.13.0-beta.1 or later
+(`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
+`blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
+imports the host function `blockers`, and copies of editions use the order operation `clone`. It
+requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
 [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame (see
 [Pages](#pages)).
@@ -823,7 +819,7 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-alpha.3 or later (kernel and UI images of that tag; follow the
+2. Upgrade the kernel to 0.13.0-beta.1 or later (kernel and UI images of that tag; follow the
    kernel's upgrade order), install the package and restart the kernel. A kernel before
    0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
    the pre-release `minKernel` (`module.bad_part`).
@@ -1966,7 +1962,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at commit `698b4bc` (before 0.13.0-beta.1), the kernel the module is built against. The packer and
+repository at the tag `v0.13.0-beta.1`, the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
 
 ```sh
@@ -1998,7 +1994,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-alpha.3 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.1 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

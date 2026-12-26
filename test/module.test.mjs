@@ -52,7 +52,7 @@ test("the pages main, renderings and config with level, titleKey, icon and requi
   assert.match(crate, /^0\.5\.0-/);
   assert.ok(moduleTs.includes(`version: "${crate}"`), `module.ts names version ${crate}`);
   // the first kernel release with the features the module needs (a pre-release, ordered as SemVer)
-  assert.match(moduleTs, /minKernel: "0\.13\.0-alpha\.3"/);
+  assert.match(moduleTs, /minKernel: "0\.13\.0-beta\.1"/);
   assert.match(moduleTs, /kernelFeatures: \["failures", "module-transactions", "blockers", "clone"\]/);
 });
 
