@@ -288,6 +288,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.run_by_module_only"
         | "tpl.rendering_by_module_only"
         | "tpl.not_readable"
+        | "tpl.copy_incomplete"
         | "tpl.mark_denied"
         | "tpl.bad_run"
         | "tpl.run_unavailable"

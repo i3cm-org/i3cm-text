@@ -19,8 +19,6 @@
 - **Reporting failures from module code.** When module code can report a failure to the kernel,
   a document rejected at the request is meant to fail at once, without waiting for a drone, and the
   drones' `write` right on the part they work on can go.
-- **Copies by the kernel.** Copying an edition with its assets is done by the module today; a
-  copy operation of the kernel is meant to replace it.
 - **Views.** Lists of series, editions and documents for users who use templates (today they see no
   page of the module), and showing failed documents as such in the lists of `dms`.
 - **Letterhead.** Document templates are meant to use a letterhead object of the base.

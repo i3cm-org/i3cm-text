@@ -19,13 +19,13 @@
 //! Every order that changes a series starts by holding it, so that two concurrent calls never
 //! leave two drafts: the second waits for the first and its hooks see the first draft.
 //!
-//! [`copy_ops`] is the one place that copies an edition: the fields, texts and content (by a
-//! content ticket, the same file without a copy) and its assets.
+//! [`copy_ops`] is the one place that copies an edition: the kernel's `clone` of the edition with
+//! its assets (parts of the edition), the fields, texts and content (by its hash, the same file
+//! without a copy).
 
 use serde_json::{Map, Value, json};
 
 use crate::data;
-use crate::legacy::TECHNIQUE;
 use crate::request::{
     LOCAL, Prepared, TemplateInfo, chosen_room, create_art, document_ops, no_target, prepare_data,
     unreadable,
@@ -35,9 +35,8 @@ use crate::view::{
     attr, carries, frozen, has_content, has_text, part, refs, rooms, truncated, version,
 };
 use crate::{
-    ASSET, EDITION, Host, LINK_ASSET_EDITION, LINK_EDITION_TEMPLATE, LINK_RETIRED_BY,
-    LINK_TEMPLATE_CURRENT, RETIRED, TEMPLATE, TEXT_DESCRIPTION, TEXT_SAMPLE, bad_param, created,
-    error, error_id, opt_str, required,
+    EDITION, Host, LINK_EDITION_TEMPLATE, LINK_RETIRED_BY, LINK_TEMPLATE_CURRENT, RETIRED,
+    TEMPLATE, TEXT_SAMPLE, bad_param, created, error, error_id, opt_str, required,
 };
 
 /// Most assets an edition copied by the module may have.
@@ -122,12 +121,11 @@ fn room_of(view: &Value) -> Result<String, String> {
 }
 
 /// The operations that copy edition `source` into a new edition `local` of the series `series`
-/// in `room`, with `values` added to its fields: the technique, data rule, title pattern, the
-/// texts `description` and `sample`, the content by a ticket of `tickets` (the identity of the
-/// order), and every asset with its name, role and content. Never `number`, `proof` or
-/// `legacyHash`.
+/// in `room`, with `values` over the fields taken over: the kernel's `clone`, which takes over
+/// the fields, the texts, the content (by its hash) and the assets (parts of the edition), and
+/// leaves out what the types mark `@noClone` (`template`, `number`, `proof`, `legacyHash`). The
+/// link to `series` comes in the same order. Check the answer with [`check_copy`].
 pub(crate) fn copy_ops(
-    tickets: &dyn Host,
     system: &dyn Host,
     source: &str,
     room: &str,
@@ -137,68 +135,49 @@ pub(crate) fn copy_ops(
 ) -> Result<Vec<Value>, String> {
     let view = system.get(source)?;
     if truncated(&view, "assets") || refs(&view, "assets").len() > MAX_COPY_ASSETS {
-        return Err(error(
-            "tpl.too_many_assets",
-            "the edition has more assets than the module copies",
-            json!({ "max": MAX_COPY_ASSETS, "hint": "remove assets the template does not use" }),
-        ));
+        return Err(too_many_assets());
     }
-    let mut fields = Map::new();
-    if let Some(p) = part(&view, EDITION) {
-        for k in TECHNIQUE {
-            if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
-                fields.insert(k.into(), v.clone());
-            }
-        }
+    let mut clone = json!({ "op": "clone", "id": source, "ref": local, "room": room });
+    if !values.is_empty() {
+        clone["types"] = json!({ EDITION: values });
     }
-    fields.extend(values);
-    let mut ops = vec![
-        json!({ "op": "create", "ref": local, "room": room, "types": { EDITION: fields } }),
+    Ok(vec![
+        clone,
         json!({ "op": "link", "reference": LINK_EDITION_TEMPLATE, "from": local, "to": series }),
-    ];
-    for t in [TEXT_DESCRIPTION, TEXT_SAMPLE] {
-        if has_text(&view, t) {
-            let text = system.text(source, t)?;
-            ops.push(json!({ "op": "text", "id": local, "textType": t, "content": text }));
-        }
-    }
-    if has_content(&view) {
-        ops.push(content_op(local, &tickets.content_ticket(source)?, &view));
-    }
-    for (i, aid) in refs(&view, "assets").into_iter().enumerate() {
-        let a = system.get(&aid)?;
-        let mut v = Map::new();
-        for k in ["name", "role"] {
-            if let Some(x) = part(&a, ASSET)
-                .and_then(|p| p.get(k))
-                .filter(|x| !x.is_null())
-            {
-                v.insert(k.into(), x.clone());
-            }
-        }
-        let al = format!("{local}-a{i}");
-        ops.push(json!({ "op": "create", "ref": al, "room": room, "types": { ASSET: v } }));
-        ops.push(json!({ "op": "link", "reference": LINK_ASSET_EDITION, "from": al, "to": local }));
-        if has_content(&a) {
-            ops.push(content_op(&al, &tickets.content_ticket(&aid)?, &a));
-        }
-    }
-    Ok(ops)
+    ])
 }
 
-/// Sets the content of `id` from a content ticket, with the media type and file name of the
-/// source.
-fn content_op(id: &str, ticket: &str, source: &Value) -> Value {
-    let mut op = json!({ "op": "content", "id": id, "ticket": ticket });
-    for k in ["mediaType", "filename"] {
-        if let Some(v) = source
-            .pointer(&format!("/content/{k}"))
-            .filter(|v| !v.is_null())
-        {
-            op[k] = v.clone();
+fn too_many_assets() -> String {
+    error(
+        "tpl.too_many_assets",
+        "the edition has more assets than the module copies",
+        json!({ "max": MAX_COPY_ASSETS, "hint": "remove assets the template does not use" }),
+    )
+}
+
+/// The answer of an order with [`copy_ops`]: a copy that left out something the caller cannot
+/// read (an asset, a type) is refused, and the operation writes nothing; the kernel's bound of
+/// parts answers `tpl.too_many_assets`.
+pub(crate) fn check_copy(result: Result<Value, String>, local: &str) -> Result<Value, String> {
+    let r = match result {
+        Err(e) if error_id(&e).as_deref() == Some("clone.too_many_parts") => {
+            return Err(too_many_assets());
         }
+        other => other?,
+    };
+    let unreadable = r
+        .pointer(&format!("/cloned/{local}/omitted/unreadable"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if unreadable > 0 {
+        return Err(error(
+            "tpl.copy_incomplete",
+            "the edition has parts you may not read; the copy would lack them",
+            json!({ "unreadable": unreadable,
+                "hint": "ask whoever keeps the template to give you read on its assets" }),
+        ));
     }
-    op
+    Ok(r)
 }
 
 pub fn draft(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -211,15 +190,7 @@ pub fn draft(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     let local = format!("{LOCAL}-e");
     let mut ops = vec![hold(id)];
     match series::current(&view) {
-        Some(cur) => ops.extend(copy_ops(
-            caller,
-            system,
-            &cur,
-            &room,
-            id,
-            &local,
-            Map::new(),
-        )?),
+        Some(cur) => ops.extend(copy_ops(system, &cur, &room, id, &local, Map::new())?),
         None => {
             let engine = opt_str(params, "engine")?;
             let output = opt_str(params, "output")?;
@@ -235,7 +206,8 @@ pub fn draft(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
             ops.push(json!({ "op": "link", "reference": LINK_EDITION_TEMPLATE, "from": local, "to": id }));
         }
     }
-    match caller.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } })) {
+    let answer = caller.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }));
+    match check_copy(answer, &local) {
         Ok(r) => Ok(json!({ "edition": created(&r, &local)?, "created": true })),
         Err(e) if error_id(&e).as_deref() == Some("tpl.draft_exists") => {
             // a concurrent call was faster: its draft is the one
@@ -496,9 +468,7 @@ pub fn proof(
     let mut extra = Map::new();
     extra.insert("proof".into(), json!(true));
     let mut ops = vec![hold(id)];
-    ops.extend(copy_ops(
-        system, system, &draft_id, &room, id, &local_e, extra,
-    )?);
+    ops.extend(copy_ops(system, &draft_id, &room, id, &local_e, extra)?);
     ops.push(json!({ "op": "freeze", "id": local_e }));
     let info = TemplateInfo {
         edition: local_e.clone(),
@@ -518,7 +488,10 @@ pub fn proof(
     doc[0]["types"][crate::RENDERING]["proof"] = json!(true);
     ops.extend(doc);
     let checked = findings(system, &draft, &draft_id)?;
-    let r = system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } }))?;
+    let r = check_copy(
+        system.order(&json!({ "ops": ops, "expectVersions": { id: version(&view) } })),
+        &local_e,
+    )?;
     Ok(
         json!({ "document": created(&r, &local_d)?, "edition": created(&r, &local_e)?,
         "state": prepared.state(), "findings": checked }),
@@ -557,7 +530,6 @@ pub fn clone_as_new(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
         json!({ "op": "create", "ref": local_t, "room": room, "types": { TEMPLATE: values } }),
     ];
     ops.extend(copy_ops(
-        caller,
         system,
         source,
         &room,
@@ -565,6 +537,9 @@ pub fn clone_as_new(caller: &dyn Host, system: &dyn Host, params: &Value) -> Res
         &local_e,
         Map::new(),
     )?);
-    let r = caller.order(&Value::Array(ops))?;
+    // the new series stands on its own: the link of the copy to its source would keep the source
+    // from being deleted
+    ops.push(json!({ "op": "unlink", "id": local_e, "end": "clonedFrom" }));
+    let r = check_copy(caller.order(&Value::Array(ops)), &local_e)?;
     Ok(json!({ "template": created(&r, &local_t)?, "edition": created(&r, &local_e)? }))
 }

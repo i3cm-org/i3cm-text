@@ -98,8 +98,9 @@ The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 o
 (`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
 kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
 the package). **The unreleased changes on top need a kernel with the host function `blockers`
-(0.13.0-beta.1, after 0.13.0-alpha.4):** the component imports it, and `kernelFeatures` names
-`blockers`, so a kernel without it refuses the package. `minKernel` still names 0.13.0-alpha.3
+(0.13.0-beta.1, after 0.13.0-alpha.4) and the order operation `clone`:** the component imports
+`blockers`, and `kernelFeatures` names `blockers` and `clone`, so a kernel without them refuses
+the package. `minKernel` still names 0.13.0-alpha.3
 and moves to 0.13.0-beta.1 before the release (the kernel commit the module is built against
 still reports 0.13.0-alpha.4). It requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
@@ -138,8 +139,8 @@ One state of a series: the template file (content), its technique and its parts.
 
 | Attribute | Meaning |
 |---|---|
-| `template` | Reference to the series, required |
-| `number` | Given at publication (1, 2, 3 …); a draft and a proof have none |
+| `template` | Reference to the series, required; not taken over by a clone |
+| `number` | Given at publication (1, 2, 3 …); a draft and a proof have none; not taken over by a clone |
 | `engine` | `typst`, `docx`, `odt` or `latex`, required |
 | `output` | `pdf`, `docx` or `odt`, required |
 | `pdfRoute` | DOCX or ODT to PDF: `office` (default) with LibreOffice in a drone (worker `templates-office`), `worker` with the built-in converter of the worker `templates` |
@@ -148,8 +149,8 @@ One state of a series: the template file (content), its technique and its parts.
 | `locale` | Default `de-DE` |
 | `dataRule` | JSON, how the data of a document are read (see [The data of a document](#the-data-of-a-document)) |
 | `titlePattern` | Title and file name of documents, for example `Invoice {number}` |
-| `proof` | `true` on a proof edition: frozen, never numbered, never in force |
-| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`; a link to the edition, as a request makes, is no change of it). Only a published edition (frozen, numbered) stands for documents of 0.4 |
+| `proof` | `true` on a proof edition: frozen, never numbered, never in force; not taken over by a clone |
+| `legacyHash` | Only on edition 1 made by `upgradeStock`: the template hash of 0.4 it stands for. Only the carrier sets it; `publish` clears it, and whoever else changes a draft that carries it clears it in the same order (`checkEdition` refuses otherwise, `reason: "legacyHash"`; a link to the edition, as a request makes, is no change of it). Only a published edition (frozen, numbered) stands for documents of 0.4; not taken over by a clone |
 
 Texts: `description` (Markdown, for people) and `sample` (example data, JSON, used by `proof`).
 
@@ -580,6 +581,34 @@ past the module's operations to the same rules:
 
 Hooks of the phase `transaction` run at the end of the whole open order of the operation, not
 after each order of module code within it.
+
+## Copies of editions
+
+`draft` (from the edition in force), `proof` (from the draft) and `cloneAsNew` copy an edition with
+the kernel's `clone` and link the copy to its series in the same order. The kernel takes over the
+fields, the texts, the file (by its hash, without a second blob) and the assets, which are parts
+of the edition and are cloned with it; the copy is open even when its source is frozen. The types
+mark what a copy leaves out (`@noClone`): `template` (the order names the series), `number`,
+`proof` (`proof` gives it anew) and `legacyHash`. The copy of `draft` and `proof` keeps the
+kernel's link `clonedFrom` to its source (a frozen proof does not hold its draft back);
+`cloneAsNew` ends it in the same order, so that the new series stands on its own and its source
+can still be deleted. A copy that would lack something the caller cannot read (an asset) is
+refused with `tpl.copy_incomplete` and nothing is written; more than 100 assets are
+`tpl.too_many_assets` before the order.
+
+**Clones made past the module.** Whoever may create editions in a room may also clone one there
+through the API; the hooks hold the clone to the rules of an edition as any created edition: it
+names exactly one series (`tpl.broken_template` without the link), it is a draft without number
+or proof (`tpl.broken_template`), and a series has at most one draft (`tpl.draft_exists`). Such a
+clone is as good as a draft `tpl:draft` makes.
+
+**What a clone of the module's objects leaves out.** A series (`tpl:Template`), a run, a job of
+0.2, the settings of 0.2 and the state, tickets and marks of `upgradeStock` cannot be cloned
+(`@notClonable`, `object.no_clone`; the configuration is the kernel's `base:ModuleConfig` and
+cannot be cloned either). A clone of a document leaves out `tpl:Rendering` (work still to do) and
+`tpl:Generated` (the copy is not a document the module made); `tpl:Retired`, `tpl:RunMissing`,
+`tpl:RunReport`, `tpl:RunCancel`, `tpl:RunAttempt`, `tpl:Attempt` and `tpl:Resolve` belong to the
+original as well (`@noClone`); `tpl:RunPending` is left out as work still to do.
 
 ## Deleting and references
 
@@ -1256,14 +1285,14 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 
 | Operation | Parameters | Answer | What it does |
 |---|---|---|---|
-| `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
+| `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a [copy](#copies-of-editions) of the edition in force (fields, texts, the file, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
 | `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role stays, and the delete is then refused with the kernel's error; one with linked sub-tasks or occurrences stays too, and those links make `discardDraft` answer `tpl.referenced`. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over. While a live object outside the draft points at it: `tpl.referenced`, nothing written |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
-| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a copy of the edition, in the caller's order; default room is the room of the old series |
+| `cloneAsNew` | `edition`, `name`; `room`, `purpose` (optional) | `{template, edition}` | A new series (with `kind` and `forType` of the old one, `purpose` as given) whose draft is a [copy](#copies-of-editions) of the edition, in the caller's order, without the link to its source; default room is the room of the old series |
 
 `check` answers a list of findings `{level, id, params}`:
 
@@ -1280,7 +1309,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 refuses a series without a draft
 (`tpl.no_draft`), and a draft with findings of level `error` (`tpl.check_failed`, with the
 findings in `params.findings`). The copies of `draft`, `proof` and `cloneAsNew` take at most 100
-assets (`tpl.too_many_assets`).
+assets (`tpl.too_many_assets`), and only what the caller reads (`tpl.copy_incomplete`).
 
 Freezing an edition directly through the API is refused (`tpl.publish_only`): `tpl:author` holds no
 `freeze`, and the hook `checkEdition` refuses it for everyone but the carrier.
@@ -1862,6 +1891,7 @@ unchanged by every operation and are not in this table.
 | `tpl.asset_name` | 422 | Two assets of an edition share a name, or one is called `template` |
 | `tpl.bad_asset` | 422 | An asset cannot be read or has no name |
 | `tpl.too_many_assets` | 422 | More than 100 assets |
+| `tpl.copy_incomplete` | 409 | `draft`, `proof`, `cloneAsNew`: the copy would lack something the caller cannot read (`params.unreadable`, a count); nothing is written |
 | `tpl.bad_data_rule` | 422 | `dataRule` is not valid, or the data are not a JSON object |
 | `tpl.operation_not_allowed` | 422 | The data operation is not in `dataOperations` of the tenant's `tpl:Config` |
 | `tpl.no_data` | 422 | No data on a rendering (`renderInput`, the hook `checkRendering`) |

@@ -148,6 +148,19 @@ pub struct Obj {
     pub created_by: String,
 }
 
+/// The key of the kernel's link of a clone to its source (`base:clonedFrom`, end `clonedFrom`).
+const CLONED_FROM: &str = "base:Object.clonedFrom";
+
+/// One object a `clone` makes: its source, and what it takes over.
+struct ClonePart {
+    from: String,
+    types: Map<String, Value>,
+    texts: BTreeMap<String, String>,
+    content: Value,
+    refs: Vec<(String, Vec<String>)>,
+    whole: Option<String>,
+}
+
 /// The end a link key names: the part after the reference's type.
 fn end_of(key: &str) -> &str {
     key.rsplit_once('.').map_or(key, |(_, e)| e)
@@ -1747,6 +1760,8 @@ impl World {
         let mut task_writes: Vec<(String, Value)> = vec![];
         // tasks the order wrote or linked into a series: checked on the end state
         let mut task_checked: BTreeSet<String> = BTreeSet::new();
+        // per local name of a `clone`: what it took and left out
+        let mut cloned: Map<String, Value> = Map::new();
         let res = |locals: &BTreeMap<String, String>, x: &Value| -> String {
             let s = x.as_str().unwrap_or("").to_string();
             // as the kernel: a local name first, else every form its UUID parser takes
@@ -1772,7 +1787,7 @@ impl World {
                         .flatten()
                         .map(|(t, _)| t.clone())
                         .collect();
-                    self.create_hooks(who, &names, None, op)?;
+                    self.create_hooks(who, &names, None, op, None)?;
                     let mut st = self.st.borrow_mut();
                     let room = World::resolve_room(&st, op["room"].as_str().unwrap_or(""))?;
                     let types = op["types"].as_object().cloned().unwrap_or_default();
@@ -1904,6 +1919,91 @@ impl World {
                         locals.insert(l, id);
                     }
                 }
+                "clone" => {
+                    let local = op["ref"]
+                        .as_str()
+                        .ok_or_else(|| kerr("order.bad", "a clone names its ref"))?
+                        .to_string();
+                    if !self.order_refs.borrow_mut().insert(local.clone()) {
+                        return Err(kerr("order.duplicate_ref", "local reference used twice"));
+                    }
+                    let src = res(&locals, &op["id"]);
+                    let (plan, room, omitted) = self.clone_plan(who, &src, op)?;
+                    // the `create` hooks per object, parent first, with `op` in the shape of a
+                    // create and `clonedFrom`
+                    for (i, p) in plan.iter().enumerate() {
+                        let mut shaped = json!({ "op": "create", "room": room, "types": p.types });
+                        if i == 0 {
+                            shaped["ref"] = json!(local);
+                        }
+                        let names: Vec<String> = p.types.keys().cloned().collect();
+                        self.create_hooks(who, &names, None, &shaped, Some(&p.from))?;
+                    }
+                    let mut st = self.st.borrow_mut();
+                    for p in &plan {
+                        for t in p.types.keys() {
+                            if !self.grants(&st, who, "create", t, &room) {
+                                return Err(self.at_room(
+                                    &st,
+                                    who,
+                                    &room,
+                                    denied(&format!("create {t}")),
+                                ));
+                            }
+                        }
+                    }
+                    let ids: BTreeMap<String, String> = plan
+                        .iter()
+                        .map(|p| (p.from.clone(), World::fresh(&mut st)))
+                        .collect();
+                    for (i, p) in plan.iter().enumerate() {
+                        let id = ids[&p.from].clone();
+                        let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                        for (k, targets) in &p.refs {
+                            refs.insert(
+                                k.clone(),
+                                targets
+                                    .iter()
+                                    .map(|t| ids.get(t).cloned().unwrap_or_else(|| t.clone()))
+                                    .collect(),
+                            );
+                        }
+                        if i == 0 {
+                            refs.insert(CLONED_FROM.to_string(), vec![src.clone()]);
+                        }
+                        let o = Obj {
+                            id: id.clone(),
+                            types: p.types.keys().cloned().collect(),
+                            parts: p
+                                .types
+                                .iter()
+                                .map(|(t, v)| {
+                                    (t.clone(), v.as_object().cloned().unwrap_or_default())
+                                })
+                                .collect(),
+                            texts: p.texts.clone(),
+                            content: p.content.clone(),
+                            refs,
+                            version: 1,
+                            rooms: vec![room.clone()],
+                            whole: p.whole.as_ref().map(|w| ids[w].clone()),
+                            created_by: who.to_string(),
+                            ..Obj::default()
+                        };
+                        st.objects.insert(id.clone(), o);
+                        self.record(&st, &id, "create", who, None);
+                        touched.insert(id.clone());
+                        hooked.push((id.clone(), p.types.keys().cloned().collect()));
+                        created.insert(id.clone());
+                        if i == 0 {
+                            locals.insert(local.clone(), id);
+                        }
+                    }
+                    cloned.insert(
+                        local,
+                        json!({ "from": src, "parts": plan.len() - 1, "omitted": omitted }),
+                    );
+                }
                 "link" => {
                     let reference = op["reference"].as_str().unwrap_or("");
                     let (type_, end) = reference.rsplit_once('.').unwrap_or((reference, ""));
@@ -1995,6 +2095,21 @@ impl World {
                     let o = st.objects.get(&id).ok_or_else(|| not_found(&id))?;
                     if !self.readable(&st, who, o) {
                         return Err(not_found(&id));
+                    }
+                    // the kernel's link of a clone to its source: write on the clone (an object
+                    // the order created needs none)
+                    if end == "clonedFrom" {
+                        if !created.contains(&id) && !self.all_types(&st, who, o, "write") {
+                            return Err(denied("write"));
+                        }
+                        let o = st.objects.get_mut(&id).unwrap();
+                        if o.refs.remove(CLONED_FROM).is_none() {
+                            return Err(kerr("reference.not_found", "no such link"));
+                        }
+                        o.version += 1;
+                        self.record(&st, &id, "unlink", who, None);
+                        touched.insert(id);
+                        continue;
                     }
                     let declaring: Vec<String> = o
                         .types
@@ -2221,7 +2336,7 @@ impl World {
                         let t = op["type"].as_str().unwrap_or("").to_string();
                         let shaped = json!({ "op": "attach", "id": id,
                             "types": { t.as_str(): op["values"].clone() } });
-                        self.create_hooks(who, std::slice::from_ref(&t), Some(&id), &shaped)?;
+                        self.create_hooks(who, std::slice::from_ref(&t), Some(&id), &shaped, None)?;
                         hooked.push((id.clone(), vec![t]));
                     }
                     let mut st = self.st.borrow_mut();
@@ -2621,7 +2736,162 @@ impl World {
             out.insert(l, json!(id));
         }
         out.insert("conflicts".into(), json!([]));
+        if !cloned.is_empty() {
+            out.insert("cloned".into(), Value::Object(cloned));
+        }
         Ok(Value::Object(out))
+    }
+
+    /// What a `clone` of `src` makes, as the kernel reads it: the source and its parts the caller
+    /// reads (parent first), each with the types, values, texts, content and links taken over;
+    /// the target room; and what is left out (`omitted`). The checks before any hook: an unknown
+    /// or unreadable source (`object.not_found`), a type that cannot be cloned
+    /// (`object.no_clone`), the room at a part (`clone.room_at_part`), nothing left to clone, the
+    /// types of `types` (`clone.unknown_type`), the bound of parts (`clone.too_many_parts`).
+    fn clone_plan(
+        &self,
+        who: &str,
+        src: &str,
+        op: &Value,
+    ) -> Result<(Vec<ClonePart>, String, Value), String> {
+        let st = self.st.borrow();
+        let cat = self.cat.borrow();
+        let o = st
+            .objects
+            .get(src)
+            .filter(|o| self.readable(&st, who, o))
+            .ok_or_else(|| not_found(src))?;
+        if let Some(t) = o.types.iter().find(|t| cat.not_clonable(t)) {
+            return Err(json!({ "error_id": "object.no_clone", "description": "the object cannot be cloned",
+                "params": { "id": src, "type": t }, "status": 409 })
+            .to_string());
+        }
+        if o.whole.is_some() && (op.get("room").is_some() || op.get("sameRoomsAs").is_some()) {
+            return Err(kerr(
+                "clone.room_at_part",
+                "a clone of a part hangs at the same whole",
+            ));
+        }
+        let room = match (op["room"].as_str(), op["sameRoomsAs"].as_str()) {
+            (Some(r), _) => World::resolve_room(&st, r)?,
+            (None, Some(s)) => st
+                .objects
+                .get(s)
+                .and_then(|x| x.rooms.first().cloned())
+                .ok_or_else(|| not_found(s))?,
+            (None, None) => ROOT.to_string(),
+        };
+        let mut unreadable = 0;
+        let mut no_clone: BTreeSet<String> = BTreeSet::new();
+        let mut deleted_links: BTreeSet<String> = BTreeSet::new();
+        // the source and its parts, parent first; a part of a type that cannot be cloned is left
+        // out with what hangs at it
+        let mut order = vec![(src.to_string(), None::<String>)];
+        let mut i = 0;
+        while i < order.len() {
+            let (id, _) = order[i].clone();
+            let mut parts: Vec<&Obj> = st
+                .objects
+                .values()
+                .filter(|p| p.whole.as_deref() == Some(id.as_str()))
+                .collect();
+            parts.sort_by(|a, b| a.id.cmp(&b.id));
+            for p in parts {
+                if !self.readable(&st, who, p) {
+                    unreadable += 1;
+                } else if let Some(t) = p.types.iter().find(|t| cat.not_clonable(t)) {
+                    no_clone.insert(t.clone());
+                } else {
+                    order.push((p.id.clone(), Some(id.clone())));
+                }
+            }
+            i += 1;
+            if order.len() > 10_001 {
+                return Err(
+                    json!({ "error_id": "clone.too_many_parts", "description": "too many parts",
+                    "params": { "max": 10_000 }, "status": 409 })
+                    .to_string(),
+                );
+            }
+        }
+        let mut plan = vec![];
+        for (n, (id, whole)) in order.iter().enumerate() {
+            let x = &st.objects[id];
+            let mut types: Map<String, Value> = Map::new();
+            for t in &x.types {
+                if !self.type_art(&st, who, x, "read", t) {
+                    unreadable += 1;
+                    continue;
+                }
+                if cat.left_out_on_clone(t, &x.types) {
+                    no_clone.insert(t.clone());
+                    continue;
+                }
+                let values: Map<String, Value> = x
+                    .parts
+                    .get(t)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(a, v)| !v.is_null() && !cat.attr_no_clone(t, a))
+                    .collect();
+                types.insert(t.clone(), Value::Object(values));
+            }
+            if n == 0 {
+                if types.is_empty() {
+                    return Err(json!({ "error_id": "object.no_clone", "description": "nothing of the object is left to clone",
+                        "params": { "id": src, "reason": "nothing_left" }, "status": 409 })
+                    .to_string());
+                }
+                for (t, given) in op["types"].as_object().into_iter().flatten() {
+                    let Some(v) = types.get_mut(t).and_then(Value::as_object_mut) else {
+                        return Err(json!({ "error_id": "clone.unknown_type", "description": "the clone does not carry the type",
+                            "params": { "type": t }, "status": 400 })
+                        .to_string());
+                    };
+                    for (a, val) in given.as_object().into_iter().flatten() {
+                        if val.is_null() {
+                            v.remove(a);
+                        } else {
+                            v.insert(a.clone(), val.clone());
+                        }
+                    }
+                }
+            }
+            let mut refs: Vec<(String, Vec<String>)> = vec![];
+            for (k, targets) in &x.refs {
+                if k == CLONED_FROM || cat.ref_no_clone(&x.types, k) {
+                    continue;
+                }
+                let mut kept = vec![];
+                for t in targets {
+                    if order.iter().any(|(o, _)| o == t) {
+                        kept.push(t.clone());
+                    } else if !st.objects.contains_key(t) && !st.rooms.contains_key(t) {
+                        deleted_links.insert(end_of(k).to_string());
+                    } else if !self.target_readable(&st, who, t) {
+                        unreadable += 1;
+                    } else {
+                        kept.push(t.clone());
+                    }
+                }
+                if !kept.is_empty() {
+                    refs.push((k.clone(), kept));
+                }
+            }
+            plan.push(ClonePart {
+                from: id.clone(),
+                types,
+                texts: x.texts.clone(),
+                content: x.content.clone(),
+                refs,
+                whole: whole.clone(),
+            });
+        }
+        let omitted = json!({ "unreadable": unreadable,
+            "deletedLinks": deleted_links.into_iter().collect::<Vec<_>>(),
+            "noClone": no_clone.into_iter().collect::<Vec<_>>() });
+        Ok((plan, room, omitted))
     }
 
     /// Whether the object carries `type_` or a subtype of it.
@@ -3532,6 +3802,7 @@ impl World {
         types: &[String],
         id: Option<&str>,
         op: &Value,
+        cloned_from: Option<&str>,
     ) -> Result<(), String> {
         let hooks: Vec<_> = self
             .cat
@@ -3543,8 +3814,11 @@ impl World {
             .cloned()
             .collect();
         for h in hooks {
-            let params = json!({ "phase": "before", "on": "create",
+            let mut params = json!({ "phase": "before", "on": "create",
                 "type": h.type_, "id": id, "op": op });
+            if let Some(s) = cloned_from {
+                params["clonedFrom"] = json!(s);
+            }
             self.run_op(who, &h.op, &params, true)?;
         }
         Ok(())

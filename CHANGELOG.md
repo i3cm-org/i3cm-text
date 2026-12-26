@@ -21,8 +21,26 @@ that commit.
   so a kernel without it refuses the package (`module.kernel_feature_missing`).
   `ops/wit/module.wit` is the kernel's copy at that commit (WIT `i3cm:module@0.13.0` with
   `blockers`).
+- **A kernel that clones** (`clone` in `kernelFeatures`, 0.13.0-beta.1): the copies of editions
+  are the kernel's `clone` operation.
+- **Marks for clones in the types.** `tpl:Template`, `tpl:Run`, `tpl:Job`, `tpl:Settings`,
+  `tpl:UpgradeState`, `tpl:UpgradeTicket` and `tpl:UpgradeFailure` cannot be cloned
+  (`@notClonable`, `object.no_clone`); `tpl:Generated`, `tpl:Retired`, `tpl:RunMissing`,
+  `tpl:RunReport`, `tpl:RunCancel`, `tpl:RunAttempt`, `tpl:Attempt` and `tpl:Resolve` are left out
+  of clones (`@noClone`; `tpl:Rendering` and `tpl:RunPending` are left out as facets marked
+  `@noFreeze`); a clone of an edition leaves `template`, `number`, `proof` and `legacyHash` empty.
 
 **Changes:**
+
+- **Copies of editions by the kernel.** `draft`, `proof` and `cloneAsNew` copy an edition with the
+  kernel's `clone`: fields, texts, the file by its hash and the assets (parts of the edition) in
+  one operation, without content tickets; the link to the series comes in the same order.
+  `draft` and `proof` keep the kernel's link `clonedFrom` to the source; `cloneAsNew` ends it, so
+  that the source can still be deleted. A copy that would lack something the caller cannot read is
+  refused with the new error `tpl.copy_incomplete` (409, `unreadable`) and writes nothing.
+- **Clones made past the module** are held to the rules of an edition by `checkEdition` and
+  `checkTemplate` like any created edition: one series, no number or proof on a draft, one draft
+  per series.
 
 - **Deleting while references protect their target.** From kernel 0.13.0-beta.1 on, a live
   reference from an object outside what an order deletes (any reference field, also
