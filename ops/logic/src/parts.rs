@@ -457,7 +457,11 @@ pub fn fail_rejected_op(
     }
     // a state live references point at stays (the kernel would refuse the whole run of the
     // schedule at its end); the next minute asks again
-    let free = crate::blocked::split(system, &ops, &[]).free;
+    let split = crate::blocked::split(system, &ops, &[])?;
+    let free = split.free;
+    if !split.held.is_empty() {
+        out["held"] = json!(split.held.len());
+    }
     if !free.is_empty() {
         let ops: Vec<Value> = free
             .iter()

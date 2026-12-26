@@ -98,8 +98,10 @@ The module is called `tpl`, version `0.5.0-alpha.3`, for kernel 0.13.0-alpha.3 o
 (`minKernel` `0.13.0-alpha.3`; the tag 0.13.0-alpha.2 was never released with images), with the
 kernel features `failures` and `module-transactions` (`kernelFeatures`: a kernel without one refuses
 the package). **The unreleased changes on top need a kernel with the host function `blockers`
-(0.13.0-beta.1, after 0.13.0-alpha.4):** the component imports it, and a kernel without it cannot
-load the component. `minKernel` still names 0.13.0-alpha.3 until that kernel is released. It requires the modules
+(0.13.0-beta.1, after 0.13.0-alpha.4):** the component imports it, and `kernelFeatures` names
+`blockers`, so a kernel without it refuses the package. `minKernel` still names 0.13.0-alpha.3
+and moves to 0.13.0-beta.1 before the release (the kernel commit the module is built against
+still reports 0.13.0-alpha.4). It requires the modules
 `base`, `dms` and `tasks`. It has two rooms, `tpl` and `tpl/requests` (see
 [Rooms and rights](#rooms-and-rights)), and three pages in the browser frame (see
 [Pages](#pages)).
@@ -165,10 +167,10 @@ document. A published edition or a proof is deleted by nobody but the carrier (h
 `guardEditionDelete`, `tpl.edition_frozen`); its assets, parts of a frozen whole, the kernel keeps
 itself (`object.frozen`). A draft is deleted with `discardDraft` or directly; `discardDraft` has
 the carrier first take off a task on the draft with the module's role or none (the author holds
-no right on it), while a task with another module's role or with linked sub-tasks or occurrences
-stays and the delete is refused with the kernel's error (a task on an asset is not taken off).
-While a live object outside the draft still points at it, `discardDraft` answers `tpl.referenced`
-(409) before it writes anything (see [Deleting and references](#deleting-and-references)). A
+no right on it), while a task with another module's role stays and the delete is refused with
+the kernel's error (a task on an asset is not taken off). While a live object outside the draft
+still points at it (also a sub-task or an occurrence linked to its task), `discardDraft` answers
+`tpl.referenced` (409) before it writes anything (see [Deleting and references](#deleting-and-references)). A
 series with a
 published edition or a proof is likewise deleted by nobody but the carrier (hook
 `guardTemplateDelete`, `tpl.series_published`): since kernel 0.13.0-alpha.2 a frozen edition no
@@ -447,8 +449,8 @@ Who writes:
   writes series and drafts with their own rights (`draft`, `discardDraft`, `retire`, `revive`,
   `cloneAsNew`, and directly through the API). Only a task on a draft with the module's role or
   none, on which the author holds no right, the carrier takes off before `discardDraft` deletes
-  it; a task with another module's role or with linked sub-tasks or occurrences stays and the
-  delete is refused with the kernel's error; a task on an asset of the draft is not taken off.
+  it; a task with another module's role stays and the delete is refused with the kernel's error,
+  one with linked sub-tasks or occurrences stays and `discardDraft` answers `tpl.referenced`; a task on an asset of the draft is not taken off.
 - **The carrier** `tpl:system` does everything else: it publishes (`publish`), makes proofs
   (`proof`), writes batch runs and creates their documents (`startRun`, `stepRun`), sets the
   content (`store`), ends documents and runs (`retry`, `discard`, `retryRun`), writes the task of
@@ -592,27 +594,38 @@ unchanged) wherever it deletes:
 
 - **Batches leave out what is held** and go on with the rest: `discard` refuses such a document in
   `refused` (`tpl.referenced` with `references`, the number the carrier sees, and `hidden: true`
-  when there are others it does not see; or the error of the kernel's trial, such as
-  `blockers.unavailable` or `object.frozen`); `upgradeStock` keeps the failure mark, the settings
-  object, the request room or the room `tpl/active`, and the ticket, and names them in `held`; the
-  schedule `failRejected` keeps a second state of `upgradeStock` for the next minute. A job of 0.2
-  that is held is passed over and marked in the same call (cause `tpl.referenced` or the trial's
-  error), as a job whose delete failed. A later call takes each of them up again once the
-  reference is gone.
-- **Single deletes a caller asked for** answer `tpl.referenced` (409, `references`, `hidden`)
-  and write nothing: `discardDraft`, `cancelRun` of a run whose selection never ended, and a run
-  `stepRun` deletes because its selection cannot be completed (the run stays; a later step tries
-  again).
+  when there are others it does not see; or the error id of the kernel's trial: `lock.held`,
+  `object.frozen`, `blockers.unavailable`, or `tpl.blockers_failed` for an answer the module cannot
+  read); `upgradeStock` keeps the failure mark, the settings object, the request room or the room
+  `tpl/active`, and the ticket (emptied, so it is never used again), and names them in `held`;
+  the schedule `failRejected` keeps a second state of `upgradeStock` for the next minute and
+  counts it in `held`. A job of 0.2 that is held is passed over and marked in the same call
+  (cause `tpl.referenced` or the trial's error id), as a job whose delete failed. A later call
+  takes each of them up again once the reference is gone.
+- **Single deletes a caller asked for** write nothing and answer `tpl.referenced` (409,
+  `references`, `hidden`) or `tpl.not_deletable` (409, `cause`: the trial's error id, such as
+  `lock.held` or `object.frozen`, without the kernel's parameters): `discardDraft`, `cancelRun`
+  of a run whose selection never ended, and a run `stepRun` deletes because its selection cannot
+  be completed (the run stays, `cause` or `selectionCause` says why the selection ended; a later
+  step tries again).
+- **Errors that concern the whole call** (`order.retry`, `rights.…`, `module.…`) fail it;
+  `order.retry` goes out unchanged, and the caller repeats the call.
 - **No ids of referencing objects** go out: the module asks as its carrier, which may read objects
-  the caller cannot. `GET /v1/objects/{id}/blockers` lists what the caller may read.
+  the caller cannot. Whoever may delete the object lists the references with
+  `GET /v1/objects/{id}/blockers`.
 - **The module's own references** go in the same order: a run of 0.4 that names a waiting
   document in `renderedDocuments` is unlinked by `discard` before the delete, and the answer of
-  `blockers` does not count it. The module's other references point from what it deletes (a
-  rendering at its edition, a run at its series), never at it.
-- An error of `blockers`, an answer with blockers the carrier does not see (`more_hidden`) and one
-  the kernel stopped counting (`total_capped`) keep the object, counted, without failing the batch.
-  A batch is asked in one question; where something holds it and the kernel names every blocker,
-  the targets named are left out and the rest asked again, otherwise each object on its own.
+  `blockers` does not count it. The module's references `tpl:Rendering.run`,
+  `tpl:Generated.run` and `tpl:Job.run` point at a run; the module deletes only runs without
+  documents (a selection that never ended), so none of them stands in the way. Its other
+  references point from what it deletes (a rendering at its edition, a run at its series).
+- An answer the module cannot read, an answer with blockers the carrier does not see
+  (`more_hidden`) and one the kernel stopped counting (`total_capped`) keep the object, counted,
+  without failing the batch. A batch is asked in one question; where something holds it and the
+  kernel names every blocker, the targets named are left out and the rest asked again, otherwise
+  each object on its own.
+- **A snapshot, not a promise:** a reference someone makes between the question and the end of the
+  order still makes the kernel refuse the whole order; the call is repeated then.
 
 ## Failures
 
@@ -1240,7 +1253,7 @@ on the series (`tpl:author` at its room); `check` needs `read` on the edition; `
 | `draft` | `template`; `engine`, `output` (for a series without an edition in force) | `{edition, created}` | Returns the draft of the series; if there is none, makes one in the caller's order: a copy of the edition in force (fields, texts, the file by a content ticket, every asset), or an empty edition with `engine` and `output`. `created: false` when the draft existed |
 | `check` | `edition` | `{findings}` | What keeps the edition from being published, without rendering (below) |
 | `publish` | `template`; `draft` (optional, the draft's id) | `{edition, number}`, or `{edition, number, already: true}` | Checks the draft, numbers it (highest number + 1), freezes it and links it as `current`, in one order of the carrier. With `draft` naming an edition that is published already, answers `already: true` and writes nothing (a repeat after a lost answer) |
-| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role or with linked sub-tasks or occurrences stays, and the delete is then refused with the kernel's error. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over. While a live object outside the draft points at it: `tpl.referenced`, nothing written |
+| `discardDraft` | `template` | `{edition, discarded: true}` | Deletes the draft with its assets, in the caller's order. A task on the draft with the module's role or with none, on which the author holds no right, the carrier takes off first; a task with another module's role stays, and the delete is then refused with the kernel's error; one with linked sub-tasks or occurrences stays too, and those links make `discardDraft` answer `tpl.referenced`. A task on an asset of the draft is not taken off. A series of 0.4 loses its field `status` with it and stays brought over. While a live object outside the draft points at it: `tpl.referenced`, nothing written |
 | `retire` | `template`, `reason` (optional) | `{template, retired: true}` | Attaches `tpl:Retired` with `retiredSince`, `reason` and `retiredBy` (the caller), in the caller's order. Retiring a retired series changes nothing |
 | `revive` | `template` | `{template, retired: false}` | Takes `tpl:Retired` off |
 | `proof` | `template`, `room`; `object` or `data` (optional), `title` (optional) | `{document, edition, state, findings}` | Makes a frozen copy of the draft marked `proof` (never numbered, never in force) and a document from it in `room`, with `tpl:Rendering.proof`, in one order of the carrier. The data: `data`, else read from `object` with the draft's data rule in the caller's identity (an object not of the series' `forType` is refused with `tpl.wrong_type`), else the draft's text `sample`, else `{}`. `findings` are those of `check` for the draft. The caller needs the rights of [Who may ask for a document](#who-may-ask-for-a-document) in `room`. A drone makes it like any document |
@@ -1816,7 +1829,8 @@ unchanged by every operation and are not in this table.
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
 | `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
-| `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `stepRun` (a run whose selection cannot be completed), and per document in `discard`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
+| `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `stepRun` (a run whose selection cannot be completed), per document in `discard`, and in `held` of `upgradeStock`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
+| `tpl.not_deletable` | 409 | `discardDraft`, `cancelRun`, `stepRun`: the kernel's trial would not delete the object now; `params.cause` its error id (`lock.held`, `object.frozen`, `blockers.unavailable`, …), without the kernel's parameters |
 | `tpl.purpose_taken` | 409 | The hook `checkTemplate`: another series in use in the room has the same `purpose` |
 | `tpl.rendering_closed` | 409 | `renderInput`, `store`: the document has failed already |
 | `tpl.rendering_open` | 409 | `retry`: nothing would change |
@@ -1898,7 +1912,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at commit `cf228d2` (before 0.13.0-beta.1), the kernel the module is built against. The packer and
+repository at commit `698b4bc` (before 0.13.0-beta.1), the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.6.0-alpha.2) and `tasks` (0.7.0-alpha.11):
 
 ```sh

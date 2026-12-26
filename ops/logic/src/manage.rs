@@ -392,7 +392,7 @@ pub fn discard(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         .iter()
         .flat_map(|d| crate::blocked::released_by(&d.1))
         .collect();
-    let split = crate::blocked::split(system, &ids, &released);
+    let split = crate::blocked::split(system, &ids, &released)?;
     for h in &split.held {
         refused.push(crate::blocked::refusal("document", h));
     }

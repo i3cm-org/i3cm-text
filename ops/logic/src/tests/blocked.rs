@@ -62,7 +62,7 @@ fn kerr(id: &str) -> String {
 #[test]
 fn a_batch_nothing_holds_is_asked_once() {
     let h = scripted(|_| Ok(answer(vec![], 0, false)));
-    let s = split(&h, &ids(&["a", "b", "b", "c"]), &[]);
+    let s = split(&h, &ids(&["a", "b", "b", "c"]), &[]).unwrap();
     assert_eq!(s.free, ids(&["a", "b", "c"]));
     assert!(s.held.is_empty());
     assert_eq!(h.asked.borrow().len(), 1);
@@ -77,7 +77,7 @@ fn a_blocker_named_leaves_its_target_out_and_the_rest_is_asked_again() {
             answer(vec![], 0, false)
         })
     });
-    let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+    let s = split(&h, &ids(&["a", "b", "c"]), &[]).unwrap();
     assert_eq!(s.free, ids(&["a", "c"]));
     assert_eq!(
         s.held,
@@ -110,7 +110,7 @@ fn hidden_or_capped_blockers_are_asked_object_by_object() {
             }
             Ok(a)
         });
-        let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+        let s = split(&h, &ids(&["a", "b", "c"]), &[]).unwrap();
         assert_eq!(s.free, ids(&["a", "c"]), "{extra}");
         assert_eq!(s.held.len(), 1);
         assert_eq!(s.held[0].id, "b");
@@ -129,16 +129,63 @@ fn an_error_of_the_trial_leaves_only_its_object_out() {
             Ok(answer(vec![], 0, false))
         }
     });
-    let s = split(&h, &ids(&["a", "b", "c"]), &[]);
+    let s = split(&h, &ids(&["a", "b", "c"]), &[]).unwrap();
     assert_eq!(s.free, ids(&["a", "b"]));
     assert_eq!(s.held.len(), 1);
     assert_eq!(s.held[0].reason, "blockers.unavailable");
     assert_eq!(s.held[0].report()["errorId"], "blockers.unavailable");
     // an answer that is no kernel error at all
     let h = scripted(|_| Err("broken".to_string()));
-    let s = split(&h, &ids(&["a"]), &[]);
+    let s = split(&h, &ids(&["a"]), &[]).unwrap();
     assert!(s.free.is_empty());
     assert_eq!(s.held[0].reason, crate::blocked::BLOCKERS_FAILED);
+}
+
+#[test]
+fn an_answer_without_its_list_total_or_flag_clears_nothing() {
+    for broken in [
+        json!({ "total": 0, "more_hidden": false }),
+        json!({ "blockers": [], "more_hidden": false }),
+        json!({ "blockers": [], "total": 0 }),
+        json!({ "blockers": {}, "total": 0, "more_hidden": false }),
+        json!({ "blockers": [], "total": "0", "more_hidden": false }),
+        json!(null),
+    ] {
+        let h = scripted(|_| Ok(broken.clone()));
+        let s = split(&h, &ids(&["a", "b"]), &[]).unwrap();
+        assert!(s.free.is_empty(), "{broken}");
+        assert_eq!(s.held.len(), 2, "{broken}");
+        assert!(
+            s.held
+                .iter()
+                .all(|x| x.reason == crate::blocked::BLOCKERS_FAILED)
+        );
+    }
+}
+
+#[test]
+fn an_error_of_the_whole_call_is_passed_on() {
+    for id in ["order.retry", "rights.denied", "module.read_only"] {
+        let h = scripted(|_| Err(kerr(id)));
+        let e = split(&h, &ids(&["a"]), &[]).unwrap_err();
+        assert_eq!(crate::error_id(&e).as_deref(), Some(id));
+        let e = crate::blocked::together(&h, "a", &ids(&["a"]), &[]).unwrap_err();
+        assert_eq!(crate::error_id(&e).as_deref(), Some(id));
+    }
+    // a single delete: order.retry unchanged, anything else without the kernel's parameters
+    let h = scripted(|_| Err(kerr("order.retry")));
+    let e = crate::blocked::check_one(&h, "run", "a", &[]).unwrap_err();
+    assert_eq!(crate::error_id(&e).as_deref(), Some("order.retry"));
+    let h = scripted(|_| {
+        Err(json!({ "error_id": "lock.held", "description": "", "params": { "holders": ["secret"] } })
+            .to_string())
+    });
+    let e: Value =
+        serde_json::from_str(&crate::blocked::check_one(&h, "run", "a", &[]).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "tpl.not_deletable");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["cause"], "lock.held");
+    assert!(!e.to_string().contains("secret"), "{e}");
 }
 
 #[test]
@@ -157,7 +204,7 @@ fn a_reference_the_order_releases_holds_nothing_back_one_at_a_part_does() {
         "renderedDocuments".to_string(),
         "a".to_string(),
     )];
-    let s = split(&h, &ids(&["a", "b"]), &released);
+    let s = split(&h, &ids(&["a", "b"]), &released).unwrap();
     assert_eq!(s.free, ids(&["a"]));
     assert_eq!(s.held.len(), 1);
     assert_eq!(s.held[0].id, "b");
@@ -196,6 +243,24 @@ fn discard_leaves_out_what_live_references_hold() {
     w.fail_blockers(&c, None);
     let r = ok(w.call(STEWARD, "discard", json!({ "documents": [b, c] })));
     assert_eq!(r["discarded"], json!([b, c]), "{r}");
+}
+
+/// `discard`: a held lock leaves only its document out (without the lock's holders), order.retry
+/// fails the whole call.
+#[test]
+fn discard_leaves_out_a_locked_document_and_passes_order_retry_on() {
+    let s = world(&Catalog::load());
+    let w = &s.w;
+    let a = ask(&s, "N", &s.doc);
+    let b = ask(&s, "N", &s.doc);
+    w.fail_blockers(&b, Some("lock.held"));
+    let r = ok(w.call(STEWARD, "discard", json!({ "documents": [a, b] })));
+    assert_eq!(r["discarded"], json!([a]), "{r}");
+    assert_eq!(r["refused"][0]["errorId"], "lock.held", "{r}");
+    w.fail_blockers(&b, Some("order.retry"));
+    let e = err(w.call(STEWARD, "discard", json!({ "document": b })));
+    assert_eq!(eid(&e), "order.retry", "{e}");
+    assert!(w.obj(&b).is_some());
 }
 
 /// The module's own link of a run of 0.4 to a waiting document ends in the order that deletes

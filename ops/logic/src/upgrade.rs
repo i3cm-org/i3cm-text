@@ -13,8 +13,10 @@
 //!    waiting for its rendering, with the job's data, hashes, attempts and error; a done job links
 //!    its document to its run; failed and incomplete jobs are deleted. Each job in an order of its
 //!    own that also deletes it, so no job is ever converted twice.
-//!    A job that cannot be deleted (locked) is marked by the next call; one a live reference of
-//!    someone else holds (asked first with `blockers`) is passed over and marked in the same call.
+//!    Before a job is taken apart, `blockers` is asked: a job a live reference of someone else
+//!    holds, or one the kernel's trial refuses for a reason of its own (`lock.held`,
+//!    `blockers.unavailable`, …), is passed over and marked in the same call. A job whose order
+//!    fails all the same is marked by the next call.
 //!    Wherever a step deletes, it asks `blockers` first and leaves what is held standing, named in
 //!    `held` of the answer (see `crate::blocked`). A
 //!    frozen job goes like any other: the kernel deletes a frozen object as a whole since
@@ -1137,7 +1139,7 @@ fn section(
                 }
                 // a mark live references point at stays (the kernel would refuse the whole
                 // call): its object stays passed over, the next run with retryFailed tries again
-                let split = crate::blocked::split(system, &ids, &[]);
+                let split = crate::blocked::split(system, &ids, &[])?;
                 run.report.hold(Step::ClearFailures, &split.held);
                 let mut ops = vec![];
                 for id in &split.free {
@@ -1336,7 +1338,7 @@ fn section(
                                     Step::RequestRooms,
                                     &room,
                                     &assignments,
-                                ) =>
+                                )? =>
                             {
                                 run.report.request_rooms_kept += 1;
                             }
@@ -1783,7 +1785,7 @@ fn templates_step(
                 // the tickets of templates that were not brought over (marked, passed over) go;
                 // a dry run keeps them for the real run (or the next dry run), which sends them
                 if !cursor.dry {
-                    drop_tickets(system, None)?;
+                    drop_tickets(system, run, None)?;
                 }
                 return Ok(false);
             }
@@ -1897,7 +1899,7 @@ fn begin_series(
             crate::tx::roll_back(system, &tx)?;
             run.state_write = Some((String::new(), String::new()));
             if tries + 1 >= TICKET_TRIES {
-                drop_tickets(system, Some(id))?;
+                drop_tickets(system, run, Some(id))?;
                 mark_series(system, rooms_, run, cursor, start, id, &e)?;
                 return Ok(Progress::Done);
             }
@@ -1987,7 +1989,12 @@ fn ticket_object(
         if p.get("template").and_then(Value::as_str) != Some(template) {
             continue;
         }
-        if let Some(ticket) = p.get("ticket").and_then(Value::as_str) {
+        // a ticket emptied because it could not be deleted (`drop_tickets`) is used up
+        if let Some(ticket) = p
+            .get("ticket")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+        {
             return Ok(Some((
                 id.to_string(),
                 StoredTicket {
@@ -2096,7 +2103,11 @@ fn take_tickets(
 /// transaction committed (the commit used the ticket up), and when the step of a real run ends.
 /// Until then the module uses the kept ticket again after a rollback, an abort or a dry run (the kernel gives a
 /// held ticket back then); one refused after all is taken anew (`tries`).
-fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String> {
+///
+/// A ticket live references point at stays (the kernel would refuse the whole call): it is
+/// emptied, so that it is never used again, and named in `held`; one the kernel's trial refuses
+/// otherwise stays as it is, named in `held` too.
+fn drop_tickets(system: &dyn Host, run: &mut Run, template: Option<&str>) -> Result<(), String> {
     let q = match template {
         Some(t) => json!({ "equals": { "template": t } }),
         None => json!({ "where": "", "limit": 100 }),
@@ -2109,19 +2120,26 @@ fn drop_tickets(system: &dyn Host, template: Option<&str>) -> Result<(), String>
             .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
             .filter(|id| !held.contains(id))
             .collect();
-        // a ticket live references point at stays (the kernel would refuse the whole call); it
-        // is found again and left again
-        let split = crate::blocked::split(system, &ids, &[]);
-        held.extend(split.held.into_iter().map(|h| h.id));
-        if split.free.is_empty() {
-            break;
-        }
-        let ops: Vec<Value> = split
+        let split = crate::blocked::split(system, &ids, &[])?;
+        run.report.hold(Step::Templates, &split.held);
+        let mut ops: Vec<Value> = split
             .free
             .iter()
             .map(|id| json!({ "op": "delete", "id": id }))
             .collect();
+        for h in &split.held {
+            if h.reason == crate::blocked::REFERENCED {
+                ops.push(json!({ "op": "update", "id": h.id, "types": { UPGRADE_TICKET: { "ticket": "" } } }));
+            }
+            held.insert(h.id.clone());
+        }
+        if ops.is_empty() {
+            break;
+        }
         system.order(&json!(ops))?;
+        if split.free.is_empty() {
+            break;
+        }
     }
     Ok(())
 }
@@ -2245,7 +2263,7 @@ fn go_on(
             // the end went through, only its answer was lost
             run.state_write = Some((String::new(), String::new()));
             run.report.templates_converted += 1;
-            drop_tickets(system, Some(&id))?;
+            drop_tickets(system, run, Some(&id))?;
             return Ok(Progress::Done);
         }
         if st == "aborted" && rejected {
@@ -2431,7 +2449,7 @@ fn go_on(
             run.state_write = Some((String::new(), String::new()));
             run.report.templates_converted += 1;
             // the commit used the ticket up: its record goes
-            drop_tickets(system, Some(&id))?;
+            drop_tickets(system, run, Some(&id))?;
             // the documents it rejected fail now; what does not fit in the time, the schedule
             // reports
             crate::parts::fail_rejected(system, &t.rejected);
@@ -2851,7 +2869,7 @@ fn active_room(system: &dyn Host, run: &mut Run) -> Result<(), String> {
             Some(json!({ "kept": true, "assignments": assignments, "objects": others }));
         return Ok(());
     }
-    if !held_room(system, run, Step::ActiveRoom, &room, &[]) {
+    if !held_room(system, run, Step::ActiveRoom, &room, &[])? {
         run.report.active_room =
             Some(json!({ "kept": true, "assignments": 0, "objects": 0, "held": true }));
         return Ok(());
@@ -2862,26 +2880,27 @@ fn active_room(system: &dyn Host, run: &mut Run) -> Result<(), String> {
 }
 
 /// Whether a room may go with its `assignments` now: nothing points at them, and the kernel's
-/// trial does not refuse (`blockers`). What holds it is noted in the report.
+/// trial does not refuse (`blockers`). What holds it is noted in the report; an error that
+/// concerns the whole call (`order.retry`, `rights.…`, `module.…`) stops the step.
 fn held_room(
     system: &dyn Host,
     run: &mut Run,
     step: Step,
     room: &str,
     assignments: &[String],
-) -> bool {
+) -> Result<bool, String> {
     let ids: Vec<String> = assignments
         .iter()
         .cloned()
         .chain(std::iter::once(room.to_string()))
         .collect();
-    match crate::blocked::together(system, room, &ids, &[]) {
+    Ok(match crate::blocked::together(system, room, &ids, &[])? {
         None => true,
         Some(h) => {
             run.report.hold(step, &[h]);
             false
         }
-    }
+    })
 }
 
 /// The assignments of a request room that holds nothing else (no other object, no room below
@@ -2978,7 +2997,7 @@ fn config(system: &dyn Host, rooms: &ModuleRooms, run: &mut Run) -> Result<(), S
     }];
     // settings live references point at stay (merged again by the next call, which changes
     // nothing)
-    let split = crate::blocked::split(system, &settings, &[]);
+    let split = crate::blocked::split(system, &settings, &[])?;
     run.report.hold(Step::Config, &split.held);
     for s in &split.free {
         ops.push(json!({ "op": "delete", "id": s }));
@@ -3033,15 +3052,14 @@ fn handle_run(
 /// refusal of the kernel's trial such as `blockers.unavailable`). An error that says nothing about
 /// the job is passed on.
 fn job_held(system: &dyn Host, id: &str) -> Result<Option<String>, String> {
-    match crate::blocked::check_one(system, "job", id, &[]) {
-        Ok(()) => Ok(None),
-        Err(e) if systemic(&e) => Err(e),
-        Err(e) => match crate::error_id(&e) {
-            Some(i) if i == "object.not_found" => Ok(None),
-            Some(i) => Ok(Some(i)),
-            None => Ok(Some(crate::blocked::BLOCKERS_FAILED.to_string())),
+    Ok(
+        match crate::blocked::together(system, id, &[id.to_string()], &[])? {
+            None => None,
+            // gone since the listing: `handle_job` finds nothing to do
+            Some(h) if h.reason == "object.not_found" => None,
+            Some(h) => Some(h.reason),
         },
-    }
+    )
 }
 
 /// One job of 0.2, taken apart where it lies; read first, then one order that also deletes it.

@@ -623,11 +623,30 @@ fn deleted_run(
     guard: &Value,
     e: &str,
 ) -> Result<Value, String> {
-    // live references from outside hold the run: it stays, and the call fails (the kernel would
-    // refuse the whole call at its end); a later step tries again
-    crate::blocked::check_one(system, "run", run, &[])?;
-    system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     let err: Value = serde_json::from_str(e).unwrap_or_else(|_| json!({ "description": e }));
+    // live references from outside hold the run: it stays, and the call fails (the kernel would
+    // refuse the whole call at its end) with the reason the selection ended as `cause`; a later
+    // step tries again
+    crate::blocked::check_one(system, "run", run, &[]).map_err(|h| {
+        match serde_json::from_str::<Value>(&h) {
+            Ok(mut v) if v["error_id"] != "order.retry" => {
+                // `tpl.not_deletable` names the trial's error as `cause` already
+                let key = if v["params"].get("cause").is_some() {
+                    "selectionCause"
+                } else {
+                    "cause"
+                };
+                v["params"][key] = err
+                    .get("error_id")
+                    .or_else(|| err.get("errorId"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                v.to_string()
+            }
+            _ => h,
+        }
+    })?;
+    system.order(&json!({ "ops": delete_ops(view, run), "expectVersions": guard }))?;
     Ok(
         json!({ "run": run, "deleted": true, "more": false, "error": {
         "errorId": err.get("error_id").or_else(|| err.get("errorId")).cloned().unwrap_or(Value::Null),

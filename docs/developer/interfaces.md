@@ -242,6 +242,7 @@ The full table with statuses is in [MODULE.md, Errors](../../MODULE.md#errors). 
 | Documents | `tpl.rejected`, `tpl.rendering_closed`, `tpl.rendering_open`, `tpl.kernel_resolves`, `tpl.not_retryable`, `tpl.content_present`, `tpl.document_frozen`, `tpl.foreign_type`, `tpl.marker_type`, `tpl.template_changed`, `tpl.broken_rendering`, `tpl.not_a_renderer` |
 | Runs | `tpl.bad_run`, `tpl.run_too_large`, `tpl.run_by_module_only`, `tpl.not_readable`, `tpl.mark_denied`, `tpl.missing_data` |
 | Stock | `tpl.upgrade_object_failed`, `tpl.upgrade_mark_failed`, `tpl.upgrade_systemic` |
+| Deleting | `tpl.referenced` (live references still point at the object; `references`, `hidden`, never the referencing ids), `tpl.not_deletable` (the kernel's trial would not delete it now; `cause`), and in `refused` of `discard` or `held` of `upgradeStock` also the trial's error ids `lock.held`, `object.frozen`, `blockers.unavailable`, `tpl.blockers_failed` |
 | Other | `tpl.order_result`, `tpl.unknown_operation` |
 
 `tpl.render_failed` is the error id of a failure whose message has no id in front. No longer

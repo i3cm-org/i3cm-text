@@ -231,10 +231,14 @@ pub trait Host {
     /// "target", "transaction"?}], "total", "more_hidden", "total_capped"?, "hidden_settings"?}`,
     /// at most 100 entries this identity may read. Read-only: the order goes on unchanged, also
     /// when it answers an error (`object.not_found`, `blockers.unavailable`, `object.frozen`,
-    /// `room.not_empty`, …). The default answers that nothing stands in the way, for test hosts
-    /// that never delete.
+    /// `room.not_empty`, `lock.held`, `order.retry`, …). The default refuses (fail closed): a
+    /// host that deletes implements it.
     fn blockers(&self, _ids: &[String]) -> Result<Value, String> {
-        Ok(json!({ "blockers": [], "total": 0, "more_hidden": false }))
+        Err(error(
+            "tpl.no_call",
+            "blockers are not offered here",
+            json!({}),
+        ))
     }
 }
 
@@ -290,7 +294,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "tpl.rejected"
         | "tpl.edition_frozen"
         | "tpl.series_published"
-        | "tpl.referenced" => 409,
+        | "tpl.referenced"
+        | "tpl.not_deletable" => 409,
         "tpl.not_found" | "tpl.no_module_room" | "tpl.not_requester" | "rights.denied" => 404,
         "tpl.no_target_rights"
         | "tpl.wrong_type"

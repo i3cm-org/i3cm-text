@@ -17,7 +17,7 @@ with a JSON body. Every parameter, answer and error is specified in
 | `draft` | `tpl:author` | returns the draft of a series, or makes one (a copy of the edition in force, or empty) |
 | `check` | whoever reads the edition | lists what keeps an edition from being published, without rendering |
 | `publish` | `tpl:author` | the carrier numbers, freezes and makes the draft the edition in force |
-| `discardDraft` | `tpl:author` | deletes the draft with its assets |
+| `discardDraft` | `tpl:author` | deletes the draft with its assets; `tpl.referenced` while something else points at it |
 | `retire`, `revive` | `tpl:author` | attaches or takes off `tpl:Retired` |
 | `proof` | `tpl:author` | a frozen proof edition of the draft and a document made from it |
 | `cloneAsNew` | whoever reads the edition and may create a series | a new series whose draft is a copy of the edition |
@@ -27,7 +27,7 @@ with a JSON body. Every parameter, answer and error is specified in
 | `state` | whoever reads the document | tells how far a document is |
 | `runState` | whoever reads the run | tells how far a run is and counts its documents |
 | `retry` | `tpl:steward` | puts a waiting document back with the edition asked for |
-| `discard` | `tpl:steward`, or whoever asked for the document | deletes documents still waiting |
+| `discard` | `tpl:steward`, or whoever asked for the document | deletes documents still waiting; one something else points at is refused (`tpl.referenced`), the others go |
 | `renderInput` | renderer drone | answers the worker, its task and the inputs of a document, from its edition |
 | `store` | renderer drone | sets the result as the content, takes `tpl:Rendering` off, attaches `tpl:Generated` |
 | `stepRun`, `failRun` | operations drone | the next portion of a run; clean-up after a failed step (writes nothing) |
@@ -98,7 +98,9 @@ earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transacti
 only once the call that took it is committed), `documents`, `openRuns`, `activeRoom`, `report`.
 `next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
 for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
-again; `dryRun` tries every template in a transaction that is rolled back and names those that
+again. Before every delete it asks the kernel (`blockers`): what live references or the kernel's
+trial hold stays and is named in `held` of the answer (`{count, items}`), a held job of 0.2 is
+marked in the same call. `dryRun` tries every template in a transaction that is rolled back and names those that
 would fail (its state is a second `tpl:UpgradeState` with `dry: true`). An end still running
 (`ending`) is waited for with `waiting.errorId` `tx.ending`. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See

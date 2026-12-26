@@ -71,10 +71,14 @@
 //!   deleted object (or one of its parts) is noted, and at the end of the operation (the order
 //!   from outside, or the operation called) a holder still there and not frozen refuses the whole
 //!   operation with 409 `object.referenced` (`params.blockers` as `{object, type, field,
-//!   target}` the identity reads, `total`, `more_hidden`). Links of assignments to their holder
+//!   target}` the identity reads, `total`, `more_hidden`; `target` named where the identity reads
+//!   it). A holder frozen in the same operation no longer protects (the freeze comes before the
+//!   check, as in the kernel). Links of assignments to their holder
 //!   are the kernel's own and do not count; a link of the builders under a bare end counts where
-//!   a type of its holder declares that end. `blockers` answers the same without failing (the
-//!   ids given, their parts and what the operation deleted so far, as a trial): `object.not_found`
+//!   a type of its holder declares that end. `blockers` answers the same without failing, as a
+//!   trial: with ids the references to them and their parts (`target` always named for the ids
+//!   given, for a part only where the identity reads it), with the empty list what the
+//!   operation's earlier deletes leave in the way; `object.not_found`
 //!   for an id the identity cannot read that the operation did not delete, `object.frozen` for a
 //!   part of a frozen whole, `room.not_empty` for a room that is not empty; [`World::fail_blockers`]
 //!   prepares an error for an id (`blockers.unavailable`, …).
@@ -815,7 +819,15 @@ impl World {
     }
 
     /// The answer of the kernel for blockers `found`, as `who` may see them.
-    fn blockers_answer(&self, st: &State, who: &str, found: &[(String, String, String)]) -> Value {
+    /// `target` is named for the ids `given`, for another target (a part) only where `who` reads
+    /// it, else `null`.
+    fn blockers_answer(
+        &self,
+        st: &State,
+        who: &str,
+        found: &[(String, String, String)],
+        given: &[String],
+    ) -> Value {
         let mut list = vec![];
         let mut hidden = false;
         for (holder, key, target) in found {
@@ -833,6 +845,16 @@ impl World {
                     o.types.iter().find(|t| cat.declares(t, key)).cloned()
                 })
                 .unwrap_or_default();
+            let target = if given.contains(target)
+                || st
+                    .objects
+                    .get(target)
+                    .is_some_and(|t| self.readable(st, who, t))
+            {
+                json!(target)
+            } else {
+                Value::Null
+            };
             list.push(
                 json!({ "object": holder, "type": type_, "field": end_of(key), "target": target }),
             );
@@ -863,7 +885,9 @@ impl World {
         if found.is_empty() {
             return Ok(());
         }
-        let params = self.blockers_answer(&st, who, &found);
+        // the targets the order's deletes named (simplified: everything it deleted)
+        let named: Vec<String> = self.deleted.borrow().iter().cloned().collect();
+        let params = self.blockers_answer(&st, who, &found, &named);
         Err(json!({ "error_id": "object.referenced",
             "description": "live references point at what the order deletes",
             "params": params, "status": 409 })
@@ -878,7 +902,7 @@ impl World {
             }
         }
         let st = self.st.borrow();
-        let mut set: BTreeSet<String> = self.deleted.borrow().clone();
+        let mut set: BTreeSet<String> = BTreeSet::new();
         for id in ids {
             if self.deleted.borrow().contains(id) {
                 continue;
@@ -914,13 +938,20 @@ impl World {
                 set.insert(p.id.clone());
             }
         }
+        // as the kernel: a list names only the references to its ids and the parts deleted with
+        // them; what the operation's earlier deletes leave in the way comes with the empty list
+        if ids.is_empty() {
+            let named: Vec<String> = self.deleted.borrow().iter().cloned().collect();
+            return Ok(self.blockers_answer(&st, who, &self.still_doomed(&st), &named));
+        }
         let mut found = self.links_into(&st, &set);
+        // an id the operation deleted already: what still points at it
         for d in self.still_doomed(&st) {
-            if !set.contains(&d.0) && !found.contains(&d) {
+            if ids.contains(&d.2) && !found.contains(&d) {
                 found.push(d);
             }
         }
-        Ok(self.blockers_answer(&st, who, &found))
+        Ok(self.blockers_answer(&st, who, &found, ids))
     }
 
     /// A new operation from outside: nothing deleted yet.

@@ -1022,6 +1022,32 @@ fn a_selection_that_never_ended_is_deleted_by_cancel_run() {
 }
 
 #[test]
+fn cancel_run_of_a_selection_something_holds_writes_nothing() {
+    let s = world();
+    let w = &s.w;
+    let list = objects(&s, "n", 12);
+    w.tick_ms(1000);
+    let run = run_id(&ok(start(&s, "N", json!({ "objects": list }))));
+    w.tick_ms(0);
+    // a held lock: `tpl.not_deletable` with the cause only; order.retry passes on unchanged
+    w.fail_blockers(&run, Some("lock.held"));
+    let e = err(w.call("N", "cancelRun", json!({ "run": run })));
+    assert_eq!(eid(&e), "tpl.not_deletable", "{e}");
+    assert_eq!(e["params"]["cause"], "lock.held");
+    w.fail_blockers(&run, Some("order.retry"));
+    assert_eq!(
+        eid(&err(w.call("N", "cancelRun", json!({ "run": run })))),
+        "order.retry"
+    );
+    w.fail_blockers(&run, None);
+    // a live reference of someone else
+    w.link(&s.doc2, "dms:Document.concerns", &run);
+    let e = err(w.call("N", "cancelRun", json!({ "run": run })));
+    assert_eq!(eid(&e), "tpl.referenced", "{e}");
+    assert!(w.obj(&run).is_some());
+}
+
+#[test]
 fn a_run_with_a_task_is_deleted_with_its_task_taken_off_first() {
     // with the marker of tasks 0.8, on which the carrier holds no right, and without it (0.7)
     for marker in [true, false] {

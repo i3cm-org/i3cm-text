@@ -1012,6 +1012,24 @@ fn a_job_the_kernels_trial_refuses_is_marked_with_that_cause() {
 }
 
 #[test]
+fn a_locked_job_is_marked_and_order_retry_stops_the_call() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let j = job(&s, "failed", "N");
+    w.fail_blockers(&j, Some("order.retry"));
+    let e = call(w, json!({})).unwrap_err();
+    assert_eq!(crate::error_id(&e).as_deref(), Some("order.retry"), "{e}");
+    assert!(marks(w).is_empty());
+    w.fail_blockers(&j, Some("lock.held"));
+    upgrade_through(w, json!({}));
+    assert_eq!(
+        marks(w),
+        vec![(j.clone(), "jobs".into(), Some("lock.held".into()))]
+    );
+    assert!(w.obj(&j).is_some());
+}
+
+#[test]
 fn a_mark_a_live_reference_holds_stays_and_the_others_are_cleared() {
     let s = setup(&Catalog::load());
     let w = &s.w;
@@ -1037,7 +1055,7 @@ fn a_mark_a_live_reference_holds_stays_and_the_others_are_cleared() {
         .unwrap();
     assert_eq!(item["id"], json!(ids[1]));
     assert_eq!(item["step"], "clearFailures");
-    assert_eq!(item["errorId"], "object.referenced");
+    assert_eq!(item["errorId"], "tpl.referenced");
     assert!(!format!("{retry:?}").contains(&s.doc2));
     assert_eq!(w.in_room(&tpl, UPGRADE_FAILURE), vec![ids[1].clone()]);
 }
