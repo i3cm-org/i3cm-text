@@ -384,7 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.5)
 
-This section describes version 0.5.0-beta.2 (kernel 0.13.0-beta.1 or later, with the modules
+This section describes version 0.5.0-beta.3 (kernel 0.13.0-beta.1 or later, with the modules
 `dms` and `tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition
@@ -413,6 +413,7 @@ give any profile `delete` on `tpl:Rendering`**, and never `write` on `tpl:Render
 | Users read the series of the rooms where they hold `tpl:user`, with drafts and retired series; `request` and `startRun` use only the edition in force | `i3cm/module.ts` (profile `user`), `ops/logic/src/request.rs` | `what_the_profiles_read`, `a_request_creates_the_document_from_the_edition_in_force`, `retired_series_and_series_without_an_edition_in_force_are_refused` |
 | Only the carrier freezes an edition; a published edition and its assets never change; a series names as `current` only one of its published editions | `ops/logic/src/hooks.rs` (`checkEdition`, `checkTemplate`) | `hooks_hold_editions_and_series_to_the_rules`, `assets_are_parts_of_their_edition` |
 | A published edition or a proof, and a series that has one, are deleted by nobody but the carrier, also inside an explicit transaction; the kernel lets a frozen object be deleted as a whole, and a frozen edition no longer holds its series (`guardEditionDelete`, `guardTemplateDelete`). A published edition or a proof is not hidden past the carrier either: a hidden object is in no list module code reads, so the series guard would not see it | `ops/logic/src/hooks.rs`, `i3cm/module.ts` (hook on `hide`) | `a_published_edition_is_deleted_by_nobody_but_the_carrier`, `a_series_with_a_published_edition_is_deleted_by_nobody_but_the_carrier`, `a_published_edition_is_not_hidden_so_its_series_is_kept` |
+| A series, an edition, a run, a document waiting for or made from a template (`tpl:Rendering`, `tpl:Generated`) or the module's configuration is never an asset past the carrier: an asset is a part of its edition, and the kernel deletes the parts of a whole with it without their hooks, so such an object made an asset of an author's draft would go with that draft past the guards above, also when attaching, linking and deleting happen in one order (`guardAsset` before the write; `checkAsset`, `checkEdition`, `checkTemplate` and `checkRendering` for an object created with both types). Types are compared by exact name. An object made an asset before this version and already linked keeps its whole from being deleted, by anyone including the carrier (`guardEditionDelete`, `guardTemplateDelete`, `discardDraft`); a part hidden by the kernel is in no list module code reads and is not seen | `ops/logic/src/hooks.rs`, `ops/logic/src/edition.rs`, `i3cm/module.ts` (hooks on `tpl:Asset`) | `a_series_with_a_published_edition_is_never_made_an_asset`, `a_run_is_never_made_an_asset`, `an_asset_never_becomes_a_series_or_an_edition`, `an_object_that_is_both_already_is_linked_to_no_edition`, `a_draft_with_a_run_among_its_assets_is_deleted_by_nobody`, `a_draft_with_a_series_among_its_assets_is_deleted_by_nobody`, `a_series_with_a_run_among_its_assets_of_0_4_is_deleted_by_nobody`, `a_document_waiting_for_its_rendering_is_not_created_as_an_asset`, `the_configuration_of_the_module_is_never_an_asset` |
 | The data of a waiting document are read only by drones (`tpl:renderer`) and by `tpl:steward` in the rooms it is assigned at; whoever asked does not read the part `tpl:Rendering` | `i3cm/module.ts` (profiles `renderer`, `steward`) | `what_the_profiles_read`, `a_user_and_a_steward_together` |
 | `state` answers only to a caller who reads the part `dms:Document`, `runState` only to one who reads the run; neither answers data or a message | `ops/logic/src/manage.rs`, `ops/logic/src/run.rs` | `state`, `run_state_counts_the_documents_of_a_run` |
 | The document goes only to a room the caller may file in; an error never names a room the caller cannot read | `ops/logic/src/request.rs` | `r04_target_room_in_three_steps`, `a_named_room_takes_the_document_where_the_caller_may_create_it`, `without_issuer_or_the_right_to_create_documents_nothing_is_written` |
@@ -489,6 +490,14 @@ would block the document, so `guardMarker` refuses them for everyone with `tpl.m
 
 ### Residual risks of the rights
 
+- **Parts deleted with their whole.** The kernel deletes the parts of a whole with it. `guardAsset`
+  keeps the module's own objects from becoming parts through the module's own part references
+  (`tpl:Asset.edition`, `tpl:Asset.template`). It cannot see a part the kernel hides from module
+  code, and it does not cover other modules' part references: on kernels before the one that runs
+  the delete hooks of such parts, a series or a run made a part of another module's object goes
+  with that object's whole without the module's guards. `NEVER_ASSET` names the module's types
+  that matter for deletion; the module's internal state types (upgrade state, settings, jobs) are
+  not on it.
 - **A drone account reads the data of every waiting document of the tenant.** Keep its token in
   the drone's environment only, and give `tpl:renderer` to drone accounts only.
 - **The operations drone reads the selected objects of every run** with the read rights the tenant

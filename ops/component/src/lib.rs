@@ -146,10 +146,12 @@ impl Guest for Tpl {
             "guardEditionDelete" => tpl_logic::guard_edition_delete(&caller, &system, p),
             "guardTemplateDelete" => tpl_logic::guard_template_delete(&caller, &system, p),
             "guardRunCancel" => tpl_logic::guard_run_cancel(&caller, &system, p),
+            "guardAsset" => tpl_logic::guard_asset(&caller, &system, p),
             "checkRendering" => tpl_logic::check_rendering(&system, p),
             "checkEdition" => tpl_logic::check_edition(&system, p),
             "checkTemplate" => tpl_logic::check_template(&system, p),
             "checkRun" => tpl_logic::check_run(&system, p),
+            "checkAsset" => tpl_logic::check_asset(&system, p),
             "onFailure" => tpl_logic::on_failure(&system, p),
             "onResolve" => tpl_logic::on_resolve(&caller, &system, p, &now()),
             other => Err(tpl_logic::error(

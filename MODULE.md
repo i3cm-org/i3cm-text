@@ -8,7 +8,7 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-beta.2, for kernel 0.13.0-beta.1 or later
+> **This file describes 0.5.0-beta.3, for kernel 0.13.0-beta.1 or later
 > (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
 > and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
@@ -94,7 +94,7 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-beta.2`, for kernel 0.13.0-beta.1 or later
+The module is called `tpl`, version `0.5.0-beta.3`, for kernel 0.13.0-beta.1 or later
 (`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
 `blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
 imports the host function `blockers`, and copies of editions use the order operation `clone`. It
@@ -524,10 +524,11 @@ account it answers `tpl.not_found`.
 | `guardRendering` | create (attach) `tpl:Rendering` | attaching it to an existing document the order's identity may not write (`tpl.no_target_rights`), or that has content or `tpl:Generated` (`tpl.content_present`) |
 | `guardRunWrite` | create, attach, detach, update and text of an object with `tpl:Run` (the kernel calls it for every write there), the links `template`, `edition`, `requestedBy` of `tpl:Run` | past the carrier: creating a run, attaching `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing` or `tpl:RunReport`, taking off any of them but `tpl:RunPending` (that one `checkRun` decides), an update that names one of them, a text of one of them, a link of the run's own ends (`tpl.run_by_module_only`). Writes to other parts pass: a task, a mark, the kernel's failure type; `tpl:RunCancel` is `guardRunCancel`'s |
 | `guardRunDelete` | delete `tpl:Run` | anyone but the carrier (`tpl.run_by_module_only`) |
-| `guardEditionDelete` | delete and hide `tpl:Edition` | deleting or hiding a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error |
-| `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`) |
+| `guardEditionDelete` | delete and hide `tpl:Edition` | deleting or hiding a frozen edition (published or proof) by anyone but the carrier (`tpl.edition_frozen`); an edition the carrier cannot read, with the kernel's error; deleting an edition, by anyone including the carrier, while one of its assets carries one of the types `guardAsset` keeps (made so before that hook; `tpl.asset_protected` with `params.whole`) |
+| `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`); a series, by anyone including the carrier, while one of its assets of 0.4 (end `template`) carries one of the types `guardAsset` keeps (`tpl.asset_protected`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
+| `guardAsset` | attach on an object with `tpl:Asset` or of `tpl:Asset` (the kernel calls it for every type attached to an asset), the links `edition` and `template` of `tpl:Asset` | past the carrier: an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with, compared by exact name: a type another module derives from one of them is not recognised), and linking the ends `edition` or `template` of an object that carries both (`tpl.asset_protected`). An asset is a part of its edition, and the kernel deletes parts with their whole without their hooks: a series or a run made an asset of a draft would go with that draft, past `guardTemplateDelete` and `guardRunDelete` |
 
 **`transaction` hooks** run at the end of every order (once per page of 100 changed objects),
 read with the carrier's handle and leave out what only the carrier wrote. They hold writes made
@@ -550,12 +551,17 @@ past the module's operations to the same rules:
   (`tpl.broken_template` with `reason` `output`, `pdfRoute`, `pdfStandard`, `eInvoice`); unique
   asset names, none called `template` (`tpl.asset_name`); only the carrier freezes
   (`tpl.publish_only`); a frozen edition has a number or is a proof, a draft neither (`reason`
-  `number`).
+  `number`); an edition written past the carrier is never also an asset (`tpl.asset_protected`;
+  an object created with both types runs no attach hook).
 - **`checkTemplate`** holds series to theirs: `current` names a published edition of the series
   (`reason` `current`); at most one draft (`tpl.draft_exists`); numbers unique (`reason`
   `number`); `purpose` unique among the series in use in the room (`tpl.purpose_taken`; a template
   of 0.4 not yet brought over does not count); `retiredBy` names an account that wrote the order
-  (`reason` `retiredBy`).
+  (`reason` `retiredBy`); a series written past the carrier is never also an asset
+  (`tpl.asset_protected`).
+- **`checkAsset`** refuses an asset written past the carrier that carries one of the types
+  `guardAsset` keeps (`tpl.asset_protected`): a create with both types runs no attach hook.
+  `checkEdition`, `checkTemplate` and `checkRendering` check the same on their objects.
 - **`checkRun`** lets only the carrier create a run; past the carrier a run changes only by
   attach, detach, update, text, link and unlink (its content and its parts stay the module's),
   and `tpl:RunPending` comes off only together with the kernel's failure type, as the failure list
@@ -1883,6 +1889,7 @@ unchanged by every operation and are not in this table.
 | `tpl.publish_only` | 409 | The hook `checkEdition`: an edition frozen by anyone but the carrier |
 | `tpl.edition_frozen` | 409 | The hook `guardEditionDelete`: deleting or hiding a published edition or a proof past the carrier |
 | `tpl.series_published` | 409 | The hook `guardTemplateDelete`: deleting a series with a published edition or a proof past the carrier |
+| `tpl.asset_protected` | 409 | The hook `guardAsset`, and `checkAsset`, `checkEdition`, `checkTemplate` and `checkRendering` at the end of the order: past the carrier, an object would be both an asset (`tpl:Asset`) and one of `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config`; `params.object`, `params.type` (the other type). Also `guardEditionDelete`, `guardTemplateDelete` and `discardDraft`, for every caller: an edition or series is deleted while such an object is one of its assets (it would go along); `params.whole` names the edition or series |
 | `tpl.referenced` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (a run whose selection cannot be completed; `params.selectionCause` why it ended), per document in `discard`, and in `held` of `upgradeStock`: a live object outside the delete still points at it; `params.references` (the number the module's carrier sees), `params.hidden` (there are others). The referencing objects are not named; see [Deleting and references](#deleting-and-references) |
 | `tpl.not_deletable` | 409 | `discardDraft`, `cancelRun`, `startRun {run}` (with `params.selectionCause`): the kernel's trial would not delete the object now; `params.cause` its error id (`lock.held`, `object.frozen`, `blockers.unavailable`, …), without the kernel's parameters |
 | `tpl.blockers_failed` | — | Not an answer of its own: the reason in `refused` of `discard`, in `held` of `upgradeStock` and as `cause` of `tpl.not_deletable` when the module could not read the kernel's answer to `blockers`; the object stays |
@@ -2000,7 +2007,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-beta.2 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.3 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

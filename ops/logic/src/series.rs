@@ -273,14 +273,19 @@ pub(crate) fn series_of(edition: &Value) -> Option<String> {
 
 /// Every edition of a series, also past the 100 ids the object view shows per end.
 pub(crate) fn editions(system: &dyn Host, series: &Value) -> Result<Vec<String>, String> {
-    if !crate::view::truncated(series, "editions") {
-        return Ok(refs(series, "editions"));
+    all_refs(system, series, "editions")
+}
+
+/// Every id at an end of the object, also past the 100 ids the object view shows per end.
+pub(crate) fn all_refs(system: &dyn Host, view: &Value, end: &str) -> Result<Vec<String>, String> {
+    if !crate::view::truncated(view, end) {
+        return Ok(refs(view, end));
     }
-    let id = series.get("id").and_then(Value::as_str).unwrap_or("");
+    let id = view.get("id").and_then(Value::as_str).unwrap_or("");
     let mut out = vec![];
     let mut at = 0u32;
     loop {
-        let got = crate::run::ids_of(&system.ends(id, "editions", at, 100)?);
+        let got = crate::run::ids_of(&system.ends(id, end, at, 100)?);
         let n = got.len() as u32;
         out.extend(got);
         if n < 100 {
