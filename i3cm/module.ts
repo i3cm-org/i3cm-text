@@ -268,7 +268,7 @@ export const operations: OperationDef[] = [
  *   asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated`
  *   or `tpl:Config`, and linking the ends `edition` and `template` of an object that carries
  *   both. An asset is a part of its edition, and the kernel deletes the parts of a whole with it
- *   without their hooks: a series or a run that is an asset would go with a draft its author
+ *   over the module's own part references without their hooks: a series or a run that is an asset would go with a draft its author
  *   deletes, past `guardTemplateDelete` and `guardRunDelete`. `checkAsset` (with `checkEdition`,
  *   `checkTemplate` and `checkRendering`) refuses an object created with both at the end of the
  *   order; `guardEditionDelete`, `guardTemplateDelete` and `discardDraft` refuse, for the carrier

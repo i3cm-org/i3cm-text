@@ -13,7 +13,9 @@ For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against t
   module's whole (or of a kernel folder) runs the module's delete guards (`guardRunDelete`,
   `guardEditionDelete`, `guardTemplateDelete`); on earlier kernels such a cascade passed them by,
   so the module no longer runs on those kernels. Nothing else changes: the guards act the same
-  whether the object is deleted by name or with its whole (`deletedWith` is not read). Parts
+  whether the object is deleted by name or with its whole (`deletedWith` is not read), except that
+  the kernel answers a refusal for a part the caller cannot read with the generic 409
+  `delete.part_refused`. Parts
   deleted with an edition or a series over the module's own part references (assets) still run
   no hooks; `guardAsset` covers them as before.
 

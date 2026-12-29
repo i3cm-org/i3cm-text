@@ -23,8 +23,9 @@
 //!   `tpl:Asset`, and on linking the ends `edition` and `template` of `tpl:Asset`: no object is both
 //!   an asset and a series, an edition, a run, a rendering, a made document (`tpl:Generated`) or
 //!   the module's configuration (`tpl:Config`) (`tpl.asset_protected`). An asset is a part of its
-//!   edition, and the kernel deletes parts with their whole without their hooks: such an object
-//!   would go with a draft its author deletes. `guardEditionDelete` and `guardTemplateDelete`
+//!   edition, and the kernel deletes parts with their whole over the module's own part references
+//!   without their hooks: such an object would go with a draft its author deletes.
+//!   `guardEditionDelete` and `guardTemplateDelete`
 //!   refuse, for the carrier as well, to delete a whole with such an object among its assets.
 //!
 //! `transaction` hooks, once per page of 100 changed objects at the end of every order, reading
@@ -353,10 +354,10 @@ pub fn guard_template_delete(
     Ok(json!({}))
 }
 
-/// The types whose objects are never an asset (`tpl:Asset`). An asset is a part of the edition
-/// or series its ends `edition` and `template` name (`@partOf`), and the kernel deletes the parts
-/// of a whole along with it without running their hooks: an object of these types carrying
-/// `tpl:Asset` would go with a draft its author deletes, past `guardTemplateDelete`,
+/// The types whose objects are never an asset (`tpl:Asset`). An asset is a part of the edition or
+/// series its ends `edition` and `template` name (`@partOf`), and the kernel deletes the parts of a
+/// whole along with it over these references without running their hooks: an object of these types
+/// carrying `tpl:Asset` would go with a draft its author deletes, past `guardTemplateDelete`,
 /// `guardEditionDelete` and `guardRunDelete`. `tpl:Config` is the module's configuration,
 /// `tpl:Generated` the record of a made document; neither is ever a file of an edition.
 const NEVER_ASSET: [&str; 6] = [TEMPLATE, EDITION, RUN, RENDERING, CONFIG, GENERATED];
@@ -379,10 +380,11 @@ fn never_asset_type(view: &Value) -> Option<&'static str> {
 }
 
 /// Before an edition or a series is deleted, by anyone, the carrier included: the kernel deletes
-/// its assets (the parts at its end `assets`) with it, without their hooks. None of them may be an
-/// object that is never an asset (one made so before `guardAsset` existed): it would go along,
-/// past its own guards (`tpl.asset_protected`, with `whole`). Every part is read, also past the
-/// 100 ids the view lists; a part the carrier cannot read refuses.
+/// its assets (the parts at its end `assets`) with it, over the module's own part references,
+/// without their hooks. None of them may be an object that is never an asset (one made so before
+/// `guardAsset` existed): it would go along, past its own guards (`tpl.asset_protected`, with
+/// `whole`). Every part is read, also past the 100 ids the view lists; a part the carrier cannot
+/// read refuses.
 pub(crate) fn protected_parts(system: &dyn Host, id: &str, view: &Value) -> Result<(), String> {
     for p in series::all_refs(system, view, "assets")? {
         let pv = system.get(&p)?;
