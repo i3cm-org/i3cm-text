@@ -399,8 +399,8 @@ pub(crate) fn protected_parts(system: &dyn Host, id: &str, view: &Value) -> Resu
 }
 
 /// Before hook at `tpl:Asset` on `attach` and on `link` at its ends `edition` and `template`:
-/// past the carrier, no object is both an asset and a series, an edition, a run or a rendering
-/// (`tpl.asset_protected`).
+/// past the carrier, no object is both an asset and one of `NEVER_ASSET` (a series, an edition, a
+/// run, a rendering, a made document or the module's configuration; `tpl.asset_protected`).
 ///
 /// * `attach`: the kernel calls it for every type attached to an object that carries
 ///   `tpl:Asset` (or a type derived from it), and for such a type attached to any object: the

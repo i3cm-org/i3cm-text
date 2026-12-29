@@ -7,7 +7,7 @@ For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An u
 
 **Fixed (security):**
 
-- **A series or a run can no longer be deleted by making it an asset of a draft.** An asset
+- **A series or a run is no longer deleted by making it an asset of a draft.** An asset
   (`tpl:Asset`) is a part of the edition (or series of 0.4) its ends `edition` and `template`
   name, and the kernel deletes the parts of a whole with it without running their hooks. An author
   could attach `tpl:Asset` to a series with a published edition (or to a run), link it to their own
@@ -23,7 +23,10 @@ For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An u
   the module's carrier (`guardEditionDelete`, `guardTemplateDelete`, `discardDraft`); unlink it
   first. New error `tpl.asset_protected` (409). Types are compared by exact name: a type another
   module derives from one of these is not recognised. Assets created as objects of their own,
-  `upgradeStock` and `cloneAsNew` work as before.
+  `upgradeStock` and `cloneAsNew` work as before. Limits: the guard covers the module's own part
+  references only; a part hidden by the kernel is in no list module code reads and is not seen;
+  on the kernels this version admits, a part deleted with a whole through another module's part
+  reference runs no hooks at all (see SECURITY.md, residual risks of the rights).
 
 ## 0.5.0-beta.2 (2026-12-26)
 

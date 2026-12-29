@@ -490,6 +490,14 @@ would block the document, so `guardMarker` refuses them for everyone with `tpl.m
 
 ### Residual risks of the rights
 
+- **Parts deleted with their whole.** The kernel deletes the parts of a whole with it. `guardAsset`
+  keeps the module's own objects from becoming parts through the module's own part references
+  (`tpl:Asset.edition`, `tpl:Asset.template`). It cannot see a part the kernel hides from module
+  code, and it does not cover other modules' part references: on kernels before the one that runs
+  the delete hooks of such parts, a series or a run made a part of another module's object goes
+  with that object's whole without the module's guards. `NEVER_ASSET` names the module's types
+  that matter for deletion; the module's internal state types (upgrade state, settings, jobs) are
+  not on it.
 - **A drone account reads the data of every waiting document of the tenant.** Keep its token in
   the drone's environment only, and give `tpl:renderer` to drone accounts only.
 - **The operations drone reads the selected objects of every run** with the read rights the tenant
