@@ -179,7 +179,9 @@ a series to stop its use. A published edition or a proof is not hidden either (t
 `hide`): the kernel leaves a hidden object out of every list module code reads, the ends of its
 series among them, so the series could be deleted past it. A series hidden itself is not there for
 the carrier: its delete is refused with `object.not_found`. An edition hidden before this version
-stays hidden past the guard; show it again before deleting its series.
+stays hidden past the guard; show it again before deleting its series. The kernel runs the hook
+only for the object a `hide` names: an edition that is a part of another module's whole is hidden
+with that whole past it.
 
 ### `tpl:Asset`
 
@@ -529,10 +531,12 @@ account it answers `tpl.not_found`.
 | `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`); a series, by anyone including the carrier, while one of its assets of 0.4 (end `template`) carries one of the types `guardAsset` keeps (`tpl.asset_protected`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
-| `guardAsset` | attach on an object with `tpl:Asset` or of `tpl:Asset` (the kernel calls it for every type attached to an asset), the links `edition` and `template` of `tpl:Asset` | past the carrier: an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with, compared by exact name: a type another module derives from one of them is not recognised), and linking the ends `edition` or `template` of an object that carries both (`tpl.asset_protected`). An asset is a part of its edition, and the kernel deletes parts with their whole over the module's own part references without their hooks: a series or a run made an asset of a draft would go with that draft, past `guardTemplateDelete` and `guardRunDelete` |
+| `guardAsset` | attach on an object with `tpl:Asset` or of `tpl:Asset` (the kernel calls it for every type attached to an asset), the links `edition` and `template` of `tpl:Asset` | past the carrier: an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with, compared by exact name: a type another module derives from one of them is not recognised), and linking the ends `edition` or `template` of an object that carries both (`tpl.asset_protected`). An asset is a part of its edition, and the kernel deletes parts with their whole over the module's own part references without this module's hooks: a series or a run made an asset of a draft would go with that draft, past `guardTemplateDelete` and `guardRunDelete` |
 
-The delete guards also run when a series, an edition or a run is deleted as a part of another
-module's whole or of a kernel folder (kernel 0.13.0-beta.5 or later); they do not read
+The delete guards also run when a series, an edition or a run is deleted with a whole it hangs at
+over a part reference that is not the module's own (another module's, or the kernel's folder
+references `base:Folder.of` and `base:Folder.parent`; an object merely filed in a folder is no part)
+(kernel 0.13.0-beta.5 or later); they do not read
 `deletedWith`. If the caller cannot read the part, the kernel answers a refusal with the generic
 409 `delete.part_refused`.
 

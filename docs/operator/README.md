@@ -78,8 +78,9 @@ docker compose -f deploy/compose.yaml restart server
 images of that tag) and reading its upgrade notes; a kernel before refuses the package. Then
 install the package and restart the server; the drones and the stock stay as they are, and
 `upgradeStock` has nothing to do. The version changes nothing but the kernel it needs: from kernel
-0.13.0-beta.5 on, a series, an edition or a run that is a part of another module's object (or of a
-kernel folder) runs the module's delete guards when that whole is deleted.
+0.13.0-beta.5 on, a series, an edition or a run that hangs at a whole over another module's part
+reference (or the kernel's folder references) runs the module's delete guards when that whole is
+deleted.
 
 ### From 0.5.0-beta.1 or 0.5.0-beta.2 to 0.5.0-beta.3
 

@@ -8,16 +8,19 @@ For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against t
 
 **Changed:**
 
-- **Kernel 0.13.0-beta.5 or later** (`minKernel`); a kernel before refuses the package. From
-  kernel 0.13.0-beta.5 on, a series, an edition or a run that is deleted as a part of another
-  module's whole (or of a kernel folder) runs the module's delete guards (`guardRunDelete`,
-  `guardEditionDelete`, `guardTemplateDelete`); on earlier kernels such a cascade passed them by,
-  so the module no longer runs on those kernels. Nothing else changes: the guards act the same
-  whether the object is deleted by name or with its whole (`deletedWith` is not read), except that
-  the kernel answers a refusal for a part the caller cannot read with the generic 409
-  `delete.part_refused`. Parts
-  deleted with an edition or a series over the module's own part references (assets) still run
-  no hooks; `guardAsset` covers them as before.
+- **Kernel 0.13.0-beta.5 or later** (`minKernel`); a kernel before refuses the package. From kernel
+  0.13.0-beta.5 on, a series, an edition or a run that is deleted with a whole it hangs at over a
+  part reference that is not the module's own (another module's, or the kernel's folder references
+  `base:Folder.of` and `base:Folder.parent`; an object merely filed in a folder is no part) runs the
+  module's delete guards (`guardRunDelete`, `guardEditionDelete`, `guardTemplateDelete`); on earlier
+  kernels such a cascade passed them by, so the module no longer runs on those kernels. The guards
+  act the same whether the object is deleted by name or with its whole (`deletedWith` is not read),
+  except that the kernel answers a refusal for a part the caller cannot read with the generic 409
+  `delete.part_refused`. Parts deleted with an edition or a series over the module's own part
+  references (assets) still run none of this module's hooks; `guardAsset` covers them as before.
+- With this `minKernel` the kernel also hands module code the view of an object its own order
+  deleted (`"deleted": true`) and the links of such an object; the module reads both as not found,
+  as before.
 
 ## 0.5.0-beta.3 (2026-12-29)
 
