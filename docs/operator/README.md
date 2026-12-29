@@ -31,7 +31,7 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
 1. **Build or obtain the packages.** The module package and the three worker packages, each
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
-   Version 0.5.0-beta.3 needs kernel 0.13.0-beta.1 or later (kernel features `failures`,
+   Version 0.5.0-beta.4 needs kernel 0.13.0-beta.5 or later (kernel features `failures`,
    `module-transactions`, `blockers` and `clone`; a kernel without them refuses the package) and the modules `dms`
    0.7.0-alpha.15 or later and `tasks` 0.8.0-alpha.3 or later (the versions it is built against).
    The three worker packages are unchanged.
@@ -72,12 +72,21 @@ docker compose -f deploy/compose.yaml restart server
   pre-release of this version is planned to need a kernel with local names per call, so that two
   equal calls in one operation work.
 
+### From 0.5.0-beta.1, 0.5.0-beta.2 or 0.5.0-beta.3 to 0.5.0-beta.4
+
+**Upgrade the kernel first** to 0.13.0-beta.5 or later, following the kernel's upgrade order (both
+images of that tag) and reading its upgrade notes; a kernel before refuses the package. Then
+install the package and restart the server; the drones and the stock stay as they are, and
+`upgradeStock` has nothing to do. The version changes nothing but the kernel it needs: from kernel
+0.13.0-beta.5 on, a series, an edition or a run that is a part of another module's object (or of a
+kernel folder) runs the module's delete guards when that whole is deleted.
+
 ### From 0.5.0-beta.1 or 0.5.0-beta.2 to 0.5.0-beta.3
 
 Install the package and restart the server; the drones and the stock stay as they are, and
 `upgradeStock` has nothing to do. The version runs on kernel 0.13.0-beta.1 and on later kernels.
 
-### From 0.4.x to 0.5.0-beta.3
+### From 0.4.x to 0.5.0-beta.4
 
 In 0.5 a template is a series of frozen editions, the kernel counts failed attempts, and batch runs
 are made by an operations drone. **The drones change with the module**, and **nobody can ask for a
@@ -86,8 +95,8 @@ document until `upgradeStock` has run** in the tenant. The order:
 1. **Before the update:** have running batch runs of 0.4 finished (`startRun` with `run` and
    `after` until no `next` comes); a run of 0.4 cannot be continued in 0.5. Then **stop the
    drones**.
-2. **Upgrade the kernel** to 0.13.0-beta.1 or later, following the kernel's upgrade order (both
-   images of that tag), **install** `tpl` 0.5.0-beta.3 and
+2. **Upgrade the kernel** to 0.13.0-beta.5 or later, following the kernel's upgrade order (both
+   images of that tag) and reading its upgrade notes, **install** `tpl` 0.5.0-beta.4 and
    restart the server. Coming from an instance with an earlier `tpl` 0.5 pre-release on kernel
    0.13.0-alpha.1: run the kernel's `module check` on the kept packages first; this package needs
    the new kernel.

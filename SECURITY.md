@@ -384,7 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.5)
 
-This section describes version 0.5.0-beta.3 (kernel 0.13.0-beta.1 or later, with the modules
+This section describes version 0.5.0-beta.4 (kernel 0.13.0-beta.5 or later, with the modules
 `dms` and `tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition
@@ -490,14 +490,14 @@ would block the document, so `guardMarker` refuses them for everyone with `tpl.m
 
 ### Residual risks of the rights
 
-- **Parts deleted with their whole.** The kernel deletes the parts of a whole with it. `guardAsset`
-  keeps the module's own objects from becoming parts through the module's own part references
-  (`tpl:Asset.edition`, `tpl:Asset.template`). It cannot see a part the kernel hides from module
-  code, and it does not cover other modules' part references: on kernels before the one that runs
-  the delete hooks of such parts, a series or a run made a part of another module's object goes
-  with that object's whole without the module's guards. `NEVER_ASSET` names the module's types
-  that matter for deletion; the module's internal state types (upgrade state, settings, jobs) are
-  not on it.
+- **Parts deleted with their whole.** The kernel deletes the parts of a whole with it; over the
+  module's own part references (`tpl:Asset.edition`, `tpl:Asset.template`) it runs no hooks for
+  them. `guardAsset` keeps the module's own objects from becoming parts through those references.
+  It cannot see a part the kernel hides from module code. A series, an edition or a run that is a
+  part of another module's object, or of a kernel folder, runs the module's delete guards when
+  that whole is deleted (kernel 0.13.0-beta.5 or later, the version's minimum), as for a delete by
+  name. `NEVER_ASSET` names the module's types that matter for deletion; the module's internal
+  state types (upgrade state, settings, jobs) are not on it.
 - **A drone account reads the data of every waiting document of the tenant.** Keep its token in
   the drone's environment only, and give `tpl:renderer` to drone accounts only.
 - **The operations drone reads the selected objects of every run** with the read rights the tenant

@@ -8,8 +8,9 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-beta.3, for kernel 0.13.0-beta.1 or later
-> (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
+> **This file describes 0.5.0-beta.4, for kernel 0.13.0-beta.5 or later
+> (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references);
+> parts deleted with another module's whole run the module's delete guards)
 > and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -94,8 +95,8 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-beta.3`, for kernel 0.13.0-beta.1 or later
-(`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
+The module is called `tpl`, version `0.5.0-beta.4`, for kernel 0.13.0-beta.5 or later
+(`minKernel` `0.13.0-beta.5`), with the kernel features `failures`, `module-transactions`,
 `blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
 imports the host function `blockers`, and copies of editions use the order operation `clone`. It
 requires the modules
@@ -831,10 +832,10 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-beta.1 or later (kernel and UI images of that tag; follow the
-   kernel's upgrade order), install the package and restart the kernel. A kernel before
-   0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
-   the pre-release `minKernel` (`module.bad_part`).
+2. Upgrade the kernel to 0.13.0-beta.5 or later (kernel and UI images of that tag; follow the
+   kernel's upgrade order and read its upgrade notes), install the package and restart the
+   kernel. A kernel before 0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2
+   to 0.13.0-alpha.1 refuse the pre-release `minKernel` (`module.bad_part`).
 3. In each tenant, **at once**, call `tpl:upgradeStock` until an answer has no `more` (see
    [`upgradeStock`](#upgradestock)). **Until then nobody can ask for a document**
    (`tpl.not_converted`); waiting documents stay where they are.
@@ -1975,7 +1976,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at the tag `v0.13.0-beta.1`, the kernel the module is built against. The packer and
+repository at the tag `v0.13.0-beta.5`, the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.7.0-alpha.15) and `tasks` (0.8.0-alpha.3):
 
 ```sh
@@ -2007,7 +2008,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-beta.3 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.4 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

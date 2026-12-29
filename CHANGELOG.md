@@ -1,5 +1,22 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.4 (2026-12-29)
+
+For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against the kernel tag
+`v0.13.0-beta.5`. An update from 0.5.0-beta.1, 0.5.0-beta.2 or 0.5.0-beta.3 needs no
+`upgradeStock`: upgrade the kernel first (following its upgrade notes), then install the package.
+
+**Changed:**
+
+- **Kernel 0.13.0-beta.5 or later** (`minKernel`); a kernel before refuses the package. From
+  kernel 0.13.0-beta.5 on, a series, an edition or a run that is deleted as a part of another
+  module's whole (or of a kernel folder) runs the module's delete guards (`guardRunDelete`,
+  `guardEditionDelete`, `guardTemplateDelete`); on earlier kernels such a cascade passed them by,
+  so the module no longer runs on those kernels. Nothing else changes: the guards act the same
+  whether the object is deleted by name or with its whole (`deletedWith` is not read). Parts
+  deleted with an edition or a series over the module's own part references (assets) still run
+  no hooks; `guardAsset` covers them as before.
+
 ## 0.5.0-beta.3 (unreleased)
 
 For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An update from

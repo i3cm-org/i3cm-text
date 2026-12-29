@@ -1,10 +1,12 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.3",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.4",
   // explicit transactions and fail of module code, the kernel's failure list, `blockers`
   // (asked before every delete) and `clone` (the copy of an edition), all in 0.13.0-beta.1;
-  // kernels before 0.13.0-alpha.2 ignore kernelFeatures
-  minKernel: "0.13.0-beta.1", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
+  // 0.13.0-beta.5 runs the delete hooks of a part deleted with another module's whole (or a
+  // kernel folder), so the module's delete guards hold there too; kernels before 0.13.0-alpha.2
+  // ignore kernelFeatures
+  minKernel: "0.13.0-beta.5", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
 
 /**
  * `tpl` holds the template series, their editions with their assets, `tpl:Config` and the marks of
