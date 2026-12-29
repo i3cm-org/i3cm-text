@@ -21,9 +21,11 @@
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
 //! * `guardAsset`, on attaching a type to an object that carries `tpl:Asset` or attaching
 //!   `tpl:Asset`, and on linking the ends `edition` and `template` of `tpl:Asset`: no object is both
-//!   an asset and a series, an edition, a run or a rendering (`tpl.asset_protected`). An asset is a
-//!   part of its edition, and the kernel deletes parts with their whole without their hooks: such
-//!   an object would go with a draft its author deletes.
+//!   an asset and a series, an edition, a run, a rendering, a made document (`tpl:Generated`) or
+//!   the module's configuration (`tpl:Config`) (`tpl.asset_protected`). An asset is a part of its
+//!   edition, and the kernel deletes parts with their whole without their hooks: such an object
+//!   would go with a draft its author deletes. `guardEditionDelete` and `guardTemplateDelete`
+//!   refuse, for the carrier as well, to delete a whole with such an object among its assets.
 //!
 //! `transaction` hooks, once per page of 100 changed objects at the end of every order, reading
 //! with the carrier's handle; what was written only by the carrier is left out:
@@ -37,6 +39,8 @@
 //! * `checkTemplate`: `current` names a published edition of the series, at most one draft,
 //!   numbers unique, `purpose` unique among the series in use in the room, `retiredBy` a writer,
 //!   never also an asset.
+//! * `checkAsset`: an asset written past the carrier is none of the types `guardAsset` keeps
+//!   (`checkEdition`, `checkTemplate` and `checkRendering` check the same on their objects).
 //! * `checkRun`: a run is created by the carrier only, and `tpl:RunPending` comes off past the
 //!   carrier only with the kernel's failure type (the failure list discards the run); what else
 //!   only the carrier writes, `guardRunWrite` refuses before the write.
@@ -64,10 +68,10 @@ use crate::request::content_present;
 use crate::series::{self, attr_number, converted, current, is_proof, series_of, worker_of};
 use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, rooms, version};
 use crate::{
-    ASSET, DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING, RENDERING_FAILURE,
-    RESOLVE, RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
-    RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MARK, TEXT_MISSING,
-    TEXT_REJECTED, TEXT_SELECTED, TEXT_SELECTION, error, required,
+    ASSET, CONFIG, DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING,
+    RENDERING_FAILURE, RESOLVE, RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING,
+    RUN_PENDING, RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MARK,
+    TEXT_MISSING, TEXT_REJECTED, TEXT_SELECTED, TEXT_SELECTION, error, required,
 };
 
 /// The values of `rejectedWith` that `request` itself writes.
@@ -279,7 +283,9 @@ pub fn guard_run_delete(
 /// the documents made from it and is deleted or hidden by nobody but the carrier
 /// (`tpl.edition_frozen`). The kernel lets a frozen object be deleted as a whole since
 /// 0.13.0-alpha.2; before, it refused. A hidden edition is left out of the lists the module reads
-/// (the ends of its series among them), so `guardTemplateDelete` would not see it.
+/// (the ends of its series among them), so `guardTemplateDelete` would not see it. On delete, for
+/// the carrier as well: no asset of the edition is an object that is never an asset
+/// ([`protected_parts`]).
 pub fn guard_edition_delete(
     caller: &dyn Host,
     system: &dyn Host,
@@ -290,11 +296,19 @@ pub fn guard_edition_delete(
         "id",
         "the hook is called by the kernel with the object's id",
     )?;
-    if caller.me() == system.me() {
+    let carrier = caller.me() == system.me();
+    let delete = params.get("on").and_then(Value::as_str) != Some("hide");
+    if carrier && !delete {
         return Ok(json!({}));
     }
     // only an edition the carrier reads as a draft goes; a read that fails refuses
     let view = system.get(id)?;
+    if delete {
+        protected_parts(system, id, &view)?;
+    }
+    if carrier {
+        return Ok(json!({}));
+    }
     if frozen(&view) {
         return Err(error(
             "tpl.edition_frozen",
@@ -309,7 +323,8 @@ pub fn guard_edition_delete(
 /// Before deleting a series: while it has a published edition or a proof (frozen), nobody but the
 /// carrier deletes it (`tpl.series_published`). Since kernel 0.13.0-alpha.2 a frozen edition no
 /// longer holds the series it needs, so the delete would leave published editions without their
-/// series.
+/// series. For the carrier as well: no asset of the series (end `template` of 0.4) is an object
+/// that is never an asset ([`protected_parts`]).
 pub fn guard_template_delete(
     caller: &dyn Host,
     system: &dyn Host,
@@ -320,10 +335,11 @@ pub fn guard_template_delete(
         "id",
         "the hook is called by the kernel with the object's id",
     )?;
+    let view = system.get(id)?;
+    protected_parts(system, id, &view)?;
     if caller.me() == system.me() {
         return Ok(json!({}));
     }
-    let view = system.get(id)?;
     for e in series::editions(system, &view)? {
         if frozen(&system.get(&e)?) {
             return Err(error(
@@ -341,16 +357,45 @@ pub fn guard_template_delete(
 /// or series its ends `edition` and `template` name (`@partOf`), and the kernel deletes the parts
 /// of a whole along with it without running their hooks: an object of these types carrying
 /// `tpl:Asset` would go with a draft its author deletes, past `guardTemplateDelete`,
-/// `guardEditionDelete` and `guardRunDelete`.
-const NEVER_ASSET: [&str; 4] = [TEMPLATE, EDITION, RUN, RENDERING];
+/// `guardEditionDelete` and `guardRunDelete`. `tpl:Config` is the module's configuration,
+/// `tpl:Generated` the record of a made document; neither is ever a file of an edition.
+const NEVER_ASSET: [&str; 6] = [TEMPLATE, EDITION, RUN, RENDERING, CONFIG, GENERATED];
+
+const NEVER_ASSET_TEXT: &str = "a template, edition, run, document waiting for or made from a template, or the module's configuration is never an asset";
 
 fn asset_protected(id: &str, ty: &str) -> String {
     error(
         "tpl.asset_protected",
-        "a template, edition, run or rendering is never an asset",
+        NEVER_ASSET_TEXT,
         json!({ "object": id, "type": ty,
             "hint": "create the asset as an object of its own and link it to its edition" }),
     )
+}
+
+/// The first type of `NEVER_ASSET` the view carries (by exact name: a type derived from one of
+/// them in another module is not recognised).
+fn never_asset_type(view: &Value) -> Option<&'static str> {
+    NEVER_ASSET.iter().copied().find(|t| carries(view, t))
+}
+
+/// Before an edition or a series is deleted, by anyone, the carrier included: the kernel deletes
+/// its assets (the parts at its end `assets`) with it, without their hooks. None of them may be an
+/// object that is never an asset (one made so before `guardAsset` existed): it would go along,
+/// past its own guards (`tpl.asset_protected`, with `whole`). Every part is read, also past the
+/// 100 ids the view lists; a part the carrier cannot read refuses.
+pub(crate) fn protected_parts(system: &dyn Host, id: &str, view: &Value) -> Result<(), String> {
+    for p in series::all_refs(system, view, "assets")? {
+        let pv = system.get(&p)?;
+        if let Some(t) = never_asset_type(&pv) {
+            return Err(error(
+                "tpl.asset_protected",
+                NEVER_ASSET_TEXT,
+                json!({ "object": p, "type": t, "whole": id,
+                    "hint": "unlink the object from the edition (its end edition or template) before the edition or series is deleted" }),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Before hook at `tpl:Asset` on `attach` and on `link` at its ends `edition` and `template`:
@@ -358,14 +403,16 @@ fn asset_protected(id: &str, ty: &str) -> String {
 /// (`tpl.asset_protected`).
 ///
 /// * `attach`: the kernel calls it for every type attached to an object that carries
-///   `tpl:Asset`, and for `tpl:Asset` attached to any object. Attaching `tpl:Asset` to an object
-///   with one of those types is refused, and so is attaching one of those types to an asset.
+///   `tpl:Asset` (or a type derived from it), and for such a type attached to any object: the
+///   object is an asset after the attach. It is judged on the types it ends up with, the type
+///   attached and those it carries: one of `NEVER_ASSET` among them refuses.
 /// * `link` at `edition` or `template` (the asset's side, `id`): refused while the object carries
 ///   one of those types (an object that carries both from before). A link the kernel makes for an
-///   object that does not exist yet (`new`) passes; the end of the order decides it.
+///   object that does not exist yet (`"new": "id"`) passes; the end of the order decides it.
 ///
-/// A create with both types at once runs no attach hook: `checkEdition` and `checkTemplate` refuse
-/// it at the end of the order (a run is created only by the carrier).
+/// Types are compared by exact name: a type another module derives from one of `NEVER_ASSET` is
+/// not recognised. A create with both types at once runs no attach hook: `checkAsset` (and
+/// `checkEdition`, `checkTemplate`, `checkRendering`) refuse it at the end of the order.
 pub fn guard_asset(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     if caller.me() == system.me() {
         return Ok(json!({}));
@@ -373,28 +420,53 @@ pub fn guard_asset(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     let Some(id) = params.get("id").and_then(Value::as_str) else {
         return Ok(json!({}));
     };
-    // the types that must not be on the object
-    let forbidden: &[&str] = match params.get("on").and_then(Value::as_str) {
-        Some("attach") => match params.get("typeName").and_then(Value::as_str) {
-            Some(ASSET) => &NEVER_ASSET,
-            Some(t) if NEVER_ASSET.contains(&t) => &[ASSET],
-            _ => return Ok(json!({})),
-        },
+    match params.get("on").and_then(Value::as_str) {
+        Some("attach") => {
+            // the type attached: one that is never an asset refuses without a read
+            if let Some(t) = params
+                .get("typeName")
+                .and_then(Value::as_str)
+                .and_then(|n| NEVER_ASSET.iter().copied().find(|t| *t == n))
+            {
+                return Err(asset_protected(id, t));
+            }
+        }
         Some("link") => {
             let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+            // a holder the kernel is still making (a clone, `sameWholeAs`) is not read; with
+            // `"new": "other"` the holder exists and is checked
             if !matches!(end, "edition" | "template")
-                || params.get("new").is_some_and(|v| !v.is_null())
+                || params.get("new").and_then(Value::as_str) == Some("id")
             {
                 return Ok(json!({}));
             }
-            &NEVER_ASSET
         }
         _ => return Ok(json!({})),
-    };
+    }
     // a read that fails refuses: the carrier reads every object that exists
     let view = system.get(id)?;
-    if let Some(t) = forbidden.iter().find(|t| carries(&view, t)) {
+    if let Some(t) = never_asset_type(&view) {
         return Err(asset_protected(id, t));
+    }
+    Ok(json!({}))
+}
+
+/// Transaction hook at `tpl:Asset`: an asset written past the carrier carries no type that is
+/// never an asset (`tpl.asset_protected`); a create with both types runs no attach hook. The
+/// kernel lists objects of the type and of types derived from it, so every object here is an
+/// asset.
+pub fn check_asset(system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let carrier = system.me();
+    for c in changes(params) {
+        if c.deleted || c.carrier_only(&carrier) {
+            continue;
+        }
+        let Ok(view) = system.get(c.id) else {
+            continue;
+        };
+        if let Some(t) = never_asset_type(&view) {
+            return Err(asset_protected(c.id, t));
+        }
     }
     Ok(json!({}))
 }
@@ -405,7 +477,7 @@ fn mixed_asset(c: &Change<'_>, carrier: &str, view: &Value) -> Result<(), String
     if c.carrier_only(carrier) || !carries(view, ASSET) {
         return Ok(());
     }
-    match NEVER_ASSET.iter().find(|t| carries(view, t)) {
+    match never_asset_type(view) {
         Some(t) => Err(asset_protected(c.id, t)),
         None => Ok(()),
     }
@@ -562,6 +634,7 @@ pub fn check_rendering(system: &dyn Host, params: &Value) -> Result<Value, Strin
         let Ok(view) = system.get(c.id) else {
             continue;
         };
+        mixed_asset(&c, &carrier, &view)?;
         if part(&view, RENDERING).is_none() {
             continue;
         }

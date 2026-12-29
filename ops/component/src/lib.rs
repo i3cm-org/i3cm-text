@@ -151,6 +151,7 @@ impl Guest for Tpl {
             "checkEdition" => tpl_logic::check_edition(&system, p),
             "checkTemplate" => tpl_logic::check_template(&system, p),
             "checkRun" => tpl_logic::check_run(&system, p),
+            "checkAsset" => tpl_logic::check_asset(&system, p),
             "onFailure" => tpl_logic::on_failure(&system, p),
             "onResolve" => tpl_logic::on_resolve(&caller, &system, p, &now()),
             other => Err(tpl_logic::error(

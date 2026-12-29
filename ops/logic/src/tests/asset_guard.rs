@@ -10,7 +10,7 @@ use super::catalog::Catalog;
 use super::rooms::{Setup, err, ok};
 use super::spec::{AUTHOR, eid, world};
 use super::world::{SYSTEM, World};
-use crate::{ASSET, DOCUMENT, EDITION, RENDERING, RUN, TEMPLATE};
+use crate::{ASSET, CONFIG, DOCUMENT, EDITION, GENERATED, RENDERING, RUN, TEMPLATE};
 
 /// An account that holds every right: the hooks decide, not the rights.
 const EVERYONE: &str = "E";
@@ -72,12 +72,18 @@ fn run(s: &Setup) -> String {
 
 #[test]
 fn without_the_guard_a_series_goes_with_the_draft_it_was_made_an_asset_of() {
-    // what the guard closes, shown on the test host: the series goes with the draft, past
+    // what the guards close, shown on the test host: the series goes with the draft, past
     // guardTemplateDelete, and its published edition is left without it
     let s = setup();
     let w = &s.w;
-    w.hook_on("guardAsset", false);
-    w.hook_on("checkTemplate", false);
+    for op in [
+        "guardAsset",
+        "checkAsset",
+        "checkTemplate",
+        "guardEditionDelete",
+    ] {
+        w.hook_on(op, false);
+    }
     let d = own_draft(w, &s.t);
     ok(w.order_as(
         AUTHOR,
@@ -263,4 +269,134 @@ fn assets_of_a_draft_and_the_carrier_keep_working() {
     w.assign(SYSTEM, "test:everything", None);
     ok(w.order_as(SYSTEM, json!([attach_asset(&s.t)])));
     assert!(w.obj(&s.t).unwrap().carries(ASSET));
+}
+
+/// Makes `object` an asset of `whole` at `end` past every hook, as one made before the guard.
+fn made_asset_before(w: &World, object: &str, end: &str, whole: &str) {
+    w.attach_raw(object, ASSET);
+    w.set_attr(object, ASSET, "name", json!("old.png"));
+    w.link(object, &format!("{ASSET}.{end}"), whole);
+    w.set_whole(object, whole);
+}
+
+fn refused_along(r: Result<Value, String>, object: &str, whole: &str) {
+    let e = err(r);
+    assert_eq!(eid(&e), "tpl.asset_protected", "{e}");
+    assert_eq!(e["params"]["object"], json!(object), "{e}");
+    assert_eq!(e["params"]["whole"], json!(whole), "{e}");
+}
+
+#[test]
+fn a_draft_with_a_run_among_its_assets_is_deleted_by_nobody() {
+    // made an asset before the guard and linked already: deleting the draft would take it along
+    let s = setup();
+    let w = &s.w;
+    let r = run(&s);
+    let d = own_draft(w, &s.t);
+    made_asset_before(w, &r, "edition", &d);
+    refused_along(w.order_as(AUTHOR, json!([delete(&d)])), &r, &d);
+    // discardDraft, which deletes as the carrier, refuses as well
+    refused_along(
+        w.call(AUTHOR, "discardDraft", json!({ "template": s.t })),
+        &r,
+        &d,
+    );
+    // nor does the carrier take it along with every right
+    w.assign(SYSTEM, "test:everything", None);
+    refused_along(w.order_as(SYSTEM, json!([delete(&d)])), &r, &d);
+    assert!(w.obj(&r).is_some() && w.obj(&d).is_some());
+}
+
+#[test]
+fn a_draft_with_a_series_among_its_assets_is_deleted_by_nobody() {
+    let s = setup();
+    let w = &s.w;
+    let d = own_draft(w, &s.t);
+    let own = own_series(w);
+    made_asset_before(w, &own, "edition", &d);
+    refused_along(w.order_as(AUTHOR, json!([delete(&d)])), &own, &d);
+    refused_along(
+        w.call(AUTHOR, "discardDraft", json!({ "template": s.t })),
+        &own,
+        &d,
+    );
+    assert!(w.obj(&own).is_some() && w.obj(&d).is_some());
+}
+
+#[test]
+fn a_series_with_a_run_among_its_assets_of_0_4_is_deleted_by_nobody() {
+    let s = setup();
+    let w = &s.w;
+    let r = run(&s);
+    let own = own_series(w);
+    made_asset_before(w, &r, "template", &own);
+    refused_along(w.order_as(AUTHOR, json!([delete(&own)])), &r, &own);
+    assert!(w.obj(&r).is_some() && w.obj(&own).is_some());
+}
+
+#[test]
+fn a_document_waiting_for_its_rendering_is_not_created_as_an_asset() {
+    let s = setup();
+    let w = &s.w;
+    // checkRendering refuses it on its own, without the transaction hook of the asset
+    w.hook_on("checkAsset", false);
+    let e = err(w.order_as(
+        EVERYONE,
+        json!([
+            { "op": "create", "ref": "d", "room": s.docs, "types": {
+                DOCUMENT: { "title": "x" },
+                RENDERING: { "worker": "templates", "requestedAt": "2026-12-07T10:00:00Z" },
+                ASSET: { "name": "x.png" } } },
+            { "op": "link", "reference": "tpl:Rendering.template", "from": "d", "to": s.t },
+            { "op": "link", "reference": "tpl:Rendering.edition", "from": "d", "to": s.e },
+            { "op": "link", "reference": "tpl:Rendering.requestedBy", "from": "d", "to": EVERYONE },
+            { "op": "text", "id": "d", "textType": crate::TEXT_DATA, "content": "{\"number\":\"1\"}" }
+        ]),
+    ));
+    assert_eq!(eid(&e), "tpl.asset_protected", "{e}");
+}
+
+#[test]
+fn the_configuration_of_the_module_is_never_an_asset() {
+    let s = setup();
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    // created with both at once: the transaction hook of the asset refuses it
+    let e = err(w.order_as(
+        EVERYONE,
+        json!([{ "op": "create", "ref": "c", "room": tpl, "types": {
+            CONFIG: { "dataOperations": [] }, ASSET: { "name": "c.png" } } }]),
+    ));
+    assert_eq!(eid(&e), "tpl.asset_protected", "{e}");
+    let cfg = w.object(&[(CONFIG, json!({ "dataOperations": [] }))], &[&tpl]);
+    // an account that reads it and may create assets in its room
+    refused(w.order_as(EVERYONE, json!([attach_asset(&cfg)])), &cfg);
+    assert!(!w.obj(&cfg).unwrap().carries(ASSET));
+    // a made document neither
+    let made = w.object(
+        &[
+            (DOCUMENT, json!({ "title": "Made" })),
+            (GENERATED, json!({ "engine": "typst" })),
+        ],
+        &[&s.docs],
+    );
+    refused(w.order_as(EVERYONE, json!([attach_asset(&made)])), &made);
+}
+
+#[test]
+fn a_type_attached_to_an_asset_is_judged_on_the_types_the_object_ends_up_with() {
+    // an asset that carries a protected type from before: attaching any further type is refused
+    let s = setup();
+    let w = &s.w;
+    let own = own_series(w);
+    w.attach_raw(&own, ASSET);
+    w.set_attr(&own, ASSET, "name", json!("old.png"));
+    refused(
+        w.order_as(
+            EVERYONE,
+            json!([{ "op": "attach", "id": own, "type": crate::TASK,
+                "values": { "subject": "look", "role": "tpl:steward" } }]),
+        ),
+        &own,
+    );
 }

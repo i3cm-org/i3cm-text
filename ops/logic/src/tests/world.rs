@@ -2705,6 +2705,7 @@ impl World {
                         .hooks
                         .iter()
                         .filter(|h| h.on == "delete" && h.phase == "before")
+                        .filter(|h| !self.hooks_off.borrow().contains(&h.op))
                         .filter(|h| h.type_.as_ref().is_some_and(|t| types.contains(t)))
                         .cloned()
                         .collect();
@@ -4029,6 +4030,7 @@ impl World {
             "checkEdition" => crate::check_edition(&system(), params),
             "checkTemplate" => crate::check_template(&system(), params),
             "checkRun" => crate::check_run(&system(), params),
+            "checkAsset" => crate::check_asset(&system(), params),
             "onFailure" => crate::on_failure(&system(), params),
             "onResolve" => crate::on_resolve(&caller, &system(), params, NOW),
             other => panic!("the test host cannot run {other}"),

@@ -487,6 +487,9 @@ pub fn discard_draft(
         return Err(no_draft(id));
     };
     let draft = system.get(&draft_id)?;
+    // an asset of the draft that is never an asset (made so before the guard) is not deleted along
+    // with it, nor by name below
+    crate::hooks::protected_parts(system, &draft_id, &draft)?;
     // live references from outside hold the draft or one of its assets (the kernel would refuse
     // the whole call at its end): `tpl.referenced`, before anything is written. The assets are
     // parts of the draft (`@partOf`) and would be asked with it; they are named all the same, as

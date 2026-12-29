@@ -238,6 +238,7 @@ export const operations: OperationDef[] = [
   { name: "guardTemplateDelete", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunCancel", hookOnly: true, impersonates: ["system"] },
   { name: "guardAsset", hookOnly: true, impersonates: ["system"] },
+  { name: "checkAsset", hookOnly: true, impersonates: ["system"] },
   { name: "onFailure", hookOnly: true, impersonates: ["system"] },
   { name: "onResolve", hookOnly: true, impersonates: ["system"] },
 ];
@@ -260,14 +261,17 @@ export const operations: OperationDef[] = [
  *   a whole, and a hidden edition is in no list the module reads;
  *   `guardTemplateDelete` keeps a series with such an edition (`tpl.series_published`): a frozen
  *   edition no longer holds the series it needs;
- * - `guardAsset` keeps series, editions, runs and documents from being assets
- *   (`tpl.asset_protected`): it refuses past the carrier attaching `tpl:Asset` to an object with
- *   `tpl:Template`, `tpl:Edition`, `tpl:Run` or `tpl:Rendering`, attaching one of those to an
- *   asset, and linking the ends `edition` and `template` of an object that carries both. An asset
- *   is a part of its edition, and the kernel deletes the parts of a whole with it without their
- *   hooks: a series or a run that is an asset would go with a draft its author deletes, past
- *   `guardTemplateDelete` and `guardRunDelete`. `checkEdition` and `checkTemplate` refuse an object
- *   created with both at the end of the order;
+ * - `guardAsset` keeps series, editions, runs, documents and the module's configuration from
+ *   being assets (`tpl.asset_protected`): it refuses past the carrier an attach after which an
+ *   asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated`
+ *   or `tpl:Config`, and linking the ends `edition` and `template` of an object that carries
+ *   both. An asset is a part of its edition, and the kernel deletes the parts of a whole with it
+ *   without their hooks: a series or a run that is an asset would go with a draft its author
+ *   deletes, past `guardTemplateDelete` and `guardRunDelete`. `checkAsset` (with `checkEdition`,
+ *   `checkTemplate` and `checkRendering`) refuses an object created with both at the end of the
+ *   order; `guardEditionDelete`, `guardTemplateDelete` and `discardDraft` refuse, for the carrier
+ *   as well, to delete a whole that has such an object among its assets (made so before). Types
+ *   are compared by exact name;
  * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
  *   the module's carrier: only it creates a run and writes its parts (`tpl:Run`,
  *   `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); whoever asked may attach
@@ -317,6 +321,7 @@ export const hooks: HookDef[] = [
   { type: "tpl:Asset", on: "attach", phase: "before", op: "guardAsset" },
   { type: "tpl:Asset", on: "link", end: "edition", phase: "before", op: "guardAsset" },
   { type: "tpl:Asset", on: "link", end: "template", phase: "before", op: "guardAsset" },
+  { type: "tpl:Asset", phase: "transaction", op: "checkAsset" },
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Run", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Rendering", on: "detach", phase: "after", op: "onResolve" },

@@ -154,7 +154,7 @@ never happen (`guardMarker`, `guardRendering`, `guardRunWrite`, `guardRunDelete`
 `guardRunCancel`, `guardRenderingFields`, `guardEditionDelete`, `guardTemplateDelete`,
 `guardAsset`);
 `transaction` hooks check the end state of every order (`checkRendering`, `checkEdition`,
-`checkTemplate`, `checkRun`); `after` hooks follow the kernel's failure types (`onFailure`,
+`checkTemplate`, `checkAsset`, `checkRun`); `after` hooks follow the kernel's failure types (`onFailure`,
 `onResolve`).
 
 **Who writes.** The caller creates the document it asks for (`create` on `dms:Document` from

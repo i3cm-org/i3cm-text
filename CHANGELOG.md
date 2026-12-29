@@ -14,11 +14,16 @@ For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An u
   draft and delete the draft, all in one order: the series went with it past
   `guardTemplateDelete` (`tpl.series_published`), leaving the published edition without its series;
   a run went past `guardRunDelete`. The new `before` hook `guardAsset` refuses, past the module's
-  carrier, attaching `tpl:Asset` to an object with `tpl:Template`, `tpl:Edition`, `tpl:Run` or
-  `tpl:Rendering`, attaching one of those types to an asset, and linking the ends `edition` and
-  `template` of an object that already carries both; `checkEdition` and `checkTemplate` refuse an
-  object created with both types at the end of the order. New error `tpl.asset_protected` (409).
-  Assets created as objects of their own, `upgradeStock` and `cloneAsNew` work as before.
+  carrier, an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`,
+  `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with),
+  and linking the ends `edition` and `template` of an object that already carries both. The new
+  transaction hook `checkAsset`, and `checkEdition`, `checkTemplate` and `checkRendering`, refuse
+  an object created with both types at the end of the order. An object made an asset before this
+  version and already linked keeps its edition or series from being deleted, by anyone including
+  the module's carrier (`guardEditionDelete`, `guardTemplateDelete`, `discardDraft`); unlink it
+  first. New error `tpl.asset_protected` (409). Types are compared by exact name: a type another
+  module derives from one of these is not recognised. Assets created as objects of their own,
+  `upgradeStock` and `cloneAsNew` work as before.
 
 ## 0.5.0-beta.2 (2026-12-26)
 

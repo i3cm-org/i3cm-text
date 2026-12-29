@@ -192,7 +192,7 @@ test("hooks: no phase commit, no freeze guard, the checks at the end of the tran
   // rendering becomes an asset, before the write (a delete in the same order skips the end checks)
   for (const on of ['on: "attach"', 'on: "link", end: "edition"', 'on: "link", end: "template"'])
     assert.ok(hooks.some((h) => h.op === "guardAsset" && h.line.includes('type: "tpl:Asset"') && h.line.includes(on) && h.line.includes('phase: "before"')), `guardAsset before ${on} of tpl:Asset`);
-  for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"]]) {
+  for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"], ["tpl:Asset", "checkAsset"]]) {
     assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('phase: "transaction"')), `${op} on ${type} at the end of the transaction`);
   }
   const code = stripComments(moduleTs);
