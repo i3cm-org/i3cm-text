@@ -8,8 +8,9 @@ from; a drone renders it and the module sets the file as its content.
 This file describes the module as the code in `i3cm/` and `ops/` implements it. The rendering
 itself is described in [README.md](README.md).
 
-> **This file describes 0.5.0-beta.3, for kernel 0.13.0-beta.1 or later
-> (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references))
+> **This file describes 0.5.0-beta.4, for kernel 0.13.0-beta.5 or later
+> (references protect their target, `blockers`; see [Deleting and references](#deleting-and-references);
+> parts deleted with another module's whole run the module's delete guards)
 > and the modules `base`, `dms` and `tasks`.** A template is now a series with frozen editions; failed attempts
 > are counted by the kernel; batch runs are made by an operations drone. **After the update
 > nobody can ask for a document until `upgradeStock` has brought the stock over**, and the drones
@@ -94,8 +95,8 @@ render. Every document goes through a drone, a proof of a draft as well.
 | `ops/wit/module.wit` | The kernel's interface for module code (world `module`), a copy from the kernel |
 | `test/` | Node tests: the declaration of pages and the template file (`module.test.mjs`), the components (`ui/`) |
 
-The module is called `tpl`, version `0.5.0-beta.3`, for kernel 0.13.0-beta.1 or later
-(`minKernel` `0.13.0-beta.1`), with the kernel features `failures`, `module-transactions`,
+The module is called `tpl`, version `0.5.0-beta.4`, for kernel 0.13.0-beta.5 or later
+(`minKernel` `0.13.0-beta.5`), with the kernel features `failures`, `module-transactions`,
 `blockers` and `clone` (`kernelFeatures`: a kernel without one refuses the package): the component
 imports the host function `blockers`, and copies of editions use the order operation `clone`. It
 requires the modules
@@ -178,7 +179,9 @@ a series to stop its use. A published edition or a proof is not hidden either (t
 `hide`): the kernel leaves a hidden object out of every list module code reads, the ends of its
 series among them, so the series could be deleted past it. A series hidden itself is not there for
 the carrier: its delete is refused with `object.not_found`. An edition hidden before this version
-stays hidden past the guard; show it again before deleting its series.
+stays hidden past the guard; show it again before deleting its series. The kernel runs the hook
+only for the object a `hide` names: an edition that is a part of another module's whole is hidden
+with that whole past it.
 
 ### `tpl:Asset`
 
@@ -528,7 +531,14 @@ account it answers `tpl.not_found`.
 | `guardTemplateDelete` | delete `tpl:Template` | a series with a frozen edition (published or proof) by anyone but the carrier (`tpl.series_published`); a series, by anyone including the carrier, while one of its assets of 0.4 (end `template`) carries one of the types `guardAsset` keeps (`tpl.asset_protected`) |
 | `guardRenderingFields` | update of `tpl:Rendering`, the links `run` and `requestedBy` of `tpl:Rendering`, the link `run` of `tpl:Generated` | past the carrier: changing `proof` or `rejectedWith` of a document addressed by its id, linking a document to a run or taking it off one, and changing a requester once named (`tpl.rendering_by_module_only`). Whoever creates a document writes them in that order; whoever attaches the part by hand may name its first requester |
 | `guardRunCancel` | create `tpl:RunCancel` | a run without work left (`tpl.bad_run`), or a caller who is neither its requester nor may create `tpl:Resolve` there (`tpl.not_requester`) |
-| `guardAsset` | attach on an object with `tpl:Asset` or of `tpl:Asset` (the kernel calls it for every type attached to an asset), the links `edition` and `template` of `tpl:Asset` | past the carrier: an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with, compared by exact name: a type another module derives from one of them is not recognised), and linking the ends `edition` or `template` of an object that carries both (`tpl.asset_protected`). An asset is a part of its edition, and the kernel deletes parts with their whole without their hooks: a series or a run made an asset of a draft would go with that draft, past `guardTemplateDelete` and `guardRunDelete` |
+| `guardAsset` | attach on an object with `tpl:Asset` or of `tpl:Asset` (the kernel calls it for every type attached to an asset), the links `edition` and `template` of `tpl:Asset` | past the carrier: an attach after which an asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or `tpl:Config` (judged on the types the object ends up with, compared by exact name: a type another module derives from one of them is not recognised), and linking the ends `edition` or `template` of an object that carries both (`tpl.asset_protected`). An asset is a part of its edition, and the kernel deletes parts with their whole over the module's own part references without this module's hooks: a series or a run made an asset of a draft would go with that draft, past `guardTemplateDelete` and `guardRunDelete` |
+
+The delete guards also run when a series, an edition or a run is deleted with a whole it hangs at
+over a part reference that is not the module's own (another module's, or the kernel's folder
+references `base:Folder.of` and `base:Folder.parent`; an object merely filed in a folder is no part)
+(kernel 0.13.0-beta.5 or later); they do not read
+`deletedWith`. If the caller cannot read the part, the kernel answers a refusal with the generic
+409 `delete.part_refused`.
 
 **`transaction` hooks** run at the end of every order (once per page of 100 changed objects),
 read with the carrier's handle and leave out what only the carrier wrote. They hold writes made
@@ -831,10 +841,10 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 
 1. **Before the update**, finish running batch runs of 0.4 (`startRun` with `run` and `after`
    until no `next` comes): a run of 0.4 cannot be continued in 0.5. Then **stop the drones**.
-2. Upgrade the kernel to 0.13.0-beta.1 or later (kernel and UI images of that tag; follow the
-   kernel's upgrade order), install the package and restart the kernel. A kernel before
-   0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2 to 0.13.0-alpha.1 refuse
-   the pre-release `minKernel` (`module.bad_part`).
+2. Upgrade the kernel to 0.13.0-beta.5 or later (kernel and UI images of that tag; follow the
+   kernel's upgrade order and read its upgrade notes), install the package and restart the
+   kernel. A kernel before 0.13.0-alpha.2 does not read `kernelFeatures`, and kernels from 0.12.2
+   to 0.13.0-alpha.1 refuse the pre-release `minKernel` (`module.bad_part`).
 3. In each tenant, **at once**, call `tpl:upgradeStock` until an answer has no `more` (see
    [`upgradeStock`](#upgradestock)). **Until then nobody can ask for a document**
    (`tpl.not_converted`); waiting documents stay where they are.
@@ -1975,7 +1985,7 @@ cargo build --release --target wasm32-wasip2 -p tpl-ops
 ```
 
 The script `tools/typecat/pack.mjs` of the i3cm base repository packs the module. Check out the base
-repository at the tag `v0.13.0-beta.1`, the kernel the module is built against. The packer and
+repository at the tag `v0.13.0-beta.5`, the kernel the module is built against. The packer and
 `typecat` need the published packages of `dms` (0.7.0-alpha.15) and `tasks` (0.8.0-alpha.3):
 
 ```sh
@@ -2007,7 +2017,7 @@ TPL_CATALOG=/tmp/tpl-catalog.json cargo test -p tpl-logic
 
 ## Known limitations
 
-- **0.5.0-beta.3 is a pre-release.** It is covered by the native tests against the test host and
+- **0.5.0-beta.4 is a pre-release.** It is covered by the native tests against the test host and
   the component tests of the pages; a test against a running kernel with real drones is still to
   come.
 - **A document rejected at the request is reported to the kernel by the schedule `failRejected`**

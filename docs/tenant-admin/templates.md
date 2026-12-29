@@ -1,6 +1,6 @@
 # Templates in a tenant
 
-This page describes version 0.5.0-beta.3 (kernel 0.13.0-beta.1 or later, see the top of
+This page describes version 0.5.0-beta.4 (kernel 0.13.0-beta.5 or later, see the top of
 [MODULE.md](../../MODULE.md)).
 
 ## Series, editions and assets

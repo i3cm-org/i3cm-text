@@ -8,7 +8,7 @@ goes through the kernel's API; three pages of the module in the browser frame he
 ("Template settings"). The kernel's own tenant administrator guide explains profiles, assignments
 and drone accounts in general.
 
-This page describes version 0.5.0-beta.3, for kernel 0.13.0-beta.1 or later.
+This page describes version 0.5.0-beta.4, for kernel 0.13.0-beta.5 or later.
 
 | Page | Content |
 |---|---|
@@ -70,7 +70,7 @@ What changes for the people in the tenant:
 - **Batch runs** need `tpl:runner` and a drone for batch runs (below).
 
 The order of the whole update, with the operator's steps, is in
-[../operator/README.md](../operator/README.md#from-04x-to-050-alpha1).
+[../operator/README.md](../operator/README.md#from-04x-to-050-beta4).
 
 ## Profiles
 

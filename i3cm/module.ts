@@ -1,10 +1,12 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.3",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.4",
   // explicit transactions and fail of module code, the kernel's failure list, `blockers`
   // (asked before every delete) and `clone` (the copy of an edition), all in 0.13.0-beta.1;
-  // kernels before 0.13.0-alpha.2 ignore kernelFeatures
-  minKernel: "0.13.0-beta.1", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
+  // 0.13.0-beta.5 runs the delete hooks of a part deleted with another module's whole (or a
+  // kernel folder), so the module's delete guards hold there too; kernels before 0.13.0-alpha.2
+  // ignore kernelFeatures
+  minKernel: "0.13.0-beta.5", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
 
 /**
  * `tpl` holds the template series, their editions with their assets, `tpl:Config` and the marks of
@@ -263,15 +265,15 @@ export const operations: OperationDef[] = [
  *   edition no longer holds the series it needs;
  * - `guardAsset` keeps series, editions, runs, documents and the module's configuration from
  *   being assets (`tpl.asset_protected`): it refuses past the carrier an attach after which an
- *   asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated`
- *   or `tpl:Config`, and linking the ends `edition` and `template` of an object that carries
- *   both. An asset is a part of its edition, and the kernel deletes the parts of a whole with it
- *   without their hooks: a series or a run that is an asset would go with a draft its author
- *   deletes, past `guardTemplateDelete` and `guardRunDelete`. `checkAsset` (with `checkEdition`,
- *   `checkTemplate` and `checkRendering`) refuses an object created with both at the end of the
- *   order; `guardEditionDelete`, `guardTemplateDelete` and `discardDraft` refuse, for the carrier
- *   as well, to delete a whole that has such an object among its assets (made so before). Types
- *   are compared by exact name;
+ *   asset would carry `tpl:Template`, `tpl:Edition`, `tpl:Run`, `tpl:Rendering`, `tpl:Generated` or
+ *   `tpl:Config`, and linking the ends `edition` and `template` of an object that carries both. An
+ *   asset is a part of its edition, and the kernel deletes the parts of a whole with it over the
+ *   module's own part references without this module's hooks: a series or a run that is an asset
+ *   would go with a draft its author deletes, past `guardTemplateDelete` and `guardRunDelete`.
+ *   `checkAsset` (with `checkEdition`, `checkTemplate` and `checkRendering`) refuses an object
+ *   created with both at the end of the order; `guardEditionDelete`, `guardTemplateDelete` and
+ *   `discardDraft` refuse, for the carrier as well, to delete a whole that has such an object among
+ *   its assets (made so before). Types are compared by exact name;
  * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
  *   the module's carrier: only it creates a run and writes its parts (`tpl:Run`,
  *   `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); whoever asked may attach

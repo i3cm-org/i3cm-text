@@ -22,9 +22,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       cargo-dir: ops
-      # The kernel the module is built against: 0.13.0-beta.1 (references protect their target,
-      # clone), with WIT i3cm:module@0.13.0 and the host function blockers.
-      kernel-ref: v0.13.0-beta.1
+      # The kernel the module is built against: 0.13.0-beta.5 (references protect their target,
+      # clone, delete hooks of parts deleted with a foreign whole), with WIT i3cm:module@0.13.0
+      # and the host function blockers.
+      kernel-ref: v0.13.0-beta.5
       typecat: true
       # tpl requires dms and tasks: typecat checks against their published packages, and the
       # package of tpl names them.
