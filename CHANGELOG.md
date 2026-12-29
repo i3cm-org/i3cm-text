@@ -1,5 +1,25 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.3 (unreleased)
+
+For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An update from
+0.5.0-beta.1 or 0.5.0-beta.2 needs no `upgradeStock`: nothing to do but install the package.
+
+**Fixed (security):**
+
+- **A series or a run can no longer be deleted by making it an asset of a draft.** An asset
+  (`tpl:Asset`) is a part of the edition (or series of 0.4) its ends `edition` and `template`
+  name, and the kernel deletes the parts of a whole with it without running their hooks. An author
+  could attach `tpl:Asset` to a series with a published edition (or to a run), link it to their own
+  draft and delete the draft, all in one order: the series went with it past
+  `guardTemplateDelete` (`tpl.series_published`), leaving the published edition without its series;
+  a run went past `guardRunDelete`. The new `before` hook `guardAsset` refuses, past the module's
+  carrier, attaching `tpl:Asset` to an object with `tpl:Template`, `tpl:Edition`, `tpl:Run` or
+  `tpl:Rendering`, attaching one of those types to an asset, and linking the ends `edition` and
+  `template` of an object that already carries both; `checkEdition` and `checkTemplate` refuse an
+  object created with both types at the end of the order. New error `tpl.asset_protected` (409).
+  Assets created as objects of their own, `upgradeStock` and `cloneAsNew` work as before.
+
 ## 0.5.0-beta.2 (2026-12-26)
 
 For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An update from

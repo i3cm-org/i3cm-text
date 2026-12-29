@@ -188,6 +188,10 @@ test("hooks: no phase commit, no freeze guard, the checks at the end of the tran
   for (const [type, op] of [["tpl:Edition", "guardEditionDelete"], ["tpl:Template", "guardTemplateDelete"]])
     assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('on: "delete"') && h.line.includes('phase: "before"')), `${op} before deleting ${type}`);
   assert.ok(hooks.some((h) => h.op === "guardEditionDelete" && h.line.includes('type: "tpl:Edition"') && h.line.includes('on: "hide"') && h.line.includes('phase: "before"')), "guardEditionDelete before hiding an edition");
+  // the kernel deletes an asset with its edition without its hooks: no series, edition, run or
+  // rendering becomes an asset, before the write (a delete in the same order skips the end checks)
+  for (const on of ['on: "attach"', 'on: "link", end: "edition"', 'on: "link", end: "template"'])
+    assert.ok(hooks.some((h) => h.op === "guardAsset" && h.line.includes('type: "tpl:Asset"') && h.line.includes(on) && h.line.includes('phase: "before"')), `guardAsset before ${on} of tpl:Asset`);
   for (const [type, op] of [["tpl:Rendering", "checkRendering"], ["tpl:Edition", "checkEdition"], ["tpl:Template", "checkTemplate"], ["tpl:Edition", "checkTemplate"], ["tpl:Run", "checkRun"]]) {
     assert.ok(hooks.some((h) => h.op === op && h.line.includes(`type: "${type}"`) && h.line.includes('phase: "transaction"')), `${op} on ${type} at the end of the transaction`);
   }

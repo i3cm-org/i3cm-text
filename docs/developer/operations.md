@@ -117,9 +117,10 @@ template is brought over, nobody can ask for a document from it (`tpl.not_conver
 | `guardEditionDelete` | before | delete and hide `tpl:Edition` | a published edition or a proof is deleted or hidden only by the carrier (`tpl.edition_frozen`) |
 | `guardTemplateDelete` | before | delete `tpl:Template` | a series with a published edition or a proof only by the carrier (`tpl.series_published`) |
 | `guardRunCancel` | before | create `tpl:RunCancel` | only on a run with work left, by its requester or a steward |
+| `guardAsset` | before | attach on an object with `tpl:Asset` or of `tpl:Asset`, links `edition` and `template` of `tpl:Asset` | refuses, past the carrier, an object that would be both an asset and a series, an edition, a run or a rendering (`tpl.asset_protected`): the kernel deletes an asset with its edition without its hooks |
 | `checkRendering` | transaction | `tpl:Rendering` | a new rendering in full (series, edition in force, worker, requester, data); other changes on their invariants |
-| `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen |
-| `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy` |
+| `checkEdition` | transaction | `tpl:Edition` | technique, asset names, only the carrier freezes, number or proof only when frozen, never also an asset (`tpl.asset_protected`) |
+| `checkTemplate` | transaction | `tpl:Template`, `tpl:Edition` | `current`, one draft, unique numbers, `purpose` per room, `retiredBy`, never also an asset (`tpl.asset_protected`) |
 | `checkRun` | transaction | `tpl:Run` | only the carrier creates a run; past the carrier a run changes only by attach, detach, update, text, link and unlink (no content, no part), and `tpl:RunPending` comes off only with the kernel's failure type |
 | `guardRenderingFields` | before | update of `tpl:Rendering`, links `run` and `requestedBy` of `tpl:Rendering`, link `run` of `tpl:Generated` | refuses, past the carrier, a change of `proof` or `rejectedWith` of a rendering addressed by its id, any link of a document to a run or off it, and a change of a requester once named (`tpl.rendering_by_module_only`); whoever creates a document writes them in that order |
 | `onFailure` | after | attach on `tpl:Rendering`, `tpl:Run` | attaches the task when the kernel attaches a failure type |

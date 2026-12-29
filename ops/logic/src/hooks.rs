@@ -19,6 +19,11 @@
 //!   (`tpl.series_published`).
 //! * `guardRunCancel`, on attaching `tpl:RunCancel`: only to a run with work left, by its
 //!   requester or by whoever may create `tpl:Resolve` there (`tpl.not_requester`).
+//! * `guardAsset`, on attaching a type to an object that carries `tpl:Asset` or attaching
+//!   `tpl:Asset`, and on linking the ends `edition` and `template` of `tpl:Asset`: no object is both
+//!   an asset and a series, an edition, a run or a rendering (`tpl.asset_protected`). An asset is a
+//!   part of its edition, and the kernel deletes parts with their whole without their hooks: such
+//!   an object would go with a draft its author deletes.
 //!
 //! `transaction` hooks, once per page of 100 changed objects at the end of every order, reading
 //! with the carrier's handle; what was written only by the carrier is left out:
@@ -28,9 +33,10 @@
 //!   limit); any other change to a document with `edition` only on its invariants, so that a new
 //!   edition or retiring a series never breaks a later, unrelated order at a waiting document.
 //! * `checkEdition`: technique, asset names, only the carrier freezes, number or proof only when
-//!   frozen.
+//!   frozen, never also an asset.
 //! * `checkTemplate`: `current` names a published edition of the series, at most one draft,
-//!   numbers unique, `purpose` unique among the series in use in the room, `retiredBy` a writer.
+//!   numbers unique, `purpose` unique among the series in use in the room, `retiredBy` a writer,
+//!   never also an asset.
 //! * `checkRun`: a run is created by the carrier only, and `tpl:RunPending` comes off past the
 //!   carrier only with the kernel's failure type (the failure list discards the run); what else
 //!   only the carrier writes, `guardRunWrite` refuses before the write.
@@ -58,8 +64,8 @@ use crate::request::content_present;
 use crate::series::{self, attr_number, converted, current, is_proof, series_of, worker_of};
 use crate::view::{attr, carries, frozen, has_content, has_text, part, refs, rooms, version};
 use crate::{
-    DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING, RENDERING_FAILURE, RESOLVE,
-    RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
+    ASSET, DOCUMENT, EDITION, GENERATED, Host, MAX_DATA_BYTES, RENDERING, RENDERING_FAILURE,
+    RESOLVE, RETIRED, ROLE_ADMIN, ROLE_STEWARD, RUN, RUN_CANCEL, RUN_MISSING, RUN_PENDING,
     RUN_PENDING_FAILURE, RUN_REPORT, TASK, TEMPLATE, TEXT_DATA, TEXT_MARK, TEXT_MISSING,
     TEXT_REJECTED, TEXT_SELECTED, TEXT_SELECTION, error, required,
 };
@@ -329,6 +335,80 @@ pub fn guard_template_delete(
         }
     }
     Ok(json!({}))
+}
+
+/// The types whose objects are never an asset (`tpl:Asset`). An asset is a part of the edition
+/// or series its ends `edition` and `template` name (`@partOf`), and the kernel deletes the parts
+/// of a whole along with it without running their hooks: an object of these types carrying
+/// `tpl:Asset` would go with a draft its author deletes, past `guardTemplateDelete`,
+/// `guardEditionDelete` and `guardRunDelete`.
+const NEVER_ASSET: [&str; 4] = [TEMPLATE, EDITION, RUN, RENDERING];
+
+fn asset_protected(id: &str, ty: &str) -> String {
+    error(
+        "tpl.asset_protected",
+        "a template, edition, run or rendering is never an asset",
+        json!({ "object": id, "type": ty,
+            "hint": "create the asset as an object of its own and link it to its edition" }),
+    )
+}
+
+/// Before hook at `tpl:Asset` on `attach` and on `link` at its ends `edition` and `template`:
+/// past the carrier, no object is both an asset and a series, an edition, a run or a rendering
+/// (`tpl.asset_protected`).
+///
+/// * `attach`: the kernel calls it for every type attached to an object that carries
+///   `tpl:Asset`, and for `tpl:Asset` attached to any object. Attaching `tpl:Asset` to an object
+///   with one of those types is refused, and so is attaching one of those types to an asset.
+/// * `link` at `edition` or `template` (the asset's side, `id`): refused while the object carries
+///   one of those types (an object that carries both from before). A link the kernel makes for an
+///   object that does not exist yet (`new`) passes; the end of the order decides it.
+///
+/// A create with both types at once runs no attach hook: `checkEdition` and `checkTemplate` refuse
+/// it at the end of the order (a run is created only by the carrier).
+pub fn guard_asset(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    if caller.me() == system.me() {
+        return Ok(json!({}));
+    }
+    let Some(id) = params.get("id").and_then(Value::as_str) else {
+        return Ok(json!({}));
+    };
+    // the types that must not be on the object
+    let forbidden: &[&str] = match params.get("on").and_then(Value::as_str) {
+        Some("attach") => match params.get("typeName").and_then(Value::as_str) {
+            Some(ASSET) => &NEVER_ASSET,
+            Some(t) if NEVER_ASSET.contains(&t) => &[ASSET],
+            _ => return Ok(json!({})),
+        },
+        Some("link") => {
+            let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+            if !matches!(end, "edition" | "template")
+                || params.get("new").is_some_and(|v| !v.is_null())
+            {
+                return Ok(json!({}));
+            }
+            &NEVER_ASSET
+        }
+        _ => return Ok(json!({})),
+    };
+    // a read that fails refuses: the carrier reads every object that exists
+    let view = system.get(id)?;
+    if let Some(t) = forbidden.iter().find(|t| carries(&view, t)) {
+        return Err(asset_protected(id, t));
+    }
+    Ok(json!({}))
+}
+
+/// End of the order: an object written past the carrier that carries `tpl:Asset` and one of the
+/// types that are never an asset (a create with both at once runs no attach hook).
+fn mixed_asset(c: &Change<'_>, carrier: &str, view: &Value) -> Result<(), String> {
+    if c.carrier_only(carrier) || !carries(view, ASSET) {
+        return Ok(());
+    }
+    match NEVER_ASSET.iter().find(|t| carries(view, t)) {
+        Some(t) => Err(asset_protected(c.id, t)),
+        None => Ok(()),
+    }
 }
 
 /// Whether the account may end the run: its requester, or whoever may create `tpl:Resolve` there.
@@ -732,6 +812,7 @@ pub fn check_edition(system: &dyn Host, params: &Value) -> Result<Value, String>
         if part(&view, EDITION).is_none() {
             continue;
         }
+        mixed_asset(&c, &carrier, &view)?;
         if refs(&view, "template").len() != 1 {
             return Err(broken_template(
                 c.id,
@@ -794,6 +875,7 @@ pub fn check_edition(system: &dyn Host, params: &Value) -> Result<Value, String>
 
 pub fn check_template(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let hook_type = params.get("type").and_then(Value::as_str).unwrap_or("");
+    let carrier = system.me();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for c in changes(params) {
         if c.deleted {
@@ -802,6 +884,7 @@ pub fn check_template(system: &dyn Host, params: &Value) -> Result<Value, String
         let Ok(view) = system.get(c.id) else {
             continue;
         };
+        mixed_asset(&c, &carrier, &view)?;
         let series_id = if hook_type == EDITION {
             match series_of(&view) {
                 Some(s) => s,

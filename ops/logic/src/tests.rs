@@ -1,3 +1,4 @@
+mod asset_guard;
 mod blocked;
 mod catalog;
 mod clones;

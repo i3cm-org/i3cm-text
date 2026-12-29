@@ -151,7 +151,8 @@ as the carrier, each step in one order
 
 **Hooks** hold writes made past the operations to the same rules: `before` hooks refuse what must
 never happen (`guardMarker`, `guardRendering`, `guardRunWrite`, `guardRunDelete`,
-`guardRunCancel`, `guardRenderingFields`, `guardEditionDelete`, `guardTemplateDelete`);
+`guardRunCancel`, `guardRenderingFields`, `guardEditionDelete`, `guardTemplateDelete`,
+`guardAsset`);
 `transaction` hooks check the end state of every order (`checkRendering`, `checkEdition`,
 `checkTemplate`, `checkRun`); `after` hooks follow the kernel's failure types (`onFailure`,
 `onResolve`).
@@ -217,7 +218,7 @@ deployment must add is listed in [operator/security.md](operator/security.md).
 | Worker `templates` | 0.1.2 |
 | Worker `templates-office` | 0.1.1 |
 | Worker `templates-latex` | 0.1.2 |
-| Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-beta.2, the version of the module package |
+| Operations crates `tpl-logic`, `tpl-ops` | 0.5.0-beta.3, the version of the module package |
 | Worker interface | `i3cm:worker@0.1.0` |
 | Kernel the module is built against | 0.13.0-beta.1 (`minKernel`; `kernelFeatures` `failures`, `module-transactions`, `blockers`, `clone`) |
 | Modules the package is built against | `dms` 0.7.0-alpha.15, `tasks` 0.8.0-alpha.3 |

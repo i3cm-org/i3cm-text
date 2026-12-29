@@ -4024,6 +4024,7 @@ impl World {
             "guardEditionDelete" => crate::guard_edition_delete(&caller, &system(), params),
             "guardTemplateDelete" => crate::guard_template_delete(&caller, &system(), params),
             "guardRunCancel" => crate::guard_run_cancel(&caller, &system(), params),
+            "guardAsset" => crate::guard_asset(&caller, &system(), params),
             "checkRendering" => crate::check_rendering(&system(), params),
             "checkEdition" => crate::check_edition(&system(), params),
             "checkTemplate" => crate::check_template(&system(), params),

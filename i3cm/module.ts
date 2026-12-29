@@ -1,6 +1,6 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.2",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.3",
   // explicit transactions and fail of module code, the kernel's failure list, `blockers`
   // (asked before every delete) and `clone` (the copy of an edition), all in 0.13.0-beta.1;
   // kernels before 0.13.0-alpha.2 ignore kernelFeatures
@@ -237,6 +237,7 @@ export const operations: OperationDef[] = [
   { name: "guardEditionDelete", hookOnly: true, impersonates: ["system"] },
   { name: "guardTemplateDelete", hookOnly: true, impersonates: ["system"] },
   { name: "guardRunCancel", hookOnly: true, impersonates: ["system"] },
+  { name: "guardAsset", hookOnly: true, impersonates: ["system"] },
   { name: "onFailure", hookOnly: true, impersonates: ["system"] },
   { name: "onResolve", hookOnly: true, impersonates: ["system"] },
 ];
@@ -253,12 +254,20 @@ export const operations: OperationDef[] = [
  *   change of a document that names an edition;
  * - `checkEdition` and `checkTemplate` (end of the transaction) hold editions and series to their
  *   rules: technique, asset names, only the carrier freezes, `current`, one draft, numbers,
- *   `purpose` per room;
+ *   `purpose` per room, never also an asset;
  * - `guardEditionDelete` keeps published editions and proofs (frozen) from being deleted or
  *   hidden past the carrier (`tpl.edition_frozen`): the kernel lets a frozen object be deleted as
  *   a whole, and a hidden edition is in no list the module reads;
  *   `guardTemplateDelete` keeps a series with such an edition (`tpl.series_published`): a frozen
  *   edition no longer holds the series it needs;
+ * - `guardAsset` keeps series, editions, runs and documents from being assets
+ *   (`tpl.asset_protected`): it refuses past the carrier attaching `tpl:Asset` to an object with
+ *   `tpl:Template`, `tpl:Edition`, `tpl:Run` or `tpl:Rendering`, attaching one of those to an
+ *   asset, and linking the ends `edition` and `template` of an object that carries both. An asset
+ *   is a part of its edition, and the kernel deletes the parts of a whole with it without their
+ *   hooks: a series or a run that is an asset would go with a draft its author deletes, past
+ *   `guardTemplateDelete` and `guardRunDelete`. `checkEdition` and `checkTemplate` refuse an object
+ *   created with both at the end of the order;
  * - `guardRunWrite`, `checkRun`, `guardRunDelete` and `guardRunCancel` keep runs in the hands of
  *   the module's carrier: only it creates a run and writes its parts (`tpl:Run`,
  *   `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport`); whoever asked may attach
@@ -304,6 +313,10 @@ export const hooks: HookDef[] = [
   { type: "tpl:Edition", on: "hide", phase: "before", op: "guardEditionDelete" },
   { type: "tpl:Template", on: "delete", phase: "before", op: "guardTemplateDelete" },
   { type: "tpl:RunCancel", on: "create", phase: "before", op: "guardRunCancel" },
+  // runs for every type attached to an object with tpl:Asset and for tpl:Asset attached anywhere
+  { type: "tpl:Asset", on: "attach", phase: "before", op: "guardAsset" },
+  { type: "tpl:Asset", on: "link", end: "edition", phase: "before", op: "guardAsset" },
+  { type: "tpl:Asset", on: "link", end: "template", phase: "before", op: "guardAsset" },
   { type: "tpl:Rendering", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Run", on: "attach", phase: "after", op: "onFailure" },
   { type: "tpl:Rendering", on: "detach", phase: "after", op: "onResolve" },
