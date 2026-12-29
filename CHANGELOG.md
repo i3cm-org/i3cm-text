@@ -17,7 +17,7 @@ For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against t
   deleted with an edition or a series over the module's own part references (assets) still run
   no hooks; `guardAsset` covers them as before.
 
-## 0.5.0-beta.3 (unreleased)
+## 0.5.0-beta.3 (2026-12-29)
 
 For kernel 0.13.0-beta.1 or later, unchanged (`minKernel` `0.13.0-beta.1`). An update from
 0.5.0-beta.1 or 0.5.0-beta.2 needs no `upgradeStock`: nothing to do but install the package.
