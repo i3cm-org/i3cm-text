@@ -91,17 +91,23 @@ Brings the stock of earlier versions over, one bounded part per call, as the car
 and module carriers get `operation.human_only` (409), calls from module code, hooks, schedules and
 generators `operation.direct_only` (409). Call it with
 `{}`, then with the `next` of each answer until an answer has no `more`. Steps: `clearFailures`
-(with `retryFailed`; at most 25 marks per call, the rest follows with `next`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `templates` (one
+(with `retryFailed`; at most 25 marks per call, the rest follows with `next`), `config`, `runs`, `jobs`, `requestRooms`, `marks`, `activeAssignments` (before the series leave `tpl/active`: moves
+`tpl:user` from there to `tpl`, ends other modules' assignments there where the carrier holds
+every right of the profile, leaves other `tpl` profiles; a refusal of the kernel marks the
+assignment), `templates` (one
 transaction per template with its waiting documents: series with edition 1; the open
 transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
 earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket
-only once the call that took it is committed), `documents`, `openRuns`, `activeRoom`, `report`.
+only once the call that took it is committed), `documents`, `openRuns`, `activeRoom` (the same
+over what is left, for a run that goes on with a `next` of 0.5.0-beta.4; deletes the room once
+empty), `report`. Only a room `active` below `tpl` that the kernel made counts.
 `next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
 for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
 again. Before every delete it asks the kernel (`blockers`): what live references or the kernel's
 trial hold stays and is named in `held` of the answer (`{count, items}`), a held job of 0.2 is
 marked in the same call. `dryRun` tries every template in a transaction that is rolled back and names those that
-would fail (its state is a second `tpl:UpgradeState` with `dry: true`). An end still running
+would fail (its state is a second `tpl:UpgradeState` with `dry: true`), and its last call counts
+what the steps over `tpl/active` would do (`wouldMove`, `wouldEnd`, …; upper bounds). An end still running
 (`ending`) is waited for with `waiting.errorId` `tx.ending`. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See
 [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).

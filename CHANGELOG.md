@@ -1,5 +1,56 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.5 (2026-12-30)
+
+For kernel 0.13.0-beta.5 or later, unchanged (`minKernel` `0.13.0-beta.5`), with the kernel
+feature `query-room` in addition. An update from 0.5.0-beta.4: install the package; where
+`upgradeStock` kept the room `tpl/active`, run it again.
+
+**Changed:**
+
+- **`upgradeStock` moves `tpl:user` out of the room `tpl/active` of 0.4**, in a new step
+  `activeAssignments` that runs before the series leave the room (step `templates`), so no holder
+  is without them in between: each assignment of `tpl:user` there gets the same assignment at
+  `tpl` (same holder, account or group, same mask), created and linked in the order that ends the
+  old one. A holder who has it at `tpl` already (without a mask or with the same one, made by a
+  person, an administrator or this module, not by a rule, another module or as an agent's copy)
+  gets no second one; that assignment is read again just before the old one ends. Assignments of
+  other modules' profiles there end where the kernel lets the carrier end them, that is where the
+  carrier holds every right of the profile (reading profiles, in practice); others are refused
+  (`grant.reserved`, `grant.beyond_own`), marked and keep the room. `tpl:author` and the other
+  profiles of this module stay where they are and keep the room (a later version moves them).
+  Not tried: copies of agents a person invited, assignments a rule made (`rule`), ones without a
+  profile (`profile`). Refusals of the kernel for one assignment (`grant.reserved`,
+  `grant.beyond_own`, `grant.agent_reserved`, an invited agent as holder, …) mark it with a task
+  for `tpl:admin` and keep the room; they never stop the run as systemic. A lock held for the
+  moment (`lock.held`, `value.reserved`) passes the assignment over without a mark; `tenant.busy`
+  fails the call unchanged. The step `activeRoom` at the end does the same over what is left (all
+  of it after a `next` of 0.5.0-beta.4, whose run had no such step) and deletes the room once it
+  holds nothing. Before, the room was kept with any assignment and `tpl:user` had to be assigned
+  again by hand.
+- **Only the room the kernel made for 0.4 is handled:** a room named `active` below `tpl` counts
+  only when the kernel made it (`created_by`); one an account made is the tenant's own, is never
+  touched, and is named in `activeRoom.unconfirmed`. Before, any room of that name was taken.
+- The answer's `activeRoom` reports `moved`, `existing`, `ended`, `endedProfiles`, `endedIds`,
+  `left`, `leftProfiles` and `refused`; a call that stops within either step answers `open`. Only
+  moves and ends count against `limit`, and `next` keeps the last assignment read; the deadline of
+  a call stops it once it moved or read an assignment. The last answer of a run names the
+  assignments left at the room (`assignments`, `profiles`). A dry run counts what the steps would
+  do (`wouldMove`, `wouldEnd`, `wouldLeave`, `wouldRefuse`, `wouldRemove`; `wouldEnd` and
+  `wouldRemove` are upper bounds). The assignments are read with `query` and `references`, the
+  `tpl:user` at `tpl` only with a filter on the profile.
+- `upgradeStock` moves the assets of a template of 0.4 to its edition by unlinking them from the
+  template before linking them to the edition, so an asset never has two wholes in the order. This
+  needs the asset's own placement, which 0.4 gave every asset; one whose placement was taken away
+  by hand fails the order (`object.last_room`) and its series is marked.
+
+**Rights:**
+
+- `tpl:keeper` (K6): `grant` on `base:Assignment` at `tpl` instead of `tpl/requests`, so that the
+  carrier creates `tpl:user` at `tpl` and ends assignments at `tpl/active`. See the residual risks
+  in `SECURITY.md`: the moved `tpl:user` reads every series in `tpl` and below, and it carries the
+  origin `module:tpl`, so it is not copied to agents a person invites later.
+
 ## 0.5.0-beta.4 (2026-12-29)
 
 For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against the kernel tag

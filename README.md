@@ -46,7 +46,7 @@ result to PDF with LibreOffice, which runs as a tool outside the component. The 
 `worker-latex/` holds a third worker, `templates-latex`. It fills a LaTeX template and
 typesets it with pdfLaTeX, which also runs as a tool outside the component.
 
-The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-beta.4, for kernel
+The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-beta.5, for kernel
 0.13.0-beta.5 or later and the modules `base`, `dms` and `tasks`. See [MODULE.md](MODULE.md).
 
 - **A template is a series of numbered, frozen editions.** An author writes a draft (the template
@@ -71,7 +71,7 @@ The directories `i3cm/` and `ops/` hold the i3cm module `tpl`, version 0.5.0-bet
   stewards and the transitional "Template settings" for module administrators.
 
 **Updating from 0.4 breaks:** nobody can ask for a document until `tpl:upgradeStock` has brought the
-stock over; `tpl:user` is assigned again (the room `tpl/active` is gone); the drones change with the
+stock over; it moves `tpl:user` from the room `tpl/active` to `tpl` (the room is gone); the drones change with the
 module (`tpl:fail` is gone, new filter names); `startRun` has a new form. See
 [MODULE.md, Upgrading from 0.4](MODULE.md#upgrading-from-04) and [CHANGELOG.md](CHANGELOG.md).
 The three worker components are unchanged. Rights are granted through rooms (see

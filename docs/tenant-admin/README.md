@@ -8,7 +8,7 @@ goes through the kernel's API; three pages of the module in the browser frame he
 ("Template settings"). The kernel's own tenant administrator guide explains profiles, assignments
 and drone accounts in general.
 
-This page describes version 0.5.0-beta.4, for kernel 0.13.0-beta.5 or later.
+This page describes version 0.5.0-beta.5, for kernel 0.13.0-beta.5 or later.
 
 | Page | Content |
 |---|---|
@@ -44,9 +44,20 @@ Then read the last answer and act on it:
 - **`failed`, `failedIds`**: objects passed over, each with a task for `tpl:admin` (a template whose
   assets share a name, or whose `purpose` another series of the room has). Fix them and run with
   `{"retryFailed": true}`.
-- **`activeRoom`**: the room `tpl/active` of 0.4 is gone, or kept because it still holds
-  assignments. **Assign `tpl:user` again** at `tpl` or at a room below it; then end the
-  assignments at `tpl/active` and run `upgradeStock` again. `tpl:issuer`, `tpl:runner` and
+- **`activeRoom`**: `upgradeStock` moves `tpl:user` from the room `tpl/active` of 0.4 to `tpl`
+  (same holder, same mask), before the series leave that room, ends the assignments of other
+  modules' profiles there where it may (only profiles whose rights its carrier holds there; the
+  others are marked and stay) and deletes the room once it is empty. What it did is named in the
+  answers of the calls that did it (`moved`, `ended`, `left`, `refused`); the last answer names
+  what is left at the room: `{"removed": true}`, or `kept` with `assignments` and their `profiles`.
+  A holder of `tpl:user` at `tpl` reads every series in `tpl` and below, drafts and retired ones
+  included: where the old room meant a limit, end the assignment at `tpl` and assign `tpl:user` at
+  the rooms meant. The room stays while it holds what the module leaves: `tpl:author` and other
+  `tpl` profiles (assign them again at `tpl` or below and end the old ones by hand, a later version
+  moves them), other modules' profiles the module may not end, and copies of agents a person
+  invited (end them by hand; such a copy acts nowhere once the series are out, so assign
+  `tpl:user` to the agent at `tpl` first). Then run `upgradeStock` again. A room named `active`
+  that your administrators made below `tpl` is left alone (`unconfirmed`). `tpl:issuer`, `tpl:runner` and
   `tpl:generatedReader` name no room, as in 0.4: assigned at the root with the profile's rooms they
   act nowhere; assign them at the rooms where documents are made (or lie).
 - **`documents.rejected`**: documents that waited for a template that changed after the request, or
@@ -70,7 +81,7 @@ What changes for the people in the tenant:
 - **Batch runs** need `tpl:runner` and a drone for batch runs (below).
 
 The order of the whole update, with the operator's steps, is in
-[../operator/README.md](../operator/README.md#from-04x-to-050-beta4).
+[../operator/README.md](../operator/README.md#from-04x-to-050-beta5).
 
 ## Profiles
 

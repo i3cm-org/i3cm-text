@@ -18,7 +18,7 @@ Requirements: Rust stable with the target `wasm32-wasip2` (`rustup target add wa
 for packing and type checks Node 22 and a checkout of
 [i3cm-base](https://github.com/i3cm-org/i3cm-base) at the tag the module is built against
 (`v0.13.0-beta.5`, the module's `minKernel`; its `kernelFeatures` are `failures`,
-`module-transactions`, `blockers` and `clone`; the component's copy of the module interface is in
+`module-transactions`, `blockers`, `clone` and `query-room`; the component's copy of the module interface is in
 `ops/wit/`, the kernel's of `v0.13.0-beta.1`, a subset of the one at `v0.13.0-beta.5`), and the published packages of the modules it
 requires: `dms` 0.7.0-alpha.15 (`dms-0.7.0-alpha.15.tar.gz` from the releases of i3cm-dms) and
 `tasks` 0.8.0-alpha.3 (`tasks-0.8.0-alpha.3.tar.gz` from the releases of i3cm-tasks).
@@ -139,7 +139,7 @@ Test groups (files in `ops/logic/src/tests/`):
 | `live.rs` | objects deleted earlier in the same order: a view marked `deleted` read as `object.not_found` (404), and with `deleted_views` the hooks of a failure and `retry` and `discard` on a document deleted earlier in the order |
 | `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
 | `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
-| `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
+| `upgrade.rs` | `upgradeStock`: every step (also `activeAssignments`, `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
 | `transactions.rs` | the test host's explicit transactions of module code (pending state, errors that leave the open order alone, locks, dry runs, the count of objects, hooks at the end) and `fail` from module code |
 | `catalog.rs`, `world.rs`, `world_tx.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel (`world_tx.rs`: transactions and locks by filter) |
 

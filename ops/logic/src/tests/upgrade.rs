@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::catalog::Catalog;
 use super::rooms::{Setup, err, ok, setup, the_room};
-use super::world::World;
+use super::world::{ROOT, World};
 use crate::{
     ASSET, CONFIG, DOCUMENT, EDITION, GENERATED, Host, JOB, RENDERING, RENDERING_FAILURE, RETIRED,
     RUN, RUN_REPORT, SETTINGS, TASK, TEMPLATE, UPGRADE_FAILURE,
@@ -1405,7 +1405,8 @@ fn old_template(
     let assets = ["logo.png", "fonts/Brand.otf"]
         .iter()
         .map(|n| {
-            let a = w.object(&[(ASSET, json!({ "name": n }))], &[]);
+            // 0.4 made assets in a room of their own (`tpl`), then linked them to their template
+            let a = w.object(&[(ASSET, json!({ "name": n }))], &[&tpl]);
             w.link(&a, "tpl:Asset.template", &t);
             w.set_whole(&a, &t);
             w.set_content(
@@ -1910,7 +1911,7 @@ fn fail_rejected_keeps_a_held_state_and_its_reporting_survives_an_error_of_the_q
 }
 
 #[test]
-fn the_room_tpl_active_goes_when_empty_and_stays_with_an_assignment() {
+fn the_room_tpl_active_goes_when_empty_and_its_user_moves_to_tpl() {
     // empty: deleted
     let s = setup(&Catalog::load());
     let w = &s.w;
@@ -1918,20 +1919,24 @@ fn the_room_tpl_active_goes_when_empty_and_stays_with_an_assignment() {
     let last_answer = upgrade_through(w, json!({}));
     assert!(w.rooms_named("active").is_empty());
     assert_eq!(last(&last_answer)["activeRoom"], json!({ "removed": true }));
-    // with an assignment: kept, the assignment too
+    // with an assignment of tpl:user: it moves to tpl, and the room goes
     let s = setup(&Catalog::load());
     let w = &s.w;
     let active = active_room(w);
     w.account("U");
     let a = w.assign("U", "tpl:user", Some(&active));
     let answers = upgrade_through(w, json!({}));
-    assert_eq!(w.rooms_named("active").len(), 1);
-    assert!(w.obj(&a).is_some());
-    let kept = answers
+    assert!(w.rooms_named("active").is_empty());
+    assert!(w.obj(&a).is_none());
+    assert_eq!(
+        users_at(w, &w.room("tpl"), "U"),
+        vec![(None, "module:tpl".to_string())]
+    );
+    let removed = answers
         .iter()
-        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
-        .expect("a call names the kept room");
-    assert_eq!(kept["assignments"], 1);
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("removed").is_some()))
+        .expect("a call names the deleted room");
+    assert_eq!(removed["moved"], 1, "{removed}");
 }
 
 #[test]
@@ -3058,4 +3063,774 @@ fn five_templates_with_one_finding_are_five_marks_and_the_run_goes_on() {
         assert!(marked.contains(t), "{t}");
     }
     assert!(last(&answers).get("more").is_none());
+}
+
+// ----- the step `activeRoom`: the assignments of `tpl/active` -----
+
+const ASSIGNMENT: &str = "base:Assignment";
+
+/// The `tpl:user` assignments of `holder` lying in `room`, as (mask, origin).
+fn users_at(w: &World, room: &str, holder: &str) -> Vec<(Option<String>, String)> {
+    w.in_room(room, ASSIGNMENT)
+        .into_iter()
+        .filter_map(|id| w.obj(&id))
+        .filter(|o| {
+            o.refs
+                .get("holder")
+                .is_some_and(|h| h.iter().any(|x| x == holder))
+        })
+        .filter(|o| o.parts[ASSIGNMENT]["profile"] == "tpl:user")
+        .map(|o| {
+            let p = &o.parts[ASSIGNMENT];
+            (
+                p.get("mask").and_then(Value::as_str).map(String::from),
+                p.get("origin")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `upgradeStock` until the answer has no `more`, with the `limit` of `first` on every call,
+/// passing over what fails (`tpl.upgrade_object_failed`) or cannot be marked
+/// (`tpl.upgrade_mark_failed`) with the `next` of the error; returns answers and errors. Every
+/// `next` names at most one assignment of the steps over `tpl/active` in `skip`.
+fn through(w: &World, first: Value) -> Vec<Value> {
+    let limit = first.get("limit").cloned();
+    let mut params = first;
+    let mut answers = vec![];
+    loop {
+        assert!(answers.len() < 80, "upgradeStock does not end: {answers:?}");
+        let (out, next) = match w.call("A", "upgradeStock", params.clone()) {
+            Ok(r) => {
+                let n = r.get("next").cloned();
+                (r, n)
+            }
+            Err(e) => {
+                let e: Value = serde_json::from_str(&e).unwrap();
+                assert!(
+                    matches!(
+                        e["error_id"].as_str(),
+                        Some("tpl.upgrade_object_failed" | "tpl.upgrade_mark_failed")
+                    ),
+                    "{e}"
+                );
+                (e.clone(), Some(e["params"]["next"].clone()))
+            }
+        };
+        if let Some(n) = &next {
+            let skipped = n["skip"].as_array().map_or(0, |k| {
+                k.iter()
+                    .filter(|k| k["step"] == "activeRoom" || k["step"] == "activeAssignments")
+                    .count()
+            });
+            assert!(skipped <= 1, "{n}");
+        }
+        let done = out.get("error_id").is_none() && out.get("more").is_none();
+        answers.push(out);
+        if done {
+            return answers;
+        }
+        params = json!({ "next": next.expect("a next") });
+        if let Some(l) = &limit {
+            params["limit"] = l.clone();
+        }
+    }
+}
+
+fn orders(w: &World) -> Vec<String> {
+    w.calls()
+        .into_iter()
+        .filter(|l| l.contains(" order "))
+        .collect()
+}
+
+/// `tpl:user` of an account and of a group (with the mask `read`) at `tpl/active` move to `tpl`,
+/// an assignment of another module's profile there ends, the room goes; a second run writes
+/// nothing. Exercises the carrier's `grant` on assignments at `tpl`.
+pub(super) fn active_room_case(cat: &Catalog) {
+    let s = setup(cat);
+    let w = &s.w;
+    let active = active_room(w);
+    let tpl = w.room("tpl");
+    w.account("U");
+    let group = w.object(&[("base:Group", json!({ "name": "G" }))], &[ROOT]);
+    let u = w.assign("U", "tpl:user", Some(&active));
+    let g = w.assign(&group, "tpl:user", Some(&active));
+    w.set_attr(&g, ASSIGNMENT, "mask", json!("read"));
+    let reader = w.assign("U", "dms:reader", Some(&active));
+    let answers = through(w, json!({}));
+    assert_eq!(
+        users_at(w, &tpl, "U"),
+        vec![(None, "module:tpl".to_string())]
+    );
+    assert_eq!(
+        users_at(w, &tpl, &group),
+        vec![(Some("read".to_string()), "module:tpl".to_string())]
+    );
+    for a in [&u, &g, &reader] {
+        assert!(w.obj(a).is_none(), "{a}");
+    }
+    assert!(w.rooms_named("active").is_empty());
+    assert_eq!(total(&answers, "activeRoom.moved"), 2, "{answers:?}");
+    assert_eq!(total(&answers, "activeRoom.existing"), 0);
+    assert_eq!(total(&answers, "activeRoom.ended"), 1);
+    let done = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("removed").is_some()))
+        .expect("a call names the deleted room");
+    assert_eq!(done["endedProfiles"], json!({ "dms:reader": 1 }), "{done}");
+    assert_eq!(done["endedIds"], json!([reader]));
+    assert!(done.get("refused").is_none());
+    w.clear_calls();
+    through(w, json!({}));
+    assert!(orders(w).is_empty(), "{:?}", orders(w));
+}
+
+#[test]
+fn tpl_user_at_tpl_active_moves_to_tpl_and_others_end() {
+    active_room_case(&Catalog::load());
+}
+
+#[test]
+fn tpl_author_at_tpl_active_stays_and_keeps_the_room() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let author = w.assign("U", "tpl:author", Some(&active));
+    let user = w.assign("U", "tpl:user", Some(&active));
+    let answers = through(w, json!({}));
+    assert!(w.obj(&author).is_some());
+    assert!(w.obj(&user).is_none());
+    assert_eq!(users_at(w, &w.room("tpl"), "U").len(), 1);
+    assert_eq!(w.rooms_named("active").len(), 1);
+    let kept = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
+        .expect("a call names the kept room");
+    assert_eq!(kept["assignments"], 1, "{kept}");
+    assert_eq!(kept["left"], 1);
+    assert_eq!(kept["leftProfiles"], json!({ "tpl:author": 1 }));
+    assert_eq!(kept["moved"], 1);
+    // a second run leaves it as it is
+    w.clear_calls();
+    through(w, json!({}));
+    assert!(orders(w).is_empty(), "{:?}", orders(w));
+    assert!(w.obj(&author).is_some());
+}
+
+#[test]
+fn a_holder_gets_tpl_user_at_tpl_once() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    let tpl = w.room("tpl");
+    for a in ["U", "V", "R"] {
+        w.account(a);
+    }
+    // U: a masked one first (by id), then two without a mask; nothing at tpl
+    let u3 = w.assign("U", "tpl:user", Some(&active));
+    w.set_attr(&u3, ASSIGNMENT, "mask", json!("read"));
+    let u1 = w.assign("U", "tpl:user", Some(&active));
+    let u2 = w.assign("U", "tpl:user", Some(&active));
+    // V: tpl:user at tpl already (assigned by hand), a masked one at tpl/active
+    w.assign("V", "tpl:user", Some(&tpl));
+    let v1 = w.assign("V", "tpl:user", Some(&active));
+    w.set_attr(&v1, ASSIGNMENT, "mask", json!("read"));
+    // R: the one at tpl a rule made does not count
+    let r0 = w.assign("R", "tpl:user", Some(&tpl));
+    w.set_attr(&r0, ASSIGNMENT, "origin", json!("rule:x:all"));
+    let r1 = w.assign("R", "tpl:user", Some(&active));
+    let answers = through(w, json!({}));
+    for a in [&u1, &u2, &u3, &v1, &r1] {
+        assert!(w.obj(a).is_none(), "{a}");
+    }
+    assert_eq!(
+        users_at(w, &tpl, "U"),
+        vec![(None, "module:tpl".to_string())]
+    );
+    assert_eq!(users_at(w, &tpl, "V"), vec![(None, String::new())]);
+    assert_eq!(users_at(w, &tpl, "R").len(), 2);
+    assert_eq!(total(&answers, "activeRoom.moved"), 5, "{answers:?}");
+    assert_eq!(total(&answers, "activeRoom.existing"), 3);
+    assert!(w.rooms_named("active").is_empty());
+}
+
+#[test]
+fn assignments_the_kernel_refuses_are_marked_and_the_run_goes_on() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    // dms:clerk hands out place and remove: reserved to dms in rooms of dms (grant.reserved)
+    let clerks: Vec<String> = (0..3)
+        .map(|_| w.assign("U", "dms:clerk", Some(&active)))
+        .collect();
+    let user = w.assign("U", "tpl:user", Some(&active));
+    let answers = through(w, json!({}));
+    assert!(
+        answers
+            .iter()
+            .all(|a| a["error_id"] != "tpl.upgrade_systemic"),
+        "{answers:?}"
+    );
+    let failed = answers
+        .iter()
+        .filter(|a| a["error_id"] == "tpl.upgrade_object_failed")
+        .count();
+    assert_eq!(failed, 3, "{answers:?}");
+    let marked = marks(w);
+    for c in &clerks {
+        assert!(w.obj(c).is_some());
+        assert!(
+            marked.contains(&(
+                c.clone(),
+                "activeAssignments".to_string(),
+                Some("grant.reserved".to_string())
+            )),
+            "{marked:?}"
+        );
+    }
+    assert!(w.obj(&user).is_none());
+    assert_eq!(users_at(w, &w.room("tpl"), "U").len(), 1);
+    assert_eq!(w.rooms_named("active").len(), 1);
+    // refused where they failed, named again as marked by the step that deletes the room
+    assert_eq!(
+        total(&answers, "activeRoom.refused.count"),
+        6,
+        "{answers:?}"
+    );
+    let kept = answers
+        .iter()
+        .find_map(|a| a.get("activeRoom").filter(|v| v.get("kept").is_some()))
+        .expect("a call names the kept room");
+    let reasons: Vec<&Value> = kept["refused"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["reason"])
+        .collect();
+    assert_eq!(reasons, vec!["marked"; 3], "{kept}");
+    assert_eq!(total(&answers, "activeRoom.moved"), 1);
+    // a new run passes the marked ones over without an error and writes nothing
+    w.clear_calls();
+    let again = through(w, json!({}));
+    assert!(
+        again.iter().all(|a| a.get("error_id").is_none()),
+        "{again:?}"
+    );
+    assert!(orders(w).is_empty(), "{:?}", orders(w));
+    assert_eq!(total(&again, "activeRoom.refused.count"), 3);
+}
+
+#[test]
+fn with_limit_one_a_refused_assignment_first_does_not_hold_the_step() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    // tasks:worker writes tasks:Deadline, which the carrier does not (grant.beyond_own)
+    let worker = w.assign("U", "tasks:worker", Some(&active));
+    let users: Vec<String> = ["U1", "U2", "U3"]
+        .iter()
+        .map(|u| {
+            w.account(u);
+            w.assign(u, "tpl:user", Some(&active))
+        })
+        .collect();
+    let answers = through(w, json!({ "limit": 1 }));
+    for u in &users {
+        assert!(w.obj(u).is_none(), "{u}");
+    }
+    for u in ["U1", "U2", "U3"] {
+        assert_eq!(users_at(w, &w.room("tpl"), u).len(), 1, "{u}");
+    }
+    assert!(w.obj(&worker).is_some());
+    assert!(
+        marks(w)
+            .iter()
+            .any(|(id, _, c)| id == &worker && c.as_deref() == Some("grant.beyond_own")),
+        "{:?}",
+        marks(w)
+    );
+    // calls that stop within the step say so
+    assert!(
+        answers
+            .iter()
+            .any(|a| a["activeRoom"]["open"] == true && a["next"]["step"] == "activeAssignments"),
+        "{answers:?}"
+    );
+    assert_eq!(w.rooms_named("active").len(), 1);
+}
+
+#[test]
+fn an_assignment_whose_mark_cannot_be_written_is_passed_over_without_one() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let clerk = w.assign("U", "dms:clerk", Some(&active));
+    let user = w.assign("U", "tpl:user", Some(&active));
+    w.fail_create(UPGRADE_FAILURE, Some("lock.held"));
+    let answers = through(w, json!({}));
+    assert!(
+        answers
+            .iter()
+            .any(|a| a["error_id"] == "tpl.upgrade_mark_failed"),
+        "{answers:?}"
+    );
+    // tried and passed over without a mark by each of the two steps over the room
+    assert_eq!(total(&answers, "failures.unmarked"), 2, "{answers:?}");
+    assert!(w.obj(&clerk).is_some());
+    assert!(w.obj(&user).is_none());
+    assert!(marks(w).is_empty());
+}
+
+#[test]
+fn invited_agents_keep_their_assignments_at_tpl_active() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    for a in ["X", "Y", "Z"] {
+        w.account(a);
+        w.delegated(a);
+    }
+    // the copy of an invited agent: not tried
+    let copy = w.assign("X", "tpl:user", Some(&active));
+    w.set_attr(&copy, ASSIGNMENT, "origin", json!("agentCopy"));
+    // an agent's assignments a person made: the kernel refuses the move and the end
+    let made = w.assign("Y", "tpl:user", Some(&active));
+    let foreign = w.assign("Z", "dms:reader", Some(&active));
+    let answers = through(w, json!({}));
+    for a in [&copy, &made, &foreign] {
+        assert!(w.obj(a).is_some(), "{a}");
+    }
+    assert!(users_at(w, &w.room("tpl"), "Y").is_empty());
+    let marked = marks(w);
+    assert!(!marked.iter().any(|(id, _, _)| id == &copy), "{marked:?}");
+    for a in [&made, &foreign] {
+        assert!(
+            marked.contains(&(
+                a.clone(),
+                "activeAssignments".to_string(),
+                Some("delegated".to_string())
+            )),
+            "{marked:?}"
+        );
+    }
+    let reasons: Vec<Value> = answers
+        .iter()
+        .filter_map(|a| a["activeRoom"]["refused"]["items"].as_array())
+        .flatten()
+        .map(|i| json!([i["id"], i["reason"]]))
+        .collect();
+    assert!(reasons.contains(&json!([copy, "delegated"])), "{reasons:?}");
+    assert!(reasons.contains(&json!([made, "delegated"])), "{reasons:?}");
+    assert_eq!(w.rooms_named("active").len(), 1);
+}
+
+#[test]
+fn the_refusals_of_one_assignment_are_told_from_errors_of_the_call() {
+    use crate::upgrade::{active_whole_call, reason_of};
+    let e = |id: &str, params: Value| {
+        json!({ "error_id": id, "description": "d", "params": params }).to_string()
+    };
+    let delegated = e(
+        "rights.denied",
+        json!({ "art": "grant", "type": ASSIGNMENT, "reason": "delegated" }),
+    );
+    assert_eq!(reason_of(&delegated).as_deref(), Some("delegated"));
+    assert!(!active_whole_call(&delegated));
+    assert!(!active_whole_call(&e(
+        "grant.reserved",
+        json!({ "reason": "delegated" })
+    )));
+    for id in [
+        "grant.reserved",
+        "grant.beyond_own",
+        "grant.agent_reserved",
+        "seat.holder_invalid",
+        "lock.held",
+        "object.not_found",
+    ] {
+        assert!(!active_whole_call(&e(id, json!({}))), "{id}");
+    }
+    for id in [
+        "rights.denied",
+        "order.retry",
+        "module.timeout",
+        "room.unknown",
+    ] {
+        assert!(active_whole_call(&e(id, json!({ "art": "grant" }))), "{id}");
+    }
+}
+
+#[test]
+fn without_the_carriers_grant_at_tpl_no_assignment_moves() {
+    let cat = Catalog::load();
+    let c = cat.without_row(
+        super::rooms::KEEPER,
+        super::rooms::keeper_row(&cat, &["grant"], ASSIGNMENT),
+    );
+    let s = setup(&c);
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let a = w.assign("U", "tpl:user", Some(&active));
+    let mut params = json!({});
+    let e = loop {
+        match call(w, params.clone()) {
+            Ok(r) => {
+                assert!(
+                    r.get("more").is_some(),
+                    "the run ends without the error: {r}"
+                );
+                params = json!({ "next": r["next"] });
+            }
+            Err(e) => break serde_json::from_str::<Value>(&e).unwrap(),
+        }
+    };
+    assert_eq!(e["error_id"], "rights.denied", "{e}");
+    assert!(w.obj(&a).is_some());
+    assert!(users_at(w, &w.room("tpl"), "U").is_empty());
+    assert_eq!(w.rooms_named("active").len(), 1);
+}
+
+#[test]
+fn an_assignment_the_kernels_trial_holds_stays() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let a = w.assign("U", "tpl:user", Some(&active));
+    w.fail_blockers(&a, Some("lock.held"));
+    let answers = through(w, json!({}));
+    assert!(w.obj(&a).is_some());
+    assert_eq!(w.rooms_named("active").len(), 1);
+    // each of the two steps over the room leaves it standing
+    assert_eq!(total(&answers, "held.count"), 2, "{answers:?}");
+    assert_eq!(total(&answers, "activeRoom.moved"), 0);
+}
+
+#[test]
+fn a_dry_run_counts_what_the_step_active_room_would_do() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    old_template(w, "Active", "active", Some(&active));
+    w.account("U");
+    let ids = [
+        w.assign("U", "tpl:user", Some(&active)),
+        w.assign("U", "dms:reader", Some(&active)),
+        w.assign("U", "tpl:author", Some(&active)),
+    ];
+    let answers = upgrade_all(w, json!({ "dryRun": true }));
+    let a = &last(&answers)["activeRoom"];
+    assert_eq!(a["dryRun"], true, "{a}");
+    assert_eq!(a["wouldMove"], 1);
+    assert_eq!(a["wouldEnd"], 1);
+    assert_eq!(a["wouldEndProfiles"], json!({ "dms:reader": 1 }));
+    assert_eq!(a["wouldLeave"], 1);
+    assert_eq!(a["wouldRefuse"], 0);
+    // the series still lies in the room (the trial transactions are rolled back): not counted
+    assert_eq!(a["objects"], 0);
+    assert_eq!(a["wouldRemove"], false);
+    for id in &ids {
+        assert!(w.obj(id).is_some());
+    }
+    assert!(users_at(w, &w.room("tpl"), "U").is_empty());
+}
+
+/// The refusal reasons of the step answers, as `[id, reason]`.
+fn refusals(answers: &[Value]) -> Vec<Value> {
+    answers
+        .iter()
+        .filter_map(|a| a["activeRoom"]["refused"]["items"].as_array())
+        .flatten()
+        .map(|i| json!([i["id"], i["reason"]]))
+        .collect()
+}
+
+#[test]
+fn a_room_active_of_the_tenants_below_tpl_is_left_alone() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let tpl = w.room("tpl");
+    // a room an administrator made: not the room of 0.4
+    let own = w.add_room_by("active", &tpl, "A");
+    w.account("U");
+    let user = w.assign("U", "tpl:user", Some(&own));
+    let reader = w.assign("U", "dms:reader", Some(&own));
+    let (t, _) = old_template(w, "Own", "active", Some(&own));
+    let answers = upgrade_through(w, json!({}));
+    for a in [&user, &reader] {
+        assert!(w.obj(a).is_some(), "{a}");
+    }
+    assert!(users_at(w, &tpl, "U").is_empty());
+    let named: Vec<String> = w.rooms_named("active").into_iter().map(|r| r.id).collect();
+    assert_eq!(named, vec![own.clone()]);
+    assert_eq!(total(&answers, "activeRoom.moved"), 0);
+    assert_eq!(total(&answers, "activeRoom.ended"), 0);
+    let l = &last(&answers)["activeRoom"];
+    assert_eq!(l["unconfirmed"], json!(own), "{l}");
+    // the edition keeps the tenant's room
+    let ed = editions(w, &t);
+    assert!(w.obj(&ed[0]).unwrap().rooms.contains(&own));
+    // a dry run says the same
+    let dry = upgrade_all(w, json!({ "dryRun": true }));
+    assert_eq!(last(&dry)["activeRoom"]["unconfirmed"], json!(own));
+}
+
+#[test]
+fn assignments_a_rule_made_or_without_a_profile_are_refused() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    let ruled = w.assign("U", "tpl:user", Some(&active));
+    w.set_attr(&ruled, ASSIGNMENT, "origin", json!("rule:x:all"));
+    let ruled_other = w.assign("U", "dms:reader", Some(&active));
+    w.set_attr(&ruled_other, ASSIGNMENT, "origin", json!("rule:x:all"));
+    let blank = w.assign("U", "dms:reader", Some(&active));
+    w.set_attr(&blank, ASSIGNMENT, "profile", json!(""));
+    let answers = through(w, json!({}));
+    for a in [&ruled, &ruled_other, &blank] {
+        assert!(w.obj(a).is_some(), "{a}");
+    }
+    assert!(users_at(w, &w.room("tpl"), "U").is_empty());
+    let reasons = refusals(&answers);
+    assert!(reasons.contains(&json!([ruled, "rule"])), "{reasons:?}");
+    assert!(
+        reasons.contains(&json!([ruled_other, "rule"])),
+        "{reasons:?}"
+    );
+    assert!(reasons.contains(&json!([blank, "profile"])), "{reasons:?}");
+    assert!(marks(w).is_empty());
+    assert_eq!(w.rooms_named("active").len(), 1);
+}
+
+#[test]
+fn a_modules_agent_account_as_holder_is_refused_and_marked() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("D");
+    w.module_agent("D", "dms");
+    let agent = w.assign("D", "tpl:user", Some(&active));
+    w.account("U");
+    let user = w.assign("U", "tpl:user", Some(&active));
+    let answers = through(w, json!({}));
+    assert!(w.obj(&agent).is_some());
+    assert!(users_at(w, &w.room("tpl"), "D").is_empty());
+    assert!(w.obj(&user).is_none());
+    assert_eq!(users_at(w, &w.room("tpl"), "U").len(), 1);
+    assert!(
+        marks(w).contains(&(
+            agent.clone(),
+            "activeAssignments".to_string(),
+            Some("grant.agent_reserved".to_string())
+        )),
+        "{:?}",
+        marks(w)
+    );
+    assert!(
+        refusals(&answers).contains(&json!([agent, "grant.agent_reserved"])),
+        "{answers:?}"
+    );
+    assert_eq!(w.rooms_named("active").len(), 1);
+}
+
+#[test]
+fn only_a_persons_or_this_modules_tpl_user_at_tpl_covers_a_holder() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    let tpl = w.room("tpl");
+    for a in ["HM", "HC", "HP"] {
+        w.account(a);
+    }
+    // HM: one another module made; HC: the copy of an invited agent's; HP: one this module made
+    let m0 = w.assign("HM", "tpl:user", Some(&tpl));
+    w.set_attr(&m0, ASSIGNMENT, "origin", json!("module:dms"));
+    let c0 = w.assign("HC", "tpl:user", Some(&tpl));
+    w.set_attr(&c0, ASSIGNMENT, "origin", json!("agentCopy"));
+    let p0 = w.assign("HP", "tpl:user", Some(&tpl));
+    w.set_attr(&p0, ASSIGNMENT, "origin", json!("module:tpl"));
+    for h in ["HM", "HC", "HP"] {
+        w.assign(h, "tpl:user", Some(&active));
+    }
+    let answers = through(w, json!({}));
+    assert_eq!(users_at(w, &tpl, "HM").len(), 2);
+    assert_eq!(users_at(w, &tpl, "HC").len(), 2);
+    assert_eq!(users_at(w, &tpl, "HP").len(), 1);
+    assert_eq!(total(&answers, "activeRoom.moved"), 3, "{answers:?}");
+    assert_eq!(
+        total(&answers, "activeRoom.existing"),
+        1,
+        "{answers:?} {:?}",
+        orders(w)
+    );
+    assert!(w.rooms_named("active").is_empty());
+}
+
+#[test]
+fn a_covering_assignment_gone_since_it_was_read_does_not_count() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    let tpl = w.room("tpl");
+    w.account("V");
+    let cover = w.assign("V", "tpl:user", Some(&tpl));
+    let old = w.assign("V", "tpl:user", Some(&active));
+    // the query names it, `get` no longer finds it
+    w.fail_get(&cover, Some("object.not_found"));
+    let answers = through(w, json!({}));
+    assert!(w.obj(&old).is_none());
+    assert_eq!(total(&answers, "activeRoom.moved"), 1, "{answers:?}");
+    assert_eq!(total(&answers, "activeRoom.existing"), 0);
+    assert!(users_at(w, &tpl, "V").contains(&(None, "module:tpl".to_string())));
+}
+
+#[test]
+fn users_at_tpl_active_move_before_the_series_leave_it() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    let tpl = w.room("tpl");
+    let templates: Vec<String> = (0..3)
+        .map(|i| old_template(w, &format!("Active {i}"), "active", Some(&active)).0)
+        .collect();
+    w.account("U");
+    let user = w.assign("U", "tpl:user", Some(&active));
+    take_tickets(w);
+    // one object per call: the call that moves the user stops before the first series
+    let mut params = json!({ "limit": 1 });
+    let r = loop {
+        let r = ok(call(w, params.clone()));
+        assert!(r.get("more").is_some(), "{r}");
+        if r["activeRoom"]["moved"] == 1 {
+            break r;
+        }
+        assert!(w.obj(&user).is_some(), "{r}");
+        params = json!({ "next": r["next"], "limit": 1 });
+    };
+    // the series are not brought over yet
+    assert!(
+        matches!(
+            r["next"]["step"].as_str(),
+            Some("activeAssignments" | "templates")
+        ),
+        "{r}"
+    );
+    assert!(w.obj(&user).is_none());
+    assert_eq!(
+        users_at(w, &tpl, "U"),
+        vec![(None, "module:tpl".to_string())]
+    );
+    for t in &templates {
+        assert!(editions(w, t).is_empty(), "{t}");
+        assert!(w.obj(t).unwrap().rooms.contains(&active));
+    }
+    // the user reads the series in tpl/active from tpl in the meantime
+    for t in &templates {
+        assert!(w.handle("U").get(t).is_ok(), "{t}");
+    }
+    let answers = upgrade_through(w, json!({ "next": r["next"] }));
+    assert!(w.rooms_named("active").is_empty(), "{answers:?}");
+    assert_eq!(users_at(w, &tpl, "U").len(), 1);
+}
+
+#[test]
+fn a_next_of_the_version_before_past_the_moves_still_moves_the_users() {
+    // a run of the version before (without the step `activeAssignments`) stopped at a step after
+    // it; this version goes on with its next
+    for step in ["templates", "documents", "activeRoom"] {
+        let s = setup(&Catalog::load());
+        let w = &s.w;
+        let active = active_room(w);
+        old_template(w, "Half", "active", Some(&active));
+        w.account("U");
+        let user = w.assign("U", "tpl:user", Some(&active));
+        let reader = w.assign("U", "dms:reader", Some(&active));
+        take_tickets(w);
+        let answers = upgrade_through(
+            w,
+            json!({ "next": { "v": 4, "step": step, "after": null } }),
+        );
+        assert!(w.obj(&user).is_none(), "{step}");
+        assert!(w.obj(&reader).is_none(), "{step}");
+        assert_eq!(
+            users_at(w, &w.room("tpl"), "U"),
+            vec![(None, "module:tpl".to_string())],
+            "{step}"
+        );
+        assert_eq!(total(&answers, "activeRoom.moved"), 1, "{step} {answers:?}");
+        assert_eq!(total(&answers, "activeRoom.ended"), 1, "{step}");
+        if step == "templates" {
+            // the series left the room before it was looked at
+            assert!(w.rooms_named("active").is_empty(), "{answers:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lock_held_at_an_assignment_passes_it_over_without_a_mark() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    w.account("V");
+    let locked = w.assign("U", "tpl:user", Some(&active));
+    let other = w.assign("V", "tpl:user", Some(&active));
+    w.fail_write(&locked, Some("lock.held"));
+    let answers = through(w, json!({}));
+    assert!(w.obj(&locked).is_some());
+    assert!(w.obj(&other).is_none());
+    assert!(marks(w).is_empty(), "{:?}", marks(w));
+    // tried and passed over without a mark by each of the two steps over the room
+    assert_eq!(total(&answers, "failures.unmarked"), 2, "{answers:?}");
+    // the lock is gone: the next run moves it
+    w.fail_write(&locked, None);
+    through(w, json!({}));
+    assert!(w.obj(&locked).is_none());
+    assert!(w.rooms_named("active").is_empty());
+}
+
+#[test]
+fn the_deadline_stops_a_call_that_only_reads_assignments_left_in_place() {
+    let s = setup(&Catalog::load());
+    let w = &s.w;
+    let active = active_room(w);
+    w.account("U");
+    for _ in 0..5 {
+        w.assign("U", "tpl:author", Some(&active));
+    }
+    // every read of the clock passes the deadline: a call reads one assignment and stops
+    w.tick_ms(crate::upgrade::DEADLINE_MS);
+    let mut params = json!({});
+    let mut stops = 0;
+    loop {
+        let r = ok(call(w, params.clone()));
+        let step = r["next"]["step"].as_str().unwrap_or("").to_string();
+        if r["activeRoom"]["open"] == true {
+            stops += 1;
+        }
+        params = json!({ "next": r["next"] });
+        if step == "report" || r.get("more").is_none() {
+            break;
+        }
+        assert!(stops < 40, "{r}");
+    }
+    assert!(stops >= 5, "{stops}");
+    w.tick_ms(0);
+    let answers = upgrade_through(w, params);
+    let last_answer = last(&answers);
+    assert_eq!(last_answer["activeRoom"]["assignments"], 5, "{last_answer}");
+    assert_eq!(
+        last_answer["activeRoom"]["profiles"],
+        json!({ "tpl:author": 5 })
+    );
 }

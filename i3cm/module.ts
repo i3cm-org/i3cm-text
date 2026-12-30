@@ -1,12 +1,14 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
-export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.4",
+export const module = { name: "tpl", requires: ["base", "dms", "tasks"], version: "0.5.0-beta.5",
   // explicit transactions and fail of module code, the kernel's failure list, `blockers`
   // (asked before every delete) and `clone` (the copy of an edition), all in 0.13.0-beta.1;
-  // 0.13.0-beta.5 runs the delete hooks of a part deleted with another module's whole (or a
-  // kernel folder), so the module's delete guards hold there too; kernels before 0.13.0-alpha.2
-  // ignore kernelFeatures
-  minKernel: "0.13.0-beta.5", kernelFeatures: ["failures", "module-transactions", "blockers", "clone"] };
+  // `query-room` (a query of the objects in one room: upgradeStock reads the assignments of
+  // tpl/active and of tpl with it); 0.13.0-beta.5 runs the delete hooks of a part deleted with
+  // another module's whole (or a kernel folder), so the module's delete guards hold there too;
+  // kernels before 0.13.0-alpha.2 ignore kernelFeatures
+  minKernel: "0.13.0-beta.5",
+  kernelFeatures: ["failures", "module-transactions", "blockers", "clone", "query-room"] };
 
 /**
  * `tpl` holds the template series, their editions with their assets, `tpl:Config` and the marks of
@@ -137,8 +139,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["base:Room"], room: "tpl" },
     // K5 deletes an empty request room of 0.4 (upgradeStock, step requestRooms)
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
-    // K6 ends the assignments of an empty request room of 0.4
-    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl/requests" },
+    // K6 upgradeStock: ends the assignments of an empty request room of 0.4 (step requestRooms);
+    // moves tpl:user from the room tpl/active of 0.4 to tpl and ends the assignments of other
+    // modules' profiles there (steps activeAssignments and activeRoom)
+    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl" },
     // K7 batch runs in their target rooms, with their parts; deletes a run whose selection never
     // ended
     { sign: "+", art: ["create", "write", "delete"], types: ["tpl:Run", "tpl:RunPending", "tpl:RunMissing", "tpl:RunReport"], room: "root" },

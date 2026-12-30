@@ -127,7 +127,12 @@ pub struct Room {
     pub id: String,
     pub name: String,
     pub parent: Option<String>,
+    /// The account that made it: [`KERNEL_ACCOUNT`] for the rooms the kernel makes.
+    pub created_by: String,
 }
+
+/// `created_by` of what the kernel makes (the rooms a module declares, among them).
+pub const KERNEL_ACCOUNT: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Obj {
@@ -213,6 +218,8 @@ struct State {
     delegated: BTreeSet<String>,
     /// Ids of the objects of type `base:Assignment`.
     assignments: BTreeSet<String>,
+    /// Agent accounts a module made, by module: only that module's carrier assigns for them.
+    module_agents: BTreeMap<String, String>,
     /// A room created under `tpl/requests` with this name brings a second one with it, as if
     /// another transaction had committed it in the meantime.
     inject_room: Option<String>,
@@ -347,6 +354,11 @@ fn denied(what: &str) -> String {
     kerr("rights.denied", what)
 }
 
+/// A kernel error with parameters (`reason`, `profile`, …), as module code reads them.
+fn kerr_with(id: &str, description: &str, params: Value) -> String {
+    json!({ "error_id": id, "description": description, "params": params }).to_string()
+}
+
 /// The opaque cursor of `room-children` after the object `id`.
 fn room_cursor(id: &str) -> String {
     format!("rc~{}", id.chars().rev().collect::<String>())
@@ -381,6 +393,7 @@ impl World {
                 id: ROOT.into(),
                 name: ROOT.into(),
                 parent: None,
+                created_by: KERNEL_ACCOUNT.into(),
             },
         );
         st.rooms.insert(
@@ -389,6 +402,7 @@ impl World {
                 id: PARK.into(),
                 name: PARK.into(),
                 parent: None,
+                created_by: KERNEL_ACCOUNT.into(),
             },
         );
         let w = World {
@@ -468,6 +482,11 @@ impl World {
     }
 
     pub fn add_room(&self, name: &str, parent: &str) -> String {
+        self.add_room_by(name, parent, KERNEL_ACCOUNT)
+    }
+
+    /// A room an account made (not the kernel).
+    pub fn add_room_by(&self, name: &str, parent: &str, by: &str) -> String {
         let mut st = self.st.borrow_mut();
         let id = World::fresh(&mut st);
         st.rooms.insert(
@@ -476,6 +495,7 @@ impl World {
                 id: id.clone(),
                 name: name.into(),
                 parent: Some(parent.into()),
+                created_by: by.into(),
             },
         );
         id
@@ -503,6 +523,15 @@ impl World {
     #[allow(dead_code)]
     pub fn delegated(&self, id: &str) {
         self.st.borrow_mut().delegated.insert(id.into());
+    }
+
+    /// An agent account the module `module` made.
+    #[allow(dead_code)]
+    pub fn module_agent(&self, id: &str, module: &str) {
+        self.st
+            .borrow_mut()
+            .module_agents
+            .insert(id.into(), module.into());
     }
 
     pub fn guardian(&self, id: &str) {
@@ -1200,8 +1229,9 @@ impl World {
             let Some(profile) = o.parts[ASSIGNMENT].get("profile").and_then(Value::as_str) else {
                 continue;
             };
-            let pr = o.parts[ASSIGNMENT]["profileRooms"]
-                .as_bool()
+            let pr = o.parts[ASSIGNMENT]
+                .get("profileRooms")
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
             out.push((profile.to_string(), o.rooms.first().cloned(), pr));
         }
@@ -1247,6 +1277,95 @@ impl World {
             }
         }
         false
+    }
+
+    /// The module whose carrier `who` is (`tpl:system` is the carrier of `tpl`).
+    fn carrier_module(&self, who: &str) -> Option<String> {
+        self.cat
+            .borrow()
+            .carriers
+            .iter()
+            .any(|(c, _)| c == who)
+            .then(|| who.split(':').next().unwrap_or("").to_string())
+    }
+
+    /// As the kernel's limits of granting, for creating and ending an assignment of `profile` at
+    /// `room` (after `grant` there): a profile that hands out `place`, `remove` or `grant` is
+    /// reserved to guardians and to the module's carriers in the module's rooms
+    /// (`grant.reserved`, reason `rights`); every right of the profile must be the actor's own
+    /// there (`grant.beyond_own`).
+    fn grant_limits(&self, st: &State, who: &str, profile: &str, room: &str) -> Result<(), String> {
+        if !self.grants(st, who, "grant", ASSIGNMENT, room) {
+            return Err(self.at_room(st, who, room, denied("grant base:Assignment")));
+        }
+        if st.guardians.contains(who) {
+            return Ok(());
+        }
+        let mut rows = vec![];
+        World::rows(&self.cat.borrow(), profile, &mut rows, &mut vec![]);
+        let reserved = rows.iter().any(|r| {
+            r.art
+                .iter()
+                .any(|a| matches!(a.as_str(), "place" | "remove" | "grant"))
+        });
+        let module = profile.split(':').next().unwrap_or("");
+        let in_tree = module == self.cat.borrow().module
+            && st.module_rooms.values().any(|m| World::below(st, m, room));
+        if reserved && !in_tree {
+            return Err(kerr_with(
+                "grant.reserved",
+                "only an administrator, or the module's carrier in the module's rooms, may assign this profile here",
+                json!({ "profile": profile, "room": room, "reason": "rights" }),
+            ));
+        }
+        for r in rows {
+            for a in &r.art {
+                for t in &r.types {
+                    if !self.grants(st, who, a, t, room) {
+                        return Err(kerr_with(
+                            "grant.beyond_own",
+                            &format!("the granting identity lacks {a} on {t}"),
+                            json!({ "profile": profile, "art": a, "type": t, "room": room }),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// As the kernel's checks for an assignment that ends: one whose holder is an agent a person
+    /// invited only a guardian ends (`rights.denied`, reason `delegated`); a carrier ends its own
+    /// module's assignments with `grant` at their room alone; any other is checked as if it were
+    /// created; one of a profile that no longer exists needs `grant` only.
+    fn check_ending(&self, st: &State, who: &str, o: &Obj) -> Result<(), String> {
+        let room = o.rooms[0].clone();
+        let delegated = o
+            .refs
+            .get("holder")
+            .is_some_and(|h| h.iter().any(|x| st.delegated.contains(x)));
+        if delegated && !st.guardians.contains(who) {
+            return Err(kerr_with(
+                "rights.denied",
+                "not allowed or not found",
+                json!({ "art": "grant", "type": ASSIGNMENT, "reason": "delegated" }),
+            ));
+        }
+        let profile = o.parts[ASSIGNMENT]
+            .get("profile")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let own = self
+            .carrier_module(who)
+            .is_some_and(|m| profile.split(':').next() == Some(m.as_str()));
+        if own || self.cat.borrow().profile(&profile).is_none() {
+            if !self.grants(st, who, "grant", ASSIGNMENT, &room) {
+                return Err(denied("grant base:Assignment"));
+            }
+            return Ok(());
+        }
+        self.grant_limits(st, who, &profile, &room)
     }
 
     fn placements(st: &State, o: &Obj) -> Vec<String> {
@@ -1410,7 +1529,7 @@ impl World {
                 .collect();
             return Ok(json!({ "id": id, "room": rooms.first(), "rooms": rooms,
                 "types": [{ "type": ROOM }], "parts": [{ "type": ROOM, "attributes": { "name": r.name } }],
-                "references": {}, "_version": 1 }));
+                "references": {}, "_version": 1, "created_by": r.created_by }));
         }
         let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
         if !self.readable(&st, who, o) {
@@ -1596,6 +1715,18 @@ impl World {
                 .unwrap_or_else(|| panic!("no filter {name} in the catalog"));
             expr = w.clone();
         }
+        // as the kernel: the keys of a filter (`room` with the feature `query-room`)
+        if let Some(k) = filter.as_object().and_then(|m| {
+            m.keys().find(|k| {
+                !matches!(
+                    k.as_str(),
+                    "where" | "after" | "limit" | "references" | "room"
+                )
+            })
+        }) {
+            return Err(kerr("query.bad_filter", &format!("unknown key {k}")));
+        }
+        let room = filter.get("room").and_then(Value::as_str);
         let after = filter.get("after").and_then(Value::as_str).unwrap_or("");
         let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let all: Vec<&Obj> = st
@@ -1603,13 +1734,29 @@ impl World {
             .values()
             .filter(|o| o.id.as_str() > after)
             .filter(|o| o.types.iter().any(|t| t == type_))
+            // `room`: objects placed in that room only, none in a room the caller cannot read
+            .filter(|o| {
+                room.is_none_or(|r| {
+                    self.room_readable(&st, who, r)
+                        && World::placements(&st, o).iter().any(|p| p == r)
+                })
+            })
             .filter(|o| !o.hidden && self.type_art(&st, who, o, "read", type_))
             .filter(|o| self.matches_where(&st, who, o, type_, &expr))
             .collect();
+        // as the kernel: with `references`, each hit as `get` shows it, its references included
+        let full = filter.get("references").and_then(Value::as_bool) == Some(true);
         let page: Vec<Value> = all
             .iter()
             .take(limit)
-            .map(|o| json!({ "id": o.id }))
+            .map(|o| {
+                if full {
+                    self.view(who, &o.id)
+                        .unwrap_or_else(|_| json!({ "id": o.id }))
+                } else {
+                    json!({ "id": o.id })
+                }
+            })
             .collect();
         let next = if all.len() > limit {
             page.last().map(|p| p["id"].clone())
@@ -1858,6 +2005,7 @@ impl World {
                                     id: other,
                                     name: name.clone(),
                                     parent: Some(room.clone()),
+                                    created_by: who.into(),
                                 },
                             );
                         }
@@ -1868,6 +2016,7 @@ impl World {
                                 id: id.clone(),
                                 name,
                                 parent: Some(room.clone()),
+                                created_by: who.into(),
                             },
                         );
                         id
@@ -1905,21 +2054,10 @@ impl World {
                             if self.cat.borrow().profile(profile).is_none() {
                                 return Err(kerr("profile.unknown", "unknown profile"));
                             }
-                            // the granting identity holds every right of the profile there
-                            let mut rows = vec![];
-                            World::rows(&self.cat.borrow(), profile, &mut rows, &mut vec![]);
-                            for r in rows {
-                                for a in &r.art {
-                                    for t in &r.types {
-                                        if !self.grants(&st, who, a, t, &room) {
-                                            return Err(kerr(
-                                                "grant.beyond_own",
-                                                &format!("the granting identity lacks {a} on {t}"),
-                                            ));
-                                        }
-                                    }
-                                }
+                            if a.get("origin").is_some() {
+                                return Err(kerr("base.managed", "only the kernel sets origin"));
                             }
+                            self.grant_limits(&st, who, profile, &room)?;
                         }
                         for t in types.keys() {
                             let cfg = self.cat.borrow().is_config(t);
@@ -1942,8 +2080,15 @@ impl World {
                         };
                         for (t, a) in &types {
                             o.types.push(t.clone());
-                            o.parts
-                                .insert(t.clone(), a.as_object().cloned().unwrap_or_default());
+                            let mut values = a.as_object().cloned().unwrap_or_default();
+                            // as the kernel: an assignment made in an order of module code
+                            // carries the module as its origin
+                            if t == ASSIGNMENT
+                                && let Some(m) = self.carrier_module(who)
+                            {
+                                values.insert("origin".into(), json!(format!("module:{m}")));
+                            }
+                            o.parts.insert(t.clone(), values);
                             if t == crate::TEMPLATE && a.get("status").is_some() {
                                 status_written.push(id.clone());
                             }
@@ -2081,10 +2226,26 @@ impl World {
                         if !created.contains(&from) {
                             return Err(kerr("assignment.fixed", "an assignment never changes"));
                         }
+                        // as the kernel: an agent a person invited gets assignments from that
+                        // person or a tenant administrator only
                         if st.delegated.contains(&to) && !st.guardians.contains(who) {
-                            return Err(kerr(
-                                "grant.reserved",
-                                "module code acting for a delegated account creates rights",
+                            return Err(kerr_with(
+                                "rights.denied",
+                                "not allowed or not found",
+                                json!({ "art": "grant", "type": ASSIGNMENT, "reason": "delegated" }),
+                            ));
+                        }
+                        // as the kernel: an agent account of another module gets an assignment
+                        // from that module's carrier or its sponsor only; the carrier of this
+                        // module only on a request of the sponsor
+                        if let Some(m) = st.module_agents.get(&to)
+                            && !st.guardians.contains(who)
+                            && self.carrier_module(who).as_ref() != Some(m)
+                        {
+                            return Err(kerr_with(
+                                "grant.agent_reserved",
+                                "an agent account of a module never holds this assignment or membership",
+                                json!({ "reason": "notSponsorRequest", "module": m }),
                             ));
                         }
                         if !self.target_readable(&st, who, &to) {
@@ -2251,6 +2412,15 @@ impl World {
                                 .filter(|(k, _)| cat.part_refs.iter().any(|r| r == *k))
                                 .find_map(|(_, v)| v.first().cloned())
                         };
+                        // as the kernel: unlinking the optional whole neither deletes nor
+                        // refuses the part while it has a placement of its own; one left in no
+                        // room refuses the order
+                        if other.is_none() && st.objects[&id].rooms.is_empty() {
+                            return Err(kerr(
+                                "object.last_room",
+                                "the object would lie in no room",
+                            ));
+                        }
                         st.objects.get_mut(&id).unwrap().whole = other;
                     }
                     touched.insert(id);
@@ -2721,10 +2891,7 @@ impl World {
                     }
                     let assignment = st.assignments.contains(&id);
                     if assignment {
-                        // an assignment ends with grant at its room, never with delete
-                        if !self.grants(&st, who, "grant", ASSIGNMENT, &o.rooms[0]) {
-                            return Err(denied("grant base:Assignment"));
-                        }
+                        self.check_ending(&st, who, o)?;
                     } else if !self.all_types(&st, who, o, "delete") {
                         return Err(denied("delete"));
                     }
