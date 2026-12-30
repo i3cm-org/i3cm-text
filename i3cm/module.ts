@@ -141,7 +141,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create", "delete"], types: ["base:Room"], room: "tpl/requests" },
     // K6 upgradeStock: ends the assignments of an empty request room of 0.4 (step requestRooms);
     // moves tpl:user from the room tpl/active of 0.4 to tpl and ends the assignments of other
-    // modules' profiles there (step activeRoom)
+    // modules' profiles there (steps activeAssignments and activeRoom)
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "tpl" },
     // K7 batch runs in their target rooms, with their parts; deletes a run whose selection never
     // ended

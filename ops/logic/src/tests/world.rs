@@ -127,7 +127,12 @@ pub struct Room {
     pub id: String,
     pub name: String,
     pub parent: Option<String>,
+    /// The account that made it: [`KERNEL_ACCOUNT`] for the rooms the kernel makes.
+    pub created_by: String,
 }
+
+/// `created_by` of what the kernel makes (the rooms a module declares, among them).
+pub const KERNEL_ACCOUNT: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Obj {
@@ -213,9 +218,8 @@ struct State {
     delegated: BTreeSet<String>,
     /// Ids of the objects of type `base:Assignment`.
     assignments: BTreeSet<String>,
-    /// Parts an unlink left without a whole: they keep the placements of the whole they had
-    /// until a link gives them a new one.
-    loose: BTreeSet<String>,
+    /// Agent accounts a module made, by module: only that module's carrier assigns for them.
+    module_agents: BTreeMap<String, String>,
     /// A room created under `tpl/requests` with this name brings a second one with it, as if
     /// another transaction had committed it in the meantime.
     inject_room: Option<String>,
@@ -389,6 +393,7 @@ impl World {
                 id: ROOT.into(),
                 name: ROOT.into(),
                 parent: None,
+                created_by: KERNEL_ACCOUNT.into(),
             },
         );
         st.rooms.insert(
@@ -397,6 +402,7 @@ impl World {
                 id: PARK.into(),
                 name: PARK.into(),
                 parent: None,
+                created_by: KERNEL_ACCOUNT.into(),
             },
         );
         let w = World {
@@ -476,6 +482,11 @@ impl World {
     }
 
     pub fn add_room(&self, name: &str, parent: &str) -> String {
+        self.add_room_by(name, parent, KERNEL_ACCOUNT)
+    }
+
+    /// A room an account made (not the kernel).
+    pub fn add_room_by(&self, name: &str, parent: &str, by: &str) -> String {
         let mut st = self.st.borrow_mut();
         let id = World::fresh(&mut st);
         st.rooms.insert(
@@ -484,6 +495,7 @@ impl World {
                 id: id.clone(),
                 name: name.into(),
                 parent: Some(parent.into()),
+                created_by: by.into(),
             },
         );
         id
@@ -511,6 +523,15 @@ impl World {
     #[allow(dead_code)]
     pub fn delegated(&self, id: &str) {
         self.st.borrow_mut().delegated.insert(id.into());
+    }
+
+    /// An agent account the module `module` made.
+    #[allow(dead_code)]
+    pub fn module_agent(&self, id: &str, module: &str) {
+        self.st
+            .borrow_mut()
+            .module_agents
+            .insert(id.into(), module.into());
     }
 
     pub fn guardian(&self, id: &str) {
@@ -1208,8 +1229,9 @@ impl World {
             let Some(profile) = o.parts[ASSIGNMENT].get("profile").and_then(Value::as_str) else {
                 continue;
             };
-            let pr = o.parts[ASSIGNMENT]["profileRooms"]
-                .as_bool()
+            let pr = o.parts[ASSIGNMENT]
+                .get("profileRooms")
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
             out.push((profile.to_string(), o.rooms.first().cloned(), pr));
         }
@@ -1507,7 +1529,7 @@ impl World {
                 .collect();
             return Ok(json!({ "id": id, "room": rooms.first(), "rooms": rooms,
                 "types": [{ "type": ROOM }], "parts": [{ "type": ROOM, "attributes": { "name": r.name } }],
-                "references": {}, "_version": 1 }));
+                "references": {}, "_version": 1, "created_by": r.created_by }));
         }
         let o = st.objects.get(id).ok_or_else(|| not_found(id))?;
         if !self.readable(&st, who, o) {
@@ -1722,10 +1744,19 @@ impl World {
             .filter(|o| !o.hidden && self.type_art(&st, who, o, "read", type_))
             .filter(|o| self.matches_where(&st, who, o, type_, &expr))
             .collect();
+        // as the kernel: with `references`, each hit as `get` shows it, its references included
+        let full = filter.get("references").and_then(Value::as_bool) == Some(true);
         let page: Vec<Value> = all
             .iter()
             .take(limit)
-            .map(|o| json!({ "id": o.id }))
+            .map(|o| {
+                if full {
+                    self.view(who, &o.id)
+                        .unwrap_or_else(|_| json!({ "id": o.id }))
+                } else {
+                    json!({ "id": o.id })
+                }
+            })
             .collect();
         let next = if all.len() > limit {
             page.last().map(|p| p["id"].clone())
@@ -1974,6 +2005,7 @@ impl World {
                                     id: other,
                                     name: name.clone(),
                                     parent: Some(room.clone()),
+                                    created_by: who.into(),
                                 },
                             );
                         }
@@ -1984,6 +2016,7 @@ impl World {
                                 id: id.clone(),
                                 name,
                                 parent: Some(room.clone()),
+                                created_by: who.into(),
                             },
                         );
                         id
@@ -2202,6 +2235,19 @@ impl World {
                                 json!({ "art": "grant", "type": ASSIGNMENT, "reason": "delegated" }),
                             ));
                         }
+                        // as the kernel: an agent account of another module gets an assignment
+                        // from that module's carrier or its sponsor only; the carrier of this
+                        // module only on a request of the sponsor
+                        if let Some(m) = st.module_agents.get(&to)
+                            && !st.guardians.contains(who)
+                            && self.carrier_module(who).as_ref() != Some(m)
+                        {
+                            return Err(kerr_with(
+                                "grant.agent_reserved",
+                                "an agent account of a module never holds this assignment or membership",
+                                json!({ "reason": "notSponsorRequest", "module": m }),
+                            ));
+                        }
                         if !self.target_readable(&st, who, &to) {
                             return Err(not_found(&to));
                         }
@@ -2247,10 +2293,6 @@ impl World {
                     if part {
                         // the part of a whole: changes before reach the old whole, after the new
                         self.record(&st, &from, "link", who, None);
-                        // a part an unlink left without a whole lies where its new whole lies
-                        if st.loose.remove(&from) {
-                            st.objects.get_mut(&from).unwrap().rooms.clear();
-                        }
                         st.objects.get_mut(&from).unwrap().whole = Some(to);
                     }
                     self.record(&st, &from, "link", who, None);
@@ -2371,16 +2413,13 @@ impl World {
                                 .find_map(|(_, v)| v.first().cloned())
                         };
                         // as the kernel: unlinking the optional whole neither deletes nor
-                        // refuses the part; without another whole it keeps lying where its
-                        // whole lay (a later link in the order gives it its new whole)
-                        if other.is_none() {
-                            let at = World::placements(&st, &st.objects[&id]);
-                            if let Some(o) = st.objects.get_mut(&id)
-                                && o.rooms.is_empty()
-                            {
-                                o.rooms = at;
-                                st.loose.insert(id.clone());
-                            }
+                        // refuses the part while it has a placement of its own; one left in no
+                        // room refuses the order
+                        if other.is_none() && st.objects[&id].rooms.is_empty() {
+                            return Err(kerr(
+                                "object.last_room",
+                                "the object would lie in no room",
+                            ));
                         }
                         st.objects.get_mut(&id).unwrap().whole = other;
                     }

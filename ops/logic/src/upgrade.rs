@@ -26,7 +26,21 @@
 //!    room. `startRun` makes it again when its account starts a run. A room whose deletion fails
 //!    for a reason of its own is passed over by the next call (`skip`) and kept, without a mark.
 //! 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-//! 7. `templates`: every template of 0.4 becomes a series with edition 1, together with the
+//! 7. `activeAssignments`: the assignments of the room `tpl/active`, before the series leave it
+//!    (a holder of `tpl:user` there reads the series at `tpl/active` from `tpl` as well, so
+//!    nobody is without them in between), in the order of their ids (those of `tpl:user` with
+//!    the mask `read` last): a `tpl:user` gets the same assignment at `tpl` (same holder, same
+//!    mask; created and linked in the order that ends the old one, nothing created when the
+//!    holder has one there already that a person, an administrator or this module made), an
+//!    assignment of another module's profile ends where the kernel lets the carrier end it (it
+//!    holds every right of the profile there), one of another profile of this module
+//!    (`tpl:author`, …) stays where it is. Not tried, and reported under `refused`: the copy of
+//!    an invited agent (`delegated`), one without a profile (`profile`), one a rule made
+//!    (`rule`), one with the profile's rooms (`profileRooms`), a `tpl:user` without a single
+//!    readable holder (`holder`). Only moves and ends count against `limit`; `after` keeps the
+//!    last assignment read. A room below `tpl` named `active` that the kernel did not make is
+//!    the tenant's: never touched, named in `unconfirmed`.
+//! 8. `templates`: every template of 0.4 becomes a series with edition 1, together with the
 //!    documents waiting for it, in one transaction of its own (begun, its requests over one or
 //!    more calls, ended; see `tpl:UpgradeState`): the edition with the template's technique, texts
 //!    and file (by a content ticket), `legacyHash` (the template hash of 0.4), the assets moved
@@ -35,28 +49,23 @@
 //!    `tpl/active`. A refused end marks the series in the same call. A series with more waiting
 //!    documents than [`TX_DOCUMENTS`] takes only the template into its transaction; its
 //!    documents follow in the step `documents`. With `dryRun` every end is a dry run.
-//! 8. `documents`: documents left waiting for their rendering with fields of 0.4 (those of a
+//! 9. `documents`: documents left waiting for their rendering with fields of 0.4 (those of a
 //!    large series) name their edition
 //!    (template hash equal to `legacyHash` of a published edition) or get `rejectedWith`
 //!    (`tpl.template_changed`, `tpl.no_current` for a template that was a draft, the error of a
 //!    rendering failed in 0.4); made documents that are not frozen name their edition.
-//! 9. `openRuns`: every run of 0.4 without a report gets `tpl:RunReport` (`created`, or `closed`
-//!    for a run that was not through) and names edition 1 of its series.
-//! 10. `activeRoom`: the assignments of the room `tpl/active`, in the order of their ids (those
-//!     of `tpl:user` with the mask `read` last): a `tpl:user` gets the same assignment at `tpl`
-//!     (same holder, same mask; created and linked in the order that ends the old one, nothing
-//!     created when the holder has it there already), an assignment of another module's profile
-//!     ends, one of another profile of this module (`tpl:author`, …) stays where it is. Not
-//!     tried, and reported under `refused`: the copy of an invited agent (`delegated`), one with
-//!     the profile's rooms (`profileRooms`), a `tpl:user` without a single readable holder
-//!     (`holder`). Then the room is deleted when it holds nothing; else it stays and is
-//!     reported. Only moves and ends count against `limit`; `after` keeps the last assignment
-//!     read. With `dryRun` the last call counts what would happen (`wouldMove`, `wouldEnd`, …).
-//! 11. `report`: only reads, in sections over as many calls as it needs (failure marks, jobs,
+//! 10. `openRuns`: every run of 0.4 without a report gets `tpl:RunReport` (`created`, or
+//!     `closed` for a run that was not through) and names edition 1 of its series.
+//! 11. `activeRoom`: the same as `activeAssignments` over what is left in `tpl/active` (after
+//!     a run that went through `activeAssignments`, only what stays; all of it for a run that
+//!     goes on with a `next` of a version without that step), then the room is deleted when it
+//!     holds nothing; else it stays and is reported. With `dryRun` the last call counts what
+//!     would happen (`wouldMove`, `wouldEnd`, …; upper bounds).
+//! 12. `report`: only reads, in sections over as many calls as it needs (failure marks, jobs,
 //!     waiting documents, series, made documents, runs), without an upper limit. Its last call
 //!     tells the jobs left (`jobType`: `"free"` or `"held"`), the rooms where documents wait for
 //!     their rendering (`renderingRooms`), and how far the stock is brought over (`templates`,
-//!     `documents`, `runs`, `activeRoom`, `stock`).
+//!     `documents`, `runs`, `activeRoom` with the assignments left there, `stock`).
 //!
 //! `next` carries the version of its form (`"v": 4`); a `next` of an earlier version is refused.
 //!
@@ -67,12 +76,14 @@
 //! the object in `skip`. The call with that `next` passes the object over and writes a mark
 //! (`tpl:UpgradeFailure` with a `tasks:Task` for the role `tpl:admin`, in the room `tpl`); every
 //! later call passes a marked object over, until a run with `retryFailed` deletes the marks and
-//! tries again. Errors that say nothing about the one object (`order.retry`, `module.…`,
-//! `rights.denied`, `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on unchanged and
-//! never lead to a mark; the caller repeats the call once the cause is gone. In the step
-//! `activeRoom` the kernel's refusals of one assignment (`grant.…`, `seat.…`, `lock.held`, and
+//! tries again. Errors that say nothing about the one object (`order.retry`, `tenant.busy`,
+//! `module.…`, `rights.denied`, `placement.…`, `room.…`, `grant.…`, `config.…`) are passed on
+//! unchanged and never lead to a mark; the caller repeats the call once the cause is gone. In
+//! the steps over `tpl/active` the kernel's refusals of one assignment (`grant.…`, `seat.…`, and
 //! `rights.denied` with the reason `delegated`) concern that assignment: it is passed over and
-//! marked, the call with that `next` stops after it, and the room stays. A run whose objects
+//! marked, the call with that `next` stops after it, and the room stays. A lock held for the
+//! moment there (`lock.held`, `value.reserved`) passes the assignment over without a mark; the
+//! next run tries it again. A run whose objects
 //! fail [`SYSTEMIC_AFTER`] times with the same error id (other than `lock.held`, which concerns one
 //! object, and the refusals of assignments) stops with `tpl.upgrade_systemic`.
 //!
@@ -168,6 +179,7 @@ pub enum Step {
     Jobs,
     RequestRooms,
     Marks,
+    ActiveAssignments,
     Templates,
     Documents,
     OpenRuns,
@@ -176,13 +188,14 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 11] = [
+    pub const ALL: [Step; 12] = [
         Step::ClearFailures,
         Step::Config,
         Step::Runs,
         Step::Jobs,
         Step::RequestRooms,
         Step::Marks,
+        Step::ActiveAssignments,
         Step::Templates,
         Step::Documents,
         Step::OpenRuns,
@@ -198,12 +211,18 @@ impl Step {
             Step::Jobs => "jobs",
             Step::RequestRooms => "requestRooms",
             Step::Marks => "marks",
+            Step::ActiveAssignments => "activeAssignments",
             Step::Templates => "templates",
             Step::Documents => "documents",
             Step::OpenRuns => "openRuns",
             Step::ActiveRoom => "activeRoom",
             Step::Report => "report",
         }
+    }
+
+    /// The steps over the assignments of `tpl/active`.
+    fn active(self) -> bool {
+        matches!(self, Step::ActiveAssignments | Step::ActiveRoom)
     }
 
     pub fn from_name(name: &str) -> Option<Step> {
@@ -710,9 +729,9 @@ struct Run {
     would_count: u64,
     /// What the step `activeRoom` did in this call.
     active: ActiveTally,
-    /// The `tpl:user` assignments at `tpl` as (holder, mask), once the step `activeRoom` read
-    /// them.
-    tpl_users: Option<BTreeSet<(String, Option<String>)>>,
+    /// The `tpl:user` assignments at `tpl` that cover a holder, by (holder, mask), with their id
+    /// (`None` for one created in this call), once a step over `tpl/active` read them.
+    tpl_users: Option<Covering>,
 }
 
 pub fn upgrade_stock(
@@ -875,8 +894,15 @@ pub fn upgrade_stock(
                 // the totals of the tenant, in place of those of this call
                 out["runs"]["closed"] = stock["runsClosed"]["closed"].clone();
                 out["runs"]["ids"] = stock["runsClosed"]["ids"].clone();
-                if out.get("activeRoom").is_none() {
-                    out["activeRoom"] = stock["activeRoom"].clone();
+                // what is left in `tpl/active` at the end of the run, besides the counters of
+                // this call
+                match out.get_mut("activeRoom").and_then(Value::as_object_mut) {
+                    None => out["activeRoom"] = stock["activeRoom"].clone(),
+                    Some(a) => {
+                        for (k, v) in stock["activeRoom"].as_object().into_iter().flatten() {
+                            a.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
                 }
             }
         }
@@ -949,6 +975,7 @@ fn systemic(e: &str) -> bool {
         return false;
     };
     id == "order.retry"
+        || id == "tenant.busy"
         || id == "rights.denied"
         || id == "placement.denied"
         || id == "placement.no_target"
@@ -983,21 +1010,20 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
     let mut error_id = cause["error_id"].as_str().unwrap_or("").to_string();
     // an assignment whose holder is an agent a person invited: only that person or a tenant
     // administrator ends or moves it (the reason is a parameter, which `cause` leaves out)
-    if step == Step::ActiveRoom && reason_of(&e).as_deref() == Some("delegated") {
+    if step.active() && reason_of(&e).as_deref() == Some("delegated") {
         error_id = "delegated".into();
     }
     let mut retry = start.clone();
     // a held lock is a matter of one object (drones lock open jobs), an error of the module a
-    // finding at that object, and a refusal of one assignment in the step `activeRoom` (its
-    // profile, its holder) a matter of that assignment: none of them stops the run
-    let count =
-        if error_id == "lock.held" || error_id.starts_with("tpl.") || step == Step::ActiveRoom {
-            0
-        } else {
-            let c = retry.causes.entry(error_id.clone()).or_insert(0);
-            *c += 1;
-            *c
-        };
+    // finding at that object, and a refusal of one assignment in the steps over `tpl/active`
+    // (its profile, its holder) a matter of that assignment: none of them stops the run
+    let count = if error_id == "lock.held" || error_id.starts_with("tpl.") || step.active() {
+        0
+    } else {
+        let c = retry.causes.entry(error_id.clone()).or_insert(0);
+        *c += 1;
+        *c
+    };
     if count >= SYSTEMIC_AFTER {
         return error(
             "tpl.upgrade_systemic",
@@ -1006,12 +1032,15 @@ fn object_failed(start: &Cursor, step: Step, id: &str, e: String) -> String {
                 "hint": "the cause is likely not one object: fix the cause, then run again without next and without retryFailed; marked objects are passed over, the rest is tried. Use retryFailed only to retry the marked objects" }),
         );
     }
+    // an assignment a lock holds for the moment, or whose values are reserved for the moment, is
+    // passed over without a mark: the next run tries it again
+    let unmarked = step.active() && matches!(error_id.as_str(), "lock.held" | "value.reserved");
     if !retry.skip.iter().any(|k| k.step == step && k.id == id) {
         retry.skip.push(Skip {
             step,
             id: id.to_string(),
             cause: error_id,
-            unmarked: false,
+            unmarked,
         });
     }
     error(
@@ -1440,8 +1469,24 @@ fn section(
                     .filter(|s| !s.is_empty())
                 {
                     Some(n) => cursor.after = Some(n.to_string()),
-                    None => cursor = cursor.advance(Step::Templates),
+                    None => cursor = cursor.advance(Step::ActiveAssignments),
                 }
+            }
+            Step::ActiveAssignments => {
+                let stop = active_room_step(
+                    system,
+                    rooms,
+                    run,
+                    &mut cursor,
+                    &start,
+                    &mut used,
+                    &mut pages,
+                    &mut handled,
+                )?;
+                if stop {
+                    return Ok(Some(cursor));
+                }
+                cursor = cursor.advance(Step::Templates);
             }
             Step::Templates => {
                 let stop = templates_step(
@@ -2536,13 +2581,19 @@ fn go_on(
     Ok(Progress::Done)
 }
 
-/// The room `tpl/active` of 0.4, if it is still there. The module no longer declares it, so the
-/// kernel's `rooms()` need not name it any more: then it is the room below `tpl` named `active`
-/// (or by its path).
-fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
+/// The account the kernel acts as when it makes the rooms a module declares (`created_by` of
+/// such a room).
+const KERNEL_ACCOUNT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// The room `tpl/active` of 0.4, if it is still there: `Ok(Some((id, true)))`. The module no
+/// longer declares it, so the kernel's `rooms()` need not name it any more: then it is the room
+/// directly below `tpl` named `active` that the kernel made (`created_by` is the kernel, as for
+/// every room a module declares). A room of that name below `tpl` that an account made is the
+/// tenant's own: `Ok(Some((id, false)))`, never touched, only reported.
+fn find_active_room(system: &dyn Host) -> Result<Option<(String, bool)>, String> {
     let rooms_ = system.rooms()?;
     if let Some(id) = rooms_.get(ACTIVE_ROOM).and_then(Value::as_str) {
-        return Ok(Some(id.to_string()));
+        return Ok(Some((id.to_string(), true)));
     }
     let Some(tpl) = rooms_.get("tpl").and_then(Value::as_str) else {
         return Ok(None);
@@ -2554,7 +2605,12 @@ fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
                 continue;
             };
             match system.get(id) {
-                Ok(v) if rooms(&v).iter().any(|r| r == tpl) => found.push(id.to_string()),
+                Ok(v) if rooms(&v).iter().any(|r| r == tpl) => {
+                    let kernel =
+                        v.get("created_by").and_then(Value::as_str) == Some(KERNEL_ACCOUNT);
+                    // the kernel's room first, then by id
+                    found.push((!kernel, id.to_string()));
+                }
                 Ok(_) => {}
                 Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => {}
                 Err(e) => return Err(e),
@@ -2562,7 +2618,13 @@ fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
         }
     }
     found.sort();
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().next().map(|(other, id)| (id, !other)))
+}
+
+/// The room `tpl/active` of 0.4 (see [`find_active_room`]); a room of the tenant's of that name
+/// is not it.
+fn active_room_id(system: &dyn Host) -> Result<Option<String>, String> {
+    Ok(find_active_room(system)?.and_then(|(id, ours)| ours.then_some(id)))
 }
 
 /// The first request of the transaction of a template of 0.4: edition 1 with the template's
@@ -2640,8 +2702,10 @@ fn template_ops(
     // the assets move over to the edition
     for aid in refs(view, "assets") {
         // unlinked from the template first, then linked to the edition, in the same order: the
-        // asset never has two wholes (unlinking the optional whole within an order neither
-        // deletes nor refuses the part)
+        // asset never has two wholes. Unlinking the optional whole neither deletes nor refuses
+        // the part as long as the asset has a placement of its own, which every create gives it
+        // (0.4 made assets in a room); one whose own placement was taken away by hand would lie
+        // in no room in between (`object.last_room`): the order fails and the series is marked
         ops.push(json!({ "op": "unlink", "id": aid, "end": "template", "reference": LINK_ASSET_TEMPLATE }));
         ops.push(
             json!({ "op": "link", "reference": LINK_ASSET_EDITION, "from": aid, "to": local }),
@@ -2905,16 +2969,22 @@ fn handle_open_run(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), Str
     Ok(())
 }
 
-/// The profile the step `activeRoom` moves from `tpl/active` to `tpl`.
+/// The profile the steps over `tpl/active` move from there to `tpl`.
 const PROFILE_USER: &str = "tpl:user";
 /// The holder reference of an assignment.
 const LINK_HOLDER: &str = "base:Assignment.holder";
-/// Assignments the step `activeRoom` reads per page (each is read on its own as well).
+/// Assignments the steps over `tpl/active` read per page, with their values and holder.
 const ASSIGNMENT_PAGE: u32 = 100;
-/// Pages of the assignments at `tpl` read for the check against duplicates, at most.
+/// Pages of the `tpl:user` assignments at `tpl` read for the check against duplicates, at most.
 const TPL_ASSIGNMENT_PAGES: usize = 200;
+/// `tpl:user` assignments at `tpl` read per page.
+const TPL_ASSIGNMENT_PAGE: u32 = 500;
 
-/// What the step `activeRoom` did with the assignments of `tpl/active` in this call.
+/// The `tpl:user` assignments at `tpl` that cover a holder, by (holder, mask), with their id
+/// (`None` for one created in this call).
+type Covering = BTreeMap<(String, Option<String>), Option<String>>;
+
+/// What the steps over `tpl/active` did with its assignments in this call.
 #[derive(Default)]
 struct ActiveTally {
     /// `tpl:user` assignments moved to `tpl`; of them, those whose holder had the same
@@ -2931,10 +3001,21 @@ struct ActiveTally {
     /// Assignments not moved or ended: the first as `{id, profile, reason}`.
     refused: u64,
     refused_items: Vec<Value>,
+    /// The assignments counted under `left` or `refused` in this call: both steps read what
+    /// stays, it counts once.
+    seen: BTreeSet<String>,
 }
 
 impl ActiveTally {
+    /// Whether `id` is counted for the first time in this call.
+    fn first(&mut self, id: &str) -> bool {
+        self.seen.insert(id.to_string())
+    }
+
     fn refuse(&mut self, id: &str, profile: &str, reason: &str) {
+        if !self.first(id) {
+            return;
+        }
         self.refused += 1;
         if self.refused_items.len() < MAX_FAILED_IDS {
             self.refused_items
@@ -2942,7 +3023,10 @@ impl ActiveTally {
         }
     }
 
-    fn leave(&mut self, profile: &str) {
+    fn leave(&mut self, id: &str, profile: &str) {
+        if !self.first(id) {
+            return;
+        }
         self.left += 1;
         *self.left_profiles.entry(profile.to_string()).or_insert(0) += 1;
     }
@@ -2953,6 +3037,10 @@ impl ActiveTally {
         if self.ended_ids.len() < MAX_FAILED_IDS {
             self.ended_ids.push(id.to_string());
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.moved == 0 && self.ended == 0 && self.left == 0 && self.refused == 0
     }
 
     /// `v` with the counters that are not zero.
@@ -2979,7 +3067,7 @@ impl ActiveTally {
     }
 }
 
-/// An assignment as `get` reads it.
+/// An assignment as `get` (or `query` with `references`) reads it.
 struct OldAssignment {
     profile: String,
     profile_rooms: bool,
@@ -2990,50 +3078,68 @@ struct OldAssignment {
 }
 
 impl OldAssignment {
-    /// A `tpl:user` with the mask `read`: the step `activeRoom` moves these after all others, so
-    /// that an assignment without a mask moved first covers them.
+    /// The values of the view of an assignment; `None` when the part cannot be read.
+    fn of(view: &Value) -> Option<OldAssignment> {
+        let p = part(view, ASSIGNMENT)?;
+        let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Some(OldAssignment {
+            profile: text("profile"),
+            profile_rooms: p.get("profileRooms").and_then(Value::as_bool) == Some(true),
+            mask: Some(text("mask")).filter(|m| !m.is_empty()),
+            origin: text("origin"),
+            holders: refs(view, "holder"),
+        })
+    }
+
+    /// A `tpl:user` with the mask `read`: the steps move these after all others, so that an
+    /// assignment without a mask moved first covers them.
     fn masked_user(&self) -> bool {
         self.profile == PROFILE_USER && self.mask.is_some()
     }
+
+    /// A `tpl:user` at `tpl` that covers its one holder: made by a person or an administrator
+    /// (no origin) or by this module (`module:tpl`), not by a rule (which may end it), not by
+    /// another module, not the copy of an invited agent; without the profile's rooms.
+    fn covering(&self) -> Option<&str> {
+        let made = self.origin.is_empty() || self.origin == "module:tpl";
+        match self.holders.as_slice() {
+            [h] if made && self.profile == PROFILE_USER && !self.profile_rooms => Some(h),
+            _ => None,
+        }
+    }
 }
 
-/// What the step `activeRoom` does with an assignment of `tpl/active`.
+/// What the steps over `tpl/active` do with one of its assignments.
 enum Way {
     /// `tpl:user`: the same assignment at `tpl` for the same holder, the old one ended.
     Move(String),
-    /// A profile of another module (or of the kernel): ended.
+    /// A profile of another module (or of the kernel): ended, where the kernel lets the carrier.
     End,
     /// Another profile of this module (`tpl:author`, …): left in place, the room stays.
     Leave,
-    /// Not tried: `delegated` (the copy of an invited agent), `profileRooms`, `holder` (none or
-    /// several readable). The room stays.
+    /// Not tried: `delegated` (the copy of an invited agent), `profile` (none named), `rule` (a
+    /// rule made it), `profileRooms`, `holder` (none or several readable). The room stays.
     Refuse(&'static str),
 }
 
 /// The assignment `id` as `get` reads it; `None` when it is gone.
 fn read_assignment(system: &dyn Host, id: &str) -> Result<Option<OldAssignment>, String> {
-    let view = match system.get(id) {
-        Ok(v) => v,
-        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let Some(p) = part(&view, ASSIGNMENT) else {
-        return Ok(None);
-    };
-    let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let mask = Some(text("mask")).filter(|m| !m.is_empty());
-    Ok(Some(OldAssignment {
-        profile: text("profile"),
-        profile_rooms: p.get("profileRooms").and_then(Value::as_bool) == Some(true),
-        mask,
-        origin: text("origin"),
-        holders: refs(&view, "holder"),
-    }))
+    match system.get(id) {
+        Ok(v) => Ok(OldAssignment::of(&v)),
+        Err(e) if crate::error_id(&e).as_deref() == Some("object.not_found") => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn classify(a: &OldAssignment) -> Way {
     if a.origin == "agentCopy" {
         Way::Refuse("delegated")
+    } else if a.profile.is_empty() {
+        // nothing to tell what it grants: never ended blindly
+        Way::Refuse("profile")
+    } else if a.origin.starts_with("rule:") {
+        // the rule's: it ends when the rule no longer holds
+        Way::Refuse("rule")
     } else if a.profile_rooms {
         Way::Refuse("profileRooms")
     } else if a.profile == PROFILE_USER {
@@ -3061,11 +3167,12 @@ pub(crate) fn reason_of(e: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Errors of the step `activeRoom` that concern the whole call: a lock on the room tree, the
-/// module held, a missing right of the carrier (`rights.denied` without the reason
-/// `delegated`), a missing room. Passed on unchanged. Every other error is a refusal of the one
-/// assignment (`grant.reserved`, `grant.beyond_own`, `seat.…`, `lock.held`, `rights.denied`
-/// with `reason: delegated` for a holder that is an invited agent, an unreadable holder, …).
+/// Errors of the steps over `tpl/active` that concern the whole call: a lock on the room tree,
+/// a busy tenant, the module held, a missing right of the carrier (`rights.denied` without the
+/// reason `delegated`), a missing room. Passed on unchanged. Every other error is a refusal of
+/// the one assignment (`grant.reserved`, `grant.beyond_own`, `grant.agent_reserved`, `seat.…`,
+/// `lock.held`, `rights.denied` with `reason: delegated` for a holder that is an invited agent,
+/// an unreadable holder, …).
 pub(crate) fn active_whole_call(e: &str) -> bool {
     if reason_of(e).as_deref() == Some("delegated") {
         return false;
@@ -3074,6 +3181,7 @@ pub(crate) fn active_whole_call(e: &str) -> bool {
         return false;
     };
     id == "order.retry"
+        || id == "tenant.busy"
         || id == "rights.denied"
         || id == "placement.denied"
         || id == "placement.no_target"
@@ -3082,8 +3190,8 @@ pub(crate) fn active_whole_call(e: &str) -> bool {
         || id.starts_with("config.")
 }
 
-/// The phase of the step `activeRoom` its `after` names, and the last assignment read in it:
-/// `a:<id>` every assignment but the masked `tpl:user`, `m:<id>` those, `end` the room.
+/// The phase of a step over `tpl/active` its `after` names, and the last assignment read in
+/// it: `a:<id>` every assignment but the masked `tpl:user`, `m:<id>` those, `end` the room.
 fn active_phase(after: Option<&str>) -> (char, Option<&str>) {
     match after {
         None => ('a', None),
@@ -3096,19 +3204,20 @@ fn active_phase(after: Option<&str>) -> (char, Option<&str>) {
     }
 }
 
-/// The `tpl:user` assignments directly at `tpl`, as (holder, mask), read once per call: every
-/// page of them. Assignments a rule made (`rule:…`, the rule may end them) and copies of invited
-/// agents do not count.
+/// The `tpl:user` assignments directly at `tpl` that cover a holder (see
+/// [`OldAssignment::covering`]), by (holder, mask), read once per call: only that profile, with
+/// values and holder in the query.
 fn tpl_users<'a>(
     system: &dyn Host,
     tpl: &str,
     run: &'a mut Run,
-) -> Result<&'a mut BTreeSet<(String, Option<String>)>, String> {
+) -> Result<&'a mut Covering, String> {
     if run.tpl_users.is_none() {
-        let mut out = BTreeSet::new();
+        let mut out = BTreeMap::new();
         let mut after: Option<String> = None;
         for _ in 0..TPL_ASSIGNMENT_PAGES {
-            let mut q = json!({ "room": tpl, "limit": 500 });
+            let mut q = json!({ "room": tpl, "where": format!("profile = '{PROFILE_USER}'"),
+                "references": true, "limit": TPL_ASSIGNMENT_PAGE });
             if let Some(a) = &after {
                 q["after"] = json!(a);
             }
@@ -3117,18 +3226,11 @@ fn tpl_users<'a>(
                 let Some(id) = item.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                let Some(a) = read_assignment(system, id)? else {
+                let Some(a) = OldAssignment::of(&item) else {
                     continue;
                 };
-                if a.profile != PROFILE_USER
-                    || a.profile_rooms
-                    || a.origin.starts_with("rule:")
-                    || a.origin == "agentCopy"
-                {
-                    continue;
-                }
-                if let [h] = a.holders.as_slice() {
-                    out.insert((h.clone(), a.mask.clone()));
+                if let Some(h) = a.covering() {
+                    out.insert((h.to_string(), a.mask.clone()), Some(id.to_string()));
                 }
             }
             match page
@@ -3143,6 +3245,38 @@ fn tpl_users<'a>(
         run.tpl_users = Some(out);
     }
     Ok(run.tpl_users.as_mut().expect("read above"))
+}
+
+/// Whether `holder` has a `tpl:user` at `tpl` that covers one with `mask` (the same mask, or
+/// none). One read at the start of the call is read again before the old assignment ends on its
+/// strength alone: one gone since, or no longer covering, does not count.
+fn covered(
+    system: &dyn Host,
+    tpl: &str,
+    run: &mut Run,
+    holder: &str,
+    mask: &Option<String>,
+) -> Result<bool, String> {
+    let mut keys = vec![(holder.to_string(), None)];
+    if mask.is_some() {
+        keys.push((holder.to_string(), mask.clone()));
+    }
+    for key in keys {
+        let Some(id) = tpl_users(system, tpl, run)?.get(&key).cloned() else {
+            continue;
+        };
+        let Some(id) = id else {
+            // created in this call
+            return Ok(true);
+        };
+        let still = read_assignment(system, &id)?
+            .is_some_and(|a| a.covering() == Some(holder) && a.mask == key.1);
+        if still {
+            return Ok(true);
+        }
+        tpl_users(system, tpl, run)?.remove(&key);
+    }
+    Ok(false)
 }
 
 /// Moves one `tpl:user` assignment to `tpl` (create, holder link and the old one's delete in one
@@ -3161,11 +3295,7 @@ fn move_or_end(
         run.active.end(id, &a.profile);
         return Ok(());
     };
-    let key = (holder.to_string(), a.mask.clone());
-    let exists = {
-        let have = tpl_users(system, &rooms_.tpl, run)?;
-        have.contains(&(holder.to_string(), None)) || have.contains(&key)
-    };
+    let exists = covered(system, &rooms_.tpl, run, holder, &a.mask)?;
     let mut ops = vec![];
     if !exists {
         let local = format!("tpl-user-{id}");
@@ -3179,7 +3309,9 @@ fn move_or_end(
     }
     ops.push(json!({ "op": "delete", "id": id }));
     system.order(&Value::Array(ops))?;
-    tpl_users(system, &rooms_.tpl, run)?.insert(key);
+    if !exists {
+        tpl_users(system, &rooms_.tpl, run)?.insert((holder.to_string(), a.mask.clone()), None);
+    }
     run.active.moved += 1;
     if exists {
         run.active.existing += 1;
@@ -3187,20 +3319,26 @@ fn move_or_end(
     Ok(())
 }
 
-/// The answer of a call that stops within the step `activeRoom`: its counters, `open`.
+/// The answer of a call that stops within a step over `tpl/active`: its counters, `open`.
 fn active_stop(run: &mut Run) -> bool {
     run.report.active_room = Some(run.active.add_to(json!({ "open": true })));
     true
 }
 
-/// The step `activeRoom`: the assignments of `tpl/active` in the order of their ids, first all
-/// but the masked `tpl:user`, then those; `tpl:user` moves to `tpl`, another module's profile
-/// ends, another profile of this module stays (see [`classify`]). Then the room goes when it
-/// holds nothing. `after` keeps the last assignment read, so what stays is read once per run.
-/// Only moves and ends count against `limit` and the deadline. A refusal of the kernel fails the
-/// call (`tpl.upgrade_object_failed`, `skip`); the call with that `next` marks the assignment and
-/// stops after it, so `skip` never holds more than the one assignment of this step. Answers
-/// whether the call stops here.
+/// The steps over `tpl/active`. `activeAssignments` runs before the series leave the room, so
+/// that no holder of `tpl:user` there is without the series for a moment: the assignments in the
+/// order of their ids, first all but the masked `tpl:user`, then those; `tpl:user` moves to
+/// `tpl`, another module's profile ends, another profile of this module stays (see
+/// [`classify`]). `activeRoom`, after the series left, does the same over what is left (nothing
+/// but what stays, after a run that went through `activeAssignments`; everything, for a run that
+/// began with a `next` of a version without that step), then deletes the room when it holds
+/// nothing. `after` keeps the last assignment read, so what stays is read once per step. Only
+/// moves and ends count against `limit`; the deadline stops the call once it moved or read
+/// something. A refusal of the kernel fails the call (`tpl.upgrade_object_failed`, `skip`); the
+/// call with that `next` marks the assignment (a lock held for the moment: no mark) and stops
+/// after it, so `skip` never holds more than the one assignment of this step. A room below `tpl`
+/// named `active` that the kernel did not make is not touched. Answers whether the call stops
+/// here.
 #[allow(clippy::too_many_arguments)]
 fn active_room_step(
     system: &dyn Host,
@@ -3212,26 +3350,39 @@ fn active_room_step(
     pages: &mut usize,
     handled: &mut usize,
 ) -> Result<bool, String> {
-    let Some(room) = active_room_id(system)? else {
-        return Ok(false);
+    let step = cursor.step;
+    let room = match find_active_room(system)? {
+        None => return Ok(false),
+        Some((id, false)) => {
+            if step == Step::ActiveRoom {
+                run.report.active_room = Some(json!({ "removed": true, "unconfirmed": id }));
+            }
+            return Ok(false);
+        }
+        Some((id, true)) => id,
     };
     let mut passed = false;
+    // an assignment read in this call: the deadline may stop it from here on
+    let mut read = false;
+    let late = |run: &Run, handled: usize, read: bool| {
+        (handled > 0 || read) && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS
+    };
     loop {
         let (phase, after) = active_phase(cursor.after.as_deref());
         if phase == 'e' {
             break;
         }
-        let late = *handled > 0 && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS;
-        if *pages >= PAGES_PER_CALL || late {
+        if *pages >= PAGES_PER_CALL || late(run, *handled, read) {
             return Ok(active_stop(run));
         }
-        let mut q = json!({ "room": room, "limit": ASSIGNMENT_PAGE });
+        let mut q = json!({ "room": room, "references": true, "limit": ASSIGNMENT_PAGE });
         if let Some(a) = after {
             q["after"] = json!(a);
         }
         let page = system.query(ASSIGNMENT, &q)?;
         *pages += 1;
-        let ids: Vec<String> = items(&page)
+        let list = items(&page);
+        let ids: Vec<String> = list
             .iter()
             .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
             .collect();
@@ -3239,20 +3390,18 @@ fn active_room_step(
             .into_iter()
             .filter(|i| !run.cleared.contains(i))
             .collect();
-        for id in &ids {
-            let a = read_assignment(system, id)?;
-            if let Some(a) = a.filter(|a| a.masked_user() == (phase == 'm')) {
+        for item in &list {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            // out of time: stop before the next assignment, the next call reads on after the last
+            if late(run, *handled, read) {
+                return Ok(active_stop(run));
+            }
+            if let Some(a) = OldAssignment::of(item).filter(|a| a.masked_user() == (phase == 'm')) {
                 let is_marked = marked.contains(id) || run.marked.contains(id);
                 if let Some(k) = cursor.take_skip(id) {
-                    pass_failed(
-                        system,
-                        &rooms_.tpl,
-                        run,
-                        start,
-                        Step::ActiveRoom,
-                        &k,
-                        is_marked,
-                    )?;
+                    pass_failed(system, &rooms_.tpl, run, start, step, &k, is_marked)?;
                     let cause = if k.cause.is_empty() {
                         "unknown"
                     } else {
@@ -3261,7 +3410,10 @@ fn active_room_step(
                     run.active.refuse(id, &a.profile, cause);
                     passed = true;
                 } else if is_marked {
-                    run.report.fail(id);
+                    // counted once per call, though both steps read it
+                    if !run.active.seen.contains(id) {
+                        run.report.fail(id);
+                    }
                     run.active.refuse(id, &a.profile, "marked");
                 } else {
                     let holder = match classify(&a) {
@@ -3270,7 +3422,7 @@ fn active_room_step(
                             None
                         }
                         Way::Leave => {
-                            run.active.leave(&a.profile);
+                            run.active.leave(id, &a.profile);
                             None
                         }
                         Way::End => Some(None),
@@ -3278,23 +3430,22 @@ fn active_room_step(
                     };
                     if let Some(holder) = holder {
                         // a move or an end: only within the budget
-                        if *used >= run.limit
-                            || (*handled > 0
-                                && system.clock_ms().saturating_sub(run.began) >= DEADLINE_MS)
-                        {
+                        if *used >= run.limit {
                             return Ok(active_stop(run));
                         }
-                        let split = crate::blocked::split(system, std::slice::from_ref(id), &[])?;
+                        let split = crate::blocked::split(
+                            system,
+                            std::slice::from_ref(&id.to_string()),
+                            &[],
+                        )?;
                         if split.held.is_empty() {
                             match move_or_end(system, rooms_, run, id, &a, holder.as_deref()) {
                                 Ok(()) => {}
                                 Err(e) if active_whole_call(&e) => return Err(e),
-                                Err(e) => {
-                                    return Err(object_failed(start, Step::ActiveRoom, id, e));
-                                }
+                                Err(e) => return Err(object_failed(start, step, id, e)),
                             }
                         } else {
-                            run.report.hold(Step::ActiveRoom, &split.held);
+                            run.report.hold(step, &split.held);
                         }
                         *used += 1;
                         *handled += 1;
@@ -3302,9 +3453,10 @@ fn active_room_step(
                 }
             }
             cursor.after = Some(format!("{phase}:{id}"));
+            read = true;
             // the call that passed over the assignments the call before failed at stops after the
             // last of them: their marks are written, and the next call begins after them
-            if passed && !cursor.skip.iter().any(|k| k.step == Step::ActiveRoom) {
+            if passed && !cursor.skip.iter().any(|k| k.step == step) {
                 return Ok(active_stop(run));
             }
         }
@@ -3319,7 +3471,11 @@ fn active_room_step(
             None => cursor.after = Some("end".into()),
         }
     }
-    active_room_end(system, run, &room)?;
+    if step == Step::ActiveRoom {
+        active_room_end(system, run, &room)?;
+    } else if !run.active.is_empty() {
+        run.report.active_room = Some(run.active.add_to(json!({ "open": true })));
+    }
     Ok(false)
 }
 
@@ -3366,20 +3522,27 @@ fn active_room_end(system: &dyn Host, run: &mut Run, room: &str) -> Result<(), S
     Ok(())
 }
 
-/// The room `tpl/active` in the last call of a dry run: what the step `activeRoom` would do
-/// with the first page of its assignments, read only. The trial transactions of the dry run are
-/// rolled back, so the series of 0.4 and their assets still lie in the room: they are not counted
-/// in `objects` (the step `templates` takes them out). Refusals only the kernel speaks (`grant.…`, an agent
-/// as holder whose assignment a person made) are not foreseen.
+/// The room `tpl/active` in the last call of a dry run: what the steps over it would do with the
+/// first page of its assignments, read only. The trial transactions of the dry run are rolled
+/// back, so the series of 0.4 and their assets still lie in the room: they are not counted in
+/// `objects` (the step `templates` takes them out). `wouldEnd` and `wouldRemove` are upper
+/// bounds: refusals only the kernel speaks (`grant.…` for a profile with rights the carrier does
+/// not hold, an agent as holder whose assignment a person made) are not foreseen.
 fn active_room_dry(system: &dyn Host, run: &mut Run) -> Result<(), String> {
-    let Some(room) = active_room_id(system)? else {
-        return Ok(());
+    let room = match find_active_room(system)? {
+        None => return Ok(()),
+        Some((id, false)) => {
+            run.report.active_room = Some(json!({ "dryRun": true, "unconfirmed": id }));
+            return Ok(());
+        }
+        Some((id, true)) => id,
     };
     let page = system.query(
         ASSIGNMENT,
-        &json!({ "room": room, "limit": ASSIGNMENT_PAGE }),
+        &json!({ "room": room, "references": true, "limit": ASSIGNMENT_PAGE }),
     )?;
-    let ids: Vec<String> = items(&page)
+    let list = items(&page);
+    let ids: Vec<String> = list
         .iter()
         .filter_map(|o| o.get("id").and_then(Value::as_str).map(String::from))
         .collect();
@@ -3387,11 +3550,15 @@ fn active_room_dry(system: &dyn Host, run: &mut Run) -> Result<(), String> {
     let (mut moves, mut ends, mut leaves, mut refuses) = (0u64, 0u64, 0u64, 0u64);
     let mut end_profiles: BTreeMap<String, u64> = BTreeMap::new();
     let mut leave_profiles: BTreeMap<String, u64> = BTreeMap::new();
-    for id in &ids {
-        let Some(a) = read_assignment(system, id)? else {
+    for item in &list {
+        let Some(a) = OldAssignment::of(item) else {
             continue;
         };
-        if marked.contains(id) {
+        if item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| marked.contains(id))
+        {
             refuses += 1;
             continue;
         }
@@ -3996,10 +4163,7 @@ fn stock_of(system: &dyn Host, c: &Value, tally: &Tally) -> Result<Value, String
     if c["roomsMore"] == true {
         r["more"] = json!(true);
     }
-    let active = match active_room_id(system)? {
-        None => json!({ "removed": true }),
-        Some(room) => json!({ "kept": true, "room": room }),
-    };
+    let active = active_left(system)?;
     let converted_all = n("templatesLeft") == 0 && n("docsLeft") == 0 && tally.series == 0;
     Ok(json!({
         "jobs": j,
@@ -4012,4 +4176,36 @@ fn stock_of(system: &dyn Host, c: &Value, tally: &Tally) -> Result<Value, String
         "activeRoom": active,
         "stock": if converted_all { "converted" } else { "open" },
     }))
+}
+
+/// What is left of the room `tpl/active`, for the last answer of a run: `{"removed": true}`, or
+/// `{"kept": true, "room", "assignments", "profiles", "more"?}` with the assignments still at
+/// the room by profile (one page of them). A room of the tenant's of that name is named in
+/// `unconfirmed`.
+fn active_left(system: &dyn Host) -> Result<Value, String> {
+    let room = match find_active_room(system)? {
+        None => return Ok(json!({ "removed": true })),
+        Some((id, false)) => return Ok(json!({ "removed": true, "unconfirmed": id })),
+        Some((id, true)) => id,
+    };
+    let page = system.query(
+        ASSIGNMENT,
+        &json!({ "room": room, "references": true, "limit": TPL_ASSIGNMENT_PAGE }),
+    )?;
+    let list = items(&page);
+    let mut profiles: BTreeMap<String, u64> = BTreeMap::new();
+    for item in &list {
+        let p = OldAssignment::of(item).map_or_else(String::new, |a| a.profile);
+        *profiles.entry(p).or_insert(0) += 1;
+    }
+    let mut v = json!({ "kept": true, "room": room, "assignments": list.len(),
+        "profiles": profiles });
+    if page
+        .get("next")
+        .and_then(Value::as_str)
+        .is_some_and(|n| !n.is_empty())
+    {
+        v["more"] = json!(true);
+    }
+    Ok(v)
 }
