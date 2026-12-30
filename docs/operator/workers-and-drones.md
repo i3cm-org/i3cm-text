@@ -89,7 +89,7 @@ per document. What a drone must implement in full:
 ### Changing over from 0.4
 
 Stop the drones, update the module and run `upgradeStock` in each tenant, then start the drones
-with this configuration ([README.md](README.md#from-04x-to-050-beta4)). A renderer configured for
+with this configuration ([README.md](README.md#from-04x-to-050-beta5)). A renderer configured for
 0.4 does not work against 0.5: it calls `tpl:fail`.
 
 ## Worker `templates`

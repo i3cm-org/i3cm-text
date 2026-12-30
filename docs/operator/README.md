@@ -31,8 +31,8 @@ that use no LaTeX need no TeX Live. Install only what the tenants use.
 1. **Build or obtain the packages.** The module package and the three worker packages, each
    signed by a key the instance trusts (development instances also take unsigned ones). How to
    build and pack: [../developer/building-and-testing.md](../developer/building-and-testing.md).
-   Version 0.5.0-beta.4 needs kernel 0.13.0-beta.5 or later (kernel features `failures`,
-   `module-transactions`, `blockers` and `clone`; a kernel without them refuses the package) and the modules `dms`
+   Version 0.5.0-beta.5 needs kernel 0.13.0-beta.5 or later (kernel features `failures`,
+   `module-transactions`, `blockers`, `clone` and `query-room`; a kernel without them refuses the package) and the modules `dms`
    0.7.0-alpha.15 or later and `tasks` 0.8.0-alpha.3 or later (the versions it is built against).
    The three worker packages are unchanged.
 2. **Install the module** with the kernel's `module install`. From 0.3.0-alpha.2 the package
@@ -72,6 +72,18 @@ docker compose -f deploy/compose.yaml restart server
   pre-release of this version is planned to need a kernel with local names per call, so that two
   equal calls in one operation work.
 
+### From 0.5.0-beta.4 to 0.5.0-beta.5
+
+Install the package and restart the server; the kernel stays (0.13.0-beta.5 or later). The module
+sync gives the carrier `tpl:system` the right `grant` on `base:Assignment` at `tpl` (it had it at
+`tpl/requests`). In each tenant where the last answer of `upgradeStock` named `activeRoom` as
+`kept`, a `tpl:admin` (or a tenant administrator) runs `upgradeStock` again (`{}`, then with each
+`next`): it moves the assignments of `tpl:user` at `tpl/active` to `tpl`, ends those of other
+modules' profiles there and deletes the room once it is empty (see the table below). Where the room
+is gone, the run writes nothing. Before, read the residual risks in
+[SECURITY.md](../../SECURITY.md#residual-risks-of-the-rights): `tpl:user` at `tpl` reads every
+series in `tpl` and below.
+
 ### From 0.5.0-beta.1, 0.5.0-beta.2 or 0.5.0-beta.3 to 0.5.0-beta.4
 
 **Upgrade the kernel first** to 0.13.0-beta.5 or later, following the kernel's upgrade order (both
@@ -87,7 +99,7 @@ deleted.
 Install the package and restart the server; the drones and the stock stay as they are, and
 `upgradeStock` has nothing to do. The version runs on kernel 0.13.0-beta.1 and on later kernels.
 
-### From 0.4.x to 0.5.0-beta.4
+### From 0.4.x to 0.5.0-beta.5
 
 In 0.5 a template is a series of frozen editions, the kernel counts failed attempts, and batch runs
 are made by an operations drone. **The drones change with the module**, and **nobody can ask for a
@@ -97,7 +109,7 @@ document until `upgradeStock` has run** in the tenant. The order:
    `after` until no `next` comes); a run of 0.4 cannot be continued in 0.5. Then **stop the
    drones**.
 2. **Upgrade the kernel** to 0.13.0-beta.5 or later, following the kernel's upgrade order (both
-   images of that tag) and reading its upgrade notes, **install** `tpl` 0.5.0-beta.4 and
+   images of that tag) and reading its upgrade notes, **install** `tpl` 0.5.0-beta.5 and
    restart the server. Coming from an instance with an earlier `tpl` 0.5 pre-release on kernel
    0.13.0-alpha.1: run the kernel's `module check` on the kept packages first; this package needs
    the new kernel.
@@ -109,8 +121,8 @@ document until `upgradeStock` has run** in the tenant. The order:
    An `upgradeStock` started under a 0.5 pre-release before 0.5.0-beta.1 and resumed after the
    update may answer `query.bad_after` on its stored cursor: start it again with `{}`; what it
    brought over stays. One started under 0.5.0-beta.1 goes on with its `next`.
-   A dry run first (`{"dryRun": true}`) names the series that would fail; do not run it beside a
-   real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
+   A dry run first (`{"dryRun": true}`) names the series that would fail and counts what the step
+   `activeRoom` would do with the assignments of `tpl/active`; do not run it beside a real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
    one of a real run, which then begins that series again.
 4. **Read the last answer** (table below).
 5. **Start the renderers with the configuration of 0.5** (filters `@tpl:toRender…`, failed attempts
@@ -126,7 +138,7 @@ document until `upgradeStock` has run** in the tenant. The order:
 | `templates.left`, `templates.marked`, `templates.duplicatePurpose` | templates not yet brought over, marked (duplicate asset names, a taken purpose), series sharing a purpose in a room | fix and run again |
 | `documents.left`, `documents.rejected` | documents not yet brought over; waiting documents rejected (template changed, template was a draft) | the stewards retry them with the edition in force, or discard them; once reported as failed, `tpl:admin` retries them in the kernel's failure list |
 | `runs.closed`, `runs.ids` | the count of runs of 0.4 that were not through, closed, and their ids | have them started again |
-| `activeRoom` | `removed`, or `kept` with its assignments and objects | have `tpl:user` assigned again at `tpl` or below, empty the room, run again |
+| `activeRoom` | `removed`, or `kept` with the room's id; in the calls of the step: `moved` (`tpl:user` moved from `tpl/active` to `tpl`, same holder and mask), `ended` and `endedProfiles` (other modules' profiles ended there), `left` and `leftProfiles` (other profiles of `tpl`, such as `tpl:author`, left in place), `refused` (copies of invited agents, refusals of the kernel), and what still lies in the room (`assignments`, `objects`) | `tpl:user` needs nothing. Assign `tpl:author` (and other `tpl` profiles named in `leftProfiles`) again at `tpl` or below and end the old ones by hand; a later version moves them. Have the person or a tenant administrator end what `refused` names, clear the causes of marked ones, empty the room, run again (with `retryFailed` for marked ones) |
 | `stock` | `"converted"` once nothing is left | — |
 
 **The report counts the whole stock** in sections, over as many calls as it needs; expect many

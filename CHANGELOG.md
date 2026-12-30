@@ -1,5 +1,38 @@
 # Changelog of the module `tpl`
 
+## 0.5.0-beta.5 (2026-12-30)
+
+For kernel 0.13.0-beta.5 or later, unchanged (`minKernel` `0.13.0-beta.5`), with the kernel
+feature `query-room` in addition. An update from 0.5.0-beta.4: install the package; where
+`upgradeStock` kept the room `tpl/active`, run it again.
+
+**Changed:**
+
+- **`upgradeStock` moves `tpl:user` out of the room `tpl/active` of 0.4** (step `activeRoom`):
+  each assignment of `tpl:user` there gets the same assignment at `tpl` (same holder, account or
+  group, same mask), created and linked in the order that ends the old one; a holder who has it at
+  `tpl` already (without a mask or with the same one, not made by a rule) gets no second one.
+  Assignments of other modules' profiles there end. `tpl:author` and the other profiles of this
+  module stay where they are and keep the room (a later version moves them). Copies of agents a
+  person invited are not tried; refusals of the kernel for one assignment (`grant.reserved`,
+  `grant.beyond_own`, an agent account as holder, …) mark it with a task for `tpl:admin` and keep
+  the room; they never stop the run as systemic. The room is deleted once it holds nothing. Before,
+  the room was kept with any assignment and `tpl:user` had to be assigned again by hand.
+- The answer's `activeRoom` reports `moved`, `existing`, `ended`, `endedProfiles`, `endedIds`,
+  `left`, `leftProfiles` and `refused`; a call that stops within the step answers `open`. Only
+  moves and ends count against `limit`, and `next` keeps the last assignment read. A dry run
+  counts what the step would do (`wouldMove`, `wouldEnd`, `wouldLeave`, `wouldRefuse`,
+  `wouldRemove`).
+- `upgradeStock` moves the assets of a template of 0.4 to its edition by unlinking them from the
+  template before linking them to the edition, so an asset never has two wholes in the order.
+
+**Rights:**
+
+- `tpl:keeper` (K6): `grant` on `base:Assignment` at `tpl` instead of `tpl/requests`, so that the
+  carrier creates `tpl:user` at `tpl` and ends assignments at `tpl/active`. See the residual risks
+  in `SECURITY.md`: the moved `tpl:user` reads every series in `tpl` and below, and it carries the
+  origin `module:tpl`, so it is not copied to agents a person invites later.
+
 ## 0.5.0-beta.4 (2026-12-29)
 
 For kernel 0.13.0-beta.5 or later (`minKernel` `0.13.0-beta.5`), built against the kernel tag

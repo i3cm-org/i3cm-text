@@ -95,13 +95,16 @@ generators `operation.direct_only` (409). Call it with
 transaction per template with its waiting documents: series with edition 1; the open
 transaction's id lies in `tpl:UpgradeState`; the file of a template goes over by a ticket an
 earlier call took, kept in `tpl:UpgradeTicket`, because a request of a transaction finds a ticket
-only once the call that took it is committed), `documents`, `openRuns`, `activeRoom`, `report`.
+only once the call that took it is committed), `documents`, `openRuns`, `activeRoom` (moves
+`tpl:user` from `tpl/active` to `tpl`, ends other modules' assignments there, leaves other `tpl`
+profiles, deletes the room once empty; a refusal of the kernel marks the assignment), `report`.
 `next` carries `"v": 4`. An object whose write fails is marked (`tpl:UpgradeFailure` with a task
 for `tpl:admin`); in the step `templates` in the same call. `retryFailed` tries the marked objects
 again. Before every delete it asks the kernel (`blockers`): what live references or the kernel's
 trial hold stays and is named in `held` of the answer (`{count, items}`), a held job of 0.2 is
 marked in the same call. `dryRun` tries every template in a transaction that is rolled back and names those that
-would fail (its state is a second `tpl:UpgradeState` with `dry: true`). An end still running
+would fail (its state is a second `tpl:UpgradeState` with `dry: true`), and its last call counts
+what `activeRoom` would do (`wouldMove`, `wouldEnd`, …). An end still running
 (`ending`) is waited for with `waiting.errorId` `tx.ending`. Until a
 template is brought over, nobody can ask for a document from it (`tpl.not_converted`). See
 [MODULE.md, `upgradeStock`](../../MODULE.md#upgradestock).

@@ -384,7 +384,7 @@ long-lived native process without them.
 
 ## Rights in the module (0.5)
 
-This section describes version 0.5.0-beta.4 (kernel 0.13.0-beta.5 or later, with the modules
+This section describes version 0.5.0-beta.5 (kernel 0.13.0-beta.5 or later, with the modules
 `dms` and `tasks`).
 
 The module `tpl` grants rights through rooms; no right carries a condition
@@ -538,6 +538,28 @@ would block the document, so `guardMarker` refuses them for everyone with `tpl.m
   tenant's allow-list decides which ones templates may call.
 - **A waiting document cannot be deleted by hand** by someone who holds `delete` on
   `dms:Document` only; the way is `discard`.
+- **The carrier grants and ends assignments in the whole tree `tpl`.** `tpl:keeper` holds `grant`
+  on `base:Assignment` at `tpl` (K6), so module code acting as the carrier may end any assignment of
+  a `tpl:*` profile in `tpl` and every room below it (the kernel lets a module's carrier end its own
+  module's assignments with `grant` alone), and create assignments of any profile that is not
+  reserved and whose rights the carrier holds there; it reads `*` at the root, so that covers every
+  reading profile. Only `upgradeStock` uses it (`humanOnly`, called by `tpl:admin` or a tenant
+  administrator), and its step `activeRoom` takes the ids it ends from its own query of the room
+  `tpl/active`, never from `next` or another parameter of the caller.
+- **Moving `tpl:user` widens what its holders read.** `upgradeStock` moves `tpl:user` from
+  `tpl/active` to `tpl` without the tenant administrator doing anything: the holder (and, for a
+  group, every member) then reads every series in `tpl` and every room below it, drafts and
+  retired series included, also in rooms the tenant created below `tpl` to keep series apart; in
+  0.4 it read only the active ones. Someone who holds `grant` only at `tpl/active` (not at `tpl`)
+  gets the assignment lifted to `tpl` when `tpl:admin` runs `upgradeStock`. Check the
+  `tpl:user` assignments at `tpl` after the run and narrow them where the old room meant a limit.
+- **Copies of invited agents at `tpl/active` keep the room.** The carrier may neither end nor move
+  an assignment whose holder is an agent a person invited; such assignments stay, keep the room,
+  and are reported (`delegated`). The person or a tenant administrator ends them.
+- **Moved assignments are no longer copied to invited agents.** The new assignment at `tpl`
+  carries the origin `module:tpl` (the kernel sets it for an assignment made in module code); the
+  kernel copies only assignments a person made to agents that person invites later. An agent
+  invited before the move keeps its copy at `tpl/active`.
 
 ## Residual risks
 
