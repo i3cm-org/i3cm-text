@@ -363,9 +363,9 @@ profile denies anything.
 | `tpl/requests` | The request rooms of runs of 0.4, one per account, below it. No new ones are made |
 
 The kernel creates both rooms when it loads the module; `tpl` lies below `root`. A right at a room
-acts in every room below it. The room `tpl/active` of 0.4 is gone: `upgradeStock` takes the series
-out of it, moves the assignments of `tpl:user` there to `tpl`, ends those of other modules'
-profiles, and deletes it when it is empty.
+acts in every room below it. The room `tpl/active` of 0.4 is gone: `upgradeStock` moves the
+assignments of `tpl:user` there to `tpl`, ends those of other modules' profiles where the kernel
+lets it, takes the series out of it, and deletes it when it is empty.
 
 **Rooms below `tpl`.** A tenant may create rooms below `tpl` and keep series there, for example
 one room per department. `tpl:user` assigned at such a room lets its holder use the series there;
@@ -432,7 +432,7 @@ The rows of `tpl:keeper`:
 | K3 | create, write, delete `tpl:Rendering` in `root`; delete `tpl:Attempt` and `tpl:Resolve` in `root` | attaches the part, writes it, takes it off; takes off a marker type attached by mistake |
 | K4 | remove `tpl:Template` and `tpl:Retired` in `tpl`; delete `base:Room` in `tpl` | `upgradeStock`, steps `templates` and `activeRoom`: takes series out of `tpl/active` and deletes that room |
 | K5 | create, delete `base:Room` in `tpl/requests` | `upgradeStock`, step `requestRooms` |
-| K6 | grant `base:Assignment` in `tpl` | `upgradeStock`: ends the assignments of a request room `requestRooms` deletes; step `activeRoom`: creates `tpl:user` at `tpl` for the holders of `tpl:user` at `tpl/active`, ends those and the assignments of other modules' profiles there (see [`upgradeStock`](#upgradestock) and [SECURITY.md](SECURITY.md)) |
+| K6 | grant `base:Assignment` in `tpl` | `upgradeStock`: ends the assignments of a request room `requestRooms` deletes; steps `activeAssignments` and `activeRoom`: creates `tpl:user` at `tpl` for the holders of `tpl:user` at `tpl/active`, ends those and the assignments of other modules' profiles there (see [`upgradeStock`](#upgradestock) and [SECURITY.md](SECURITY.md)) |
 | K7 | create, write, delete `tpl:Run`, `tpl:RunPending`, `tpl:RunMissing`, `tpl:RunReport` in `root`; delete `tpl:RunCancel` in `root` | writes runs in their target rooms with their parts; deletes a run whose selection never ended |
 | K8 | create, write, delete `tasks:Task` in `root`; delete `tasks:Deadline` in `root` | attaches the task of a failure and takes it off |
 | K9 | delete `dms:Document` in `root` | `discard` |
@@ -862,24 +862,36 @@ carries `tpl:RunReport` with `outcome` `created` and `created` equals `total` (s
 For tenant administrators:
 
 - **`tpl:user`** assigned at the room `tpl/active` is moved to the room `tpl` by `upgradeStock`
-  (step `activeRoom`): the same holder (account or group) gets `tpl:user` at `tpl` with the same
-  mask, the old assignment ends. The new assignment carries the origin `module:tpl`, so it is not
-  copied to agents a person invites later. Its holder now reads every series in `tpl` and in every
-  room below it, drafts and retired series included (in 0.4 only the active ones); only the edition
-  in force is used. To keep a holder to some rooms, end the assignment at `tpl` and assign
-  `tpl:user` at those rooms.
+  (step `activeAssignments`, before the series leave `tpl/active`, so no holder is without them in
+  between): the same holder (account or group) gets `tpl:user` at `tpl` with the same mask, the
+  old assignment ends. The new assignment carries the origin `module:tpl`, so it is not copied to
+  agents a person invites later. Its holder now reads every series in `tpl` and in every room below
+  it, drafts and retired series included (in 0.4 only the active ones); only the edition in force
+  is used. To keep a holder to some rooms, end the assignment at `tpl` and assign `tpl:user` at
+  those rooms. Only the room the kernel made for 0.4 is handled: a room named `active` below `tpl`
+  that an account made is the tenant's own and is left as it is (`activeRoom.unconfirmed`).
 - **`tpl:author` and other profiles of this module** at `tpl/active` stay where they are (the
   report names them in `activeRoom.left`) and keep the room; `tpl:author` there acts nowhere once
   the series are out. Assign them again at `tpl` or below and end the old ones by hand, then run
   `upgradeStock` again so that the room goes. A later version moves them as well.
-- **Assignments of other modules' profiles** at `tpl/active` end (`activeRoom.ended`,
-  `endedProfiles`, `endedIds`); the room held no objects of other modules in 0.4.
+- **Assignments of other modules' profiles** at `tpl/active` end where the kernel lets the
+  carrier end them (`activeRoom.ended`, `endedProfiles`, `endedIds`): only where the carrier holds
+  every right of the profile there, which in practice means reading profiles. One whose profile
+  hands out `place`, `remove` or `grant` (`grant.reserved`), or has a right the carrier does not
+  hold (`grant.beyond_own`), stays, is marked with a task for `tpl:admin` and keeps the room; end
+  it by hand. The room held no objects of other modules in 0.4.
 - **What stays and is reported** under `activeRoom.refused`: the copy of an agent a person invited
   (`delegated`; only that person or a tenant administrator ends it), an assignment of an agent
-  account a person made (`delegated`), an assignment the kernel refuses to end or move for the
-  carrier (`grant.reserved`, `grant.beyond_own`, …; marked with a task for `tpl:admin`), one with
-  the profile's rooms (`profileRooms`), a `tpl:user` without a readable holder (`holder`). End or
+  account a person made (`delegated`), one of another module's agent account
+  (`grant.agent_reserved`), an assignment the kernel refuses to end or move for the carrier
+  (`grant.reserved`, `grant.beyond_own`, …; marked with a task for `tpl:admin`), one a placement
+  rule made (`rule`; it ends with the rule), one without a profile (`profile`), one with the
+  profile's rooms (`profileRooms`), a `tpl:user` without a readable holder (`holder`). End or
   assign them by hand, then run `upgradeStock` again (with `retryFailed` for marked ones).
+- **Agents a person invited** keep their copy of `tpl:user` at `tpl/active`. Once the series are
+  out of the room, that copy acts nowhere, and the moved assignment at `tpl` is not copied to them
+  (its origin is `module:tpl`). The person, or a tenant administrator, assigns `tpl:user` to the
+  agent at `tpl` and ends the copy at `tpl/active`; then the room can go.
 - **`tpl:issuer`, `tpl:runner` and `tpl:generatedReader`** name no room, as in 0.4: assigned at
   the root room with the profile's rooms they act nowhere. Assign them at the rooms where documents
   are made (or lie, for `tpl:generatedReader`).
@@ -928,7 +940,7 @@ What happens to the data:
 | Made documents, not frozen | `tpl:Generated` names its edition |
 | Runs of 0.4 | get `tpl:RunReport` (`created`, or `closed` for a run that was not through) and name edition 1 |
 | The room `tpl/active` | deleted when it holds nothing; otherwise kept and reported |
-| Assignments at `tpl/active` | `tpl:user` moves to `tpl` (same holder, same mask); other profiles of `tpl` stay; other modules' profiles end; copies of invited agents and what the kernel refuses stay and are reported |
+| Assignments at `tpl/active` | `tpl:user` moves to `tpl` (same holder, same mask) before the series leave the room; other profiles of `tpl` stay; other modules' profiles end where the carrier holds every right of the profile there; copies of invited agents and what the kernel refuses stay and are reported |
 | Other assignments | stay as they are |
 
 From 0.3 or earlier, first bring the stock over with 0.4.0-alpha.1 as its `MODULE.md` describes,
@@ -971,7 +983,41 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
 5. `requestRooms`: a request room that holds nothing but assignments is emptied and deleted;
    one that live references or the kernel's trial hold is kept and named in `held`.
 6. `marks`: marks of 0.2 get the task of the role `tpl:admin`.
-7. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one transaction of
+7. **`activeAssignments`**: the assignments of the room `tpl/active`, before the series leave it:
+   a holder of `tpl:user` at `tpl` reads the series in `tpl/active` as well, so nobody is without
+   them in between. The room is the one the kernel made for 0.4: a room below `tpl` named `active`
+   (a `base:Room` search, as the kernel names only declared rooms) whose `created_by` is the
+   kernel. A room of that name an account made is the tenant's own and is never touched
+   (`unconfirmed`). Its assignments are read in the order of their ids, a page of 100 at a time
+   (`query` with `room` and `references`: values and holder in one read), first all but `tpl:user`
+   with the mask `read`, then those, so that an assignment without a mask moved first covers them:
+   - `tpl:user` gets the same assignment at `tpl` (same holder, same mask) in one order that
+     creates it, links its holder and deletes the old one. If the holder has `tpl:user` at `tpl`
+     already without a mask or with the same mask, made by a person or an administrator (no
+     origin) or by this module (`module:tpl`), the order only deletes the old one (`existing`);
+     that assignment is read again just before. One made by a rule, by another module or copied
+     to an invited agent does not count.
+   - another profile of this module (`tpl:author`, …) stays (`left`);
+   - a profile of another module ends (`ended`), where the kernel lets the carrier end it: the
+     carrier must hold every right of the profile there (`grant.beyond_own` otherwise), and a
+     profile that hands out `place`, `remove` or `grant` is reserved (`grant.reserved`);
+   - not tried (`refused`): the copy of an invited agent (`delegated`), one without a profile
+     (`profile`), one a rule made (`rule`), one with the profile's rooms (`profileRooms`), a
+     `tpl:user` without one readable holder (`holder`).
+
+   `blockers` is asked before each move and end; what it holds stays (`held`). A move or an end
+   the kernel refuses for that assignment (`grant.reserved`, `grant.beyond_own`,
+   `grant.agent_reserved`, `seat.…`, or `rights.denied` with the reason `delegated` for an agent
+   account as holder) fails the call with `tpl.upgrade_object_failed`; the call with its `next`
+   marks the assignment (cause `delegated` or the error id), reports it under `refused` and
+   `failed`, and stops after it. A lock held for the moment (`lock.held`, `value.reserved`) is
+   passed over the same way but without a mark (`failures.unmarked`); the next run tries it again.
+   These refusals never lead to `tpl.upgrade_systemic`. `rights.denied` without that reason (the
+   carrier's profile is not synced yet), `order.retry`, `tenant.busy`, `room.…` and `module.…`
+   fail the call unchanged. Only moves and ends count against `limit`; the 5 seconds of a call
+   stop it once it moved or read an assignment. `next` keeps the last assignment read, so what
+   stays is read once per step.
+8. **`templates`**: every template of 0.4 becomes a series with edition 1, **in one transaction of
    its own per template, together with its waiting documents** (see the table above). The first
    request of the transaction makes edition 1 (in every room of the template but `tpl/active`),
    moves the assets over to it, numbers, freezes and sets it in force for an active template, and
@@ -1015,34 +1061,16 @@ kernel's `module.timeout`, nothing of it was written: repeat it with the same `n
    rejected are reported to the kernel as failed for good (see [Retrying a rejected
    document](#retrying-a-rejected-document)); what does not fit into the call, the schedule
    `failRejected` reports.
-8. **`documents`**: documents of 0.4 the step `templates` left (of a large series, or written in
+9. **`documents`**: documents of 0.4 the step `templates` left (of a large series, or written in
    between) name their edition or get `rejectedWith` (table above).
-9. **`openRuns`**: every run of 0.4 without a report gets one and names edition 1.
-10. **`activeRoom`**: the room `tpl/active` is found as a room below `tpl` named `active` (a
-    `base:Room` search: the kernel names only declared rooms). Its assignments are read in the
-    order of their ids (`query` with `room`, each read with `get`), first all but `tpl:user` with
-    the mask `read`, then those, so that an assignment without a mask moved first covers them:
-    - `tpl:user` gets the same assignment at `tpl` (same holder, same mask) in one order that
-      creates it, links its holder and deletes the old one. If the holder has `tpl:user` at `tpl`
-      already without a mask or with the same mask (made by a person or by the module, not by a
-      rule), the order only deletes the old one (`existing`).
-    - another profile of this module (`tpl:author`, …) stays (`left`);
-    - a profile of another module ends (`ended`);
-    - not tried (`refused`): the copy of an invited agent (`delegated`), one with the profile's
-      rooms (`profileRooms`), a `tpl:user` without one readable holder (`holder`).
-
-    `blockers` is asked before each move and end; what it holds stays (`held`). A move or an end
-    the kernel refuses for that assignment (`grant.reserved`, `grant.beyond_own`, `seat.…`,
-    `lock.held`, or `rights.denied` with the reason `delegated` for an agent account as holder)
-    fails the call with `tpl.upgrade_object_failed`; the call with its `next` marks the assignment
-    (cause `delegated` or the error id), reports it under `refused` and `failed`, and stops after
-    it. These refusals never lead to `tpl.upgrade_systemic`. `rights.denied` without that reason
-    (the carrier's profile is not synced yet), `order.retry`, `room.…` and `module.…` fail the call
-    unchanged. Only moves and ends count against `limit` and the 5 seconds of a call; `next` keeps
-    the last assignment read, so what stays is read once per run. Then the room is deleted when it
-    holds nothing; otherwise it is kept and reported with the number of its assignments and other
-    objects.
-11. `report`: only reads, in calls of its own: the marks, jobs, waiting documents, series, made
+10. **`openRuns`**: every run of 0.4 without a report gets one and names edition 1.
+11. **`activeRoom`**: the same as `activeAssignments` over what is left in `tpl/active` once the
+    series are out: after a run that went through `activeAssignments` only what stays (it is
+    counted once per call), after a `next` of 0.5.0-beta.4 or earlier, which has no such step,
+    everything. Then the room is deleted when it holds nothing; otherwise it is kept and reported
+    with the number of its assignments and other objects. An assignment a mark passes over is named
+    again by every later run, with the reason `marked`, and counted in `failed` each time.
+12. `report`: only reads, in calls of its own: the marks, jobs, waiting documents, series, made
     documents and runs, section by section and page by page, without a limit of count; a call
     reads nothing more after 5 seconds and the next one goes on where it stopped (in `next`).
 
@@ -1076,8 +1104,10 @@ Its last call also reads the room `tpl/active` (one page of 100 assignments, not
 "wouldLeaveProfiles", "wouldRefuse", "objects", "wouldRemove", "rooms"?, "more"?}`. The trial
 transactions are rolled back, so the series of 0.4 and their assets still lie in the room: they
 are not counted in `objects`, and `wouldRemove` assumes the step `templates` takes them all out.
-Refusals only the kernel speaks (`grant.…`, an agent account as holder of an assignment a person
-made) are not foreseen; marked assignments count in `wouldRefuse`.
+Refusals only the kernel speaks (`grant.…`, an agent account as holder) are not foreseen, so
+`wouldEnd` and `wouldRemove` are upper bounds: a profile of another module that the carrier may not
+end is counted in `wouldEnd`. Marked assignments count in `wouldRefuse`. A room named `active` of
+the tenant's answers `{"dryRun": true, "unconfirmed": "<id>"}`.
 
 The last answer of a run (without `more`) adds what is left of the stock, read only:
 
@@ -1106,18 +1136,23 @@ The last answer of a run (without `more`) adds what is left of the stock, read o
 - `runs`: `moved` and `orphans` (runs of 0.1), `reported` (runs of 0.4 given a report in this
   call), `closed` and `ids` (at most 50): in a call the runs of 0.4 closed in it, in the last
   answer all closed runs of the tenant. Have them started again.
-- `activeRoom`: in the call of the step `{"removed": true}`, `{"kept": true, "assignments": n,
-  "objects": m, "more"?: true}` (what still lies in the room) or `{"kept": true, …, "held": true}`;
-  a call that stops within the step answers `{"open": true}`. Each adds what the call did, only the
-  counters that are not zero: `moved` (`tpl:user` moved to `tpl`), `existing` (of them, those whose
-  holder had it there), `ended`, `endedProfiles` (by profile), `endedIds` (at most 50), `left`,
-  `leftProfiles` (profiles of this module left in place), `refused` (`{"count", "items"}`, at most
-  50 items `{"id", "profile", "reason"}`; `reason` `delegated`, `profileRooms`, `holder`, `marked`
-  for one a mark passes over, or the kernel's error id). A refused assignment the kernel refused is
-  also counted in `failed`; one refused without a try (`delegated` by origin, `profileRooms`,
-  `holder`) gets no mark and no task, and is reported again by every run. The last answer of a run
-  says `{"removed": true}` or `{"kept": true, "room": "<id>"}`. End or reassign what stays by hand,
-  then run again.
+- `activeRoom`: both steps over the room answer under this key. In the call of the step
+  `activeRoom` `{"removed": true}`, `{"kept": true, "assignments": n, "objects": m, "more"?: true}`
+  (what still lies in the room) or `{"kept": true, …, "held": true}`; a call that stops within a
+  step, or ends `activeAssignments` having done something, answers `{"open": true}`. Each adds what
+  the call did, only the counters that are not zero: `moved` (`tpl:user` moved to `tpl`),
+  `existing` (of them, those whose holder had it there), `ended`, `endedProfiles` (by profile),
+  `endedIds` (at most 50), `left`, `leftProfiles` (profiles of this module left in place),
+  `refused` (`{"count", "items"}`, at most 50 items `{"id", "profile", "reason"}`; `reason`
+  `delegated`, `profile`, `rule`, `profileRooms`, `holder`, `marked` for one a mark passes over, or
+  the kernel's error id). A refused assignment the kernel refused is also counted in `failed`, in
+  the call that marks it and, as `marked`, in every later run; one refused without a try
+  (`delegated` by origin, `profile`, `rule`, `profileRooms`, `holder`) gets no mark and no task,
+  and is reported again by every run. A room named `active` of the tenant's adds `"unconfirmed":
+  "<id>"` and is not touched. The last answer of a run adds what is left: `{"removed": true}`, or
+  `{"kept": true, "room": "<id>", "assignments": n, "profiles": {"<profile>": n}, "more"?: true}`
+  (the assignments still at the room by profile, one page of 500). End or reassign what stays by
+  hand, then run again.
 - `renderingRooms`: the rooms where documents with `tpl:Rendering` lie, with waiting (`open`) and
   failed ones; at most 50 rooms named (`more: true` if there are more).
 - `stock`: `"converted"` once no template of 0.4, no document to bring over and no mark of a

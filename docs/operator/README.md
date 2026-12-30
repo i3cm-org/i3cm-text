@@ -79,8 +79,11 @@ sync gives the carrier `tpl:system` the right `grant` on `base:Assignment` at `t
 `tpl/requests`). In each tenant where the last answer of `upgradeStock` named `activeRoom` as
 `kept`, a `tpl:admin` (or a tenant administrator) runs `upgradeStock` again (`{}`, then with each
 `next`): it moves the assignments of `tpl:user` at `tpl/active` to `tpl`, ends those of other
-modules' profiles there and deletes the room once it is empty (see the table below). Where the room
-is gone, the run writes nothing. Before, read the residual risks in
+modules' profiles there where the carrier holds every right of the profile (others are marked and
+stay), and deletes the room once it is empty (see the table below). A `next` kept from a run of
+0.5.0-beta.4 goes on as well: the step `activeRoom` then does the moves. Where the room is gone, the
+run writes nothing. A room named `active` below `tpl` that an account made is the tenant's own and
+is not touched (`activeRoom.unconfirmed`). Before, read the residual risks in
 [SECURITY.md](../../SECURITY.md#residual-risks-of-the-rights): `tpl:user` at `tpl` reads every
 series in `tpl` and below.
 
@@ -121,8 +124,9 @@ document until `upgradeStock` has run** in the tenant. The order:
    An `upgradeStock` started under a 0.5 pre-release before 0.5.0-beta.1 and resumed after the
    update may answer `query.bad_after` on its stored cursor: start it again with `{}`; what it
    brought over stays. One started under 0.5.0-beta.1 goes on with its `next`.
-   A dry run first (`{"dryRun": true}`) names the series that would fail and counts what the step
-   `activeRoom` would do with the assignments of `tpl/active`; do not run it beside a real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
+   A dry run first (`{"dryRun": true}`) names the series that would fail and counts what the steps
+   over `tpl/active` would do with its assignments (`wouldEnd` and `wouldRemove` are upper bounds:
+   the kernel's refusals are not foreseen); do not run it beside a real run: there is one transaction of `upgradeStock` per tenant, and a dry run rolls back the
    one of a real run, which then begins that series again.
 4. **Read the last answer** (table below).
 5. **Start the renderers with the configuration of 0.5** (filters `@tpl:toRender…`, failed attempts
@@ -138,7 +142,7 @@ document until `upgradeStock` has run** in the tenant. The order:
 | `templates.left`, `templates.marked`, `templates.duplicatePurpose` | templates not yet brought over, marked (duplicate asset names, a taken purpose), series sharing a purpose in a room | fix and run again |
 | `documents.left`, `documents.rejected` | documents not yet brought over; waiting documents rejected (template changed, template was a draft) | the stewards retry them with the edition in force, or discard them; once reported as failed, `tpl:admin` retries them in the kernel's failure list |
 | `runs.closed`, `runs.ids` | the count of runs of 0.4 that were not through, closed, and their ids | have them started again |
-| `activeRoom` | `removed`, or `kept` with the room's id; in the calls of the step: `moved` (`tpl:user` moved from `tpl/active` to `tpl`, same holder and mask), `ended` and `endedProfiles` (other modules' profiles ended there), `left` and `leftProfiles` (other profiles of `tpl`, such as `tpl:author`, left in place), `refused` (copies of invited agents, refusals of the kernel), and what still lies in the room (`assignments`, `objects`) | `tpl:user` needs nothing. Assign `tpl:author` (and other `tpl` profiles named in `leftProfiles`) again at `tpl` or below and end the old ones by hand; a later version moves them. Have the person or a tenant administrator end what `refused` names, clear the causes of marked ones, empty the room, run again (with `retryFailed` for marked ones) |
+| `activeRoom` | `removed`, or `kept` with the room's id, the assignments still at it (`assignments`) and their profiles (`profiles`); `unconfirmed` names a room `active` of the tenant's, left alone. The calls of the steps `activeAssignments` and `activeRoom` name what they did: `moved` (`tpl:user` moved from `tpl/active` to `tpl`, same holder and mask), `ended` and `endedProfiles` (other modules' profiles ended there), `left` and `leftProfiles` (other profiles of `tpl`, such as `tpl:author`, left in place), `refused` (copies of invited agents, rule-made ones, refusals of the kernel such as a profile the carrier may not end; marked ones again as `marked`) | `tpl:user` needs nothing. Assign `tpl:author` (and other `tpl` profiles named in `profiles`) again at `tpl` or below and end the old ones by hand; a later version moves them. End the other modules' profiles that stay by hand. An invited agent's copy of `tpl:user` there acts nowhere once the series are out: the person or a tenant administrator assigns `tpl:user` to the agent at `tpl` and ends the copy. Clear the causes of marked ones, run again (with `retryFailed` for marked ones) |
 | `stock` | `"converted"` once nothing is left | — |
 
 **The report counts the whole stock** in sections, over as many calls as it needs; expect many

@@ -45,14 +45,19 @@ Then read the last answer and act on it:
   assets share a name, or whose `purpose` another series of the room has). Fix them and run with
   `{"retryFailed": true}`.
 - **`activeRoom`**: `upgradeStock` moves `tpl:user` from the room `tpl/active` of 0.4 to `tpl`
-  (same holder, same mask; `moved`), ends the assignments of other modules' profiles there
-  (`ended`) and deletes the room once it is empty. A holder of `tpl:user` at `tpl` reads every
-  series in `tpl` and below, drafts and retired ones included: where the old room meant a limit,
-  end the assignment at `tpl` and assign `tpl:user` at the rooms meant. The room stays while it
-  holds what the module leaves: `tpl:author` and other `tpl` profiles (`left`; assign them again at
-  `tpl` or below and end the old ones by hand, a later version moves them), copies of agents a
-  person invited and assignments the kernel refused (`refused`; end them by hand). Then run
-  `upgradeStock` again. `tpl:issuer`, `tpl:runner` and
+  (same holder, same mask), before the series leave that room, ends the assignments of other
+  modules' profiles there where it may (only profiles whose rights its carrier holds there; the
+  others are marked and stay) and deletes the room once it is empty. What it did is named in the
+  answers of the calls that did it (`moved`, `ended`, `left`, `refused`); the last answer names
+  what is left at the room: `{"removed": true}`, or `kept` with `assignments` and their `profiles`.
+  A holder of `tpl:user` at `tpl` reads every series in `tpl` and below, drafts and retired ones
+  included: where the old room meant a limit, end the assignment at `tpl` and assign `tpl:user` at
+  the rooms meant. The room stays while it holds what the module leaves: `tpl:author` and other
+  `tpl` profiles (assign them again at `tpl` or below and end the old ones by hand, a later version
+  moves them), other modules' profiles the module may not end, and copies of agents a person
+  invited (end them by hand; such a copy acts nowhere once the series are out, so assign
+  `tpl:user` to the agent at `tpl` first). Then run `upgradeStock` again. A room named `active`
+  that your administrators made below `tpl` is left alone (`unconfirmed`). `tpl:issuer`, `tpl:runner` and
   `tpl:generatedReader` name no room, as in 0.4: assigned at the root with the profile's rooms they
   act nowhere; assign them at the rooms where documents are made (or lie).
 - **`documents.rejected`**: documents that waited for a template that changed after the request, or

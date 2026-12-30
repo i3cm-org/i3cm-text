@@ -139,7 +139,7 @@ Test groups (files in `ops/logic/src/tests/`):
 | `live.rs` | objects deleted earlier in the same order: a view marked `deleted` read as `object.not_found` (404), and with `deleted_views` the hooks of a failure and `retry` and `discard` on a document deleted earlier in the order |
 | `failure_state.rs` | the kernel's failure types are read only in `parts.rs` (one test scans the other sources) |
 | `rooms.rs` | the target room, the request rooms of 0.4, the declaration of hooks and profiles |
-| `upgrade.rs` | `upgradeStock`: every step (also `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
+| `upgrade.rs` | `upgradeStock`: every step (also `activeAssignments`, `templates`, `documents`, `openRuns`, `activeRoom`), marks, budgets, the report and the form of `next` |
 | `transactions.rs` | the test host's explicit transactions of module code (pending state, errors that leave the open order alone, locks, dry runs, the count of objects, hooks at the end) and `fail` from module code |
 | `catalog.rs`, `world.rs`, `world_tx.rs` | the test host: the catalog as `typecat` writes it, and the model of the kernel (`world_tx.rs`: transactions and locks by filter) |
 
